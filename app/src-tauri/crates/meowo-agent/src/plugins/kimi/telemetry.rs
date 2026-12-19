@@ -997,6 +997,29 @@ fn read_head(path: &Path, limit: u64) -> Option<String> {
 const TAIL_LIMIT: u64 = 512 * 1024;
 
 impl KimiSubagents {
+    // 日志里的 agent_id 是当前会话内的目录名。不能接收相对路径，也不能沿链接去另一个会话。
+    fn wire_path(agents: &Path, id: &str) -> Option<PathBuf> {
+        let suffix = id.strip_prefix("agent-")?;
+        if suffix.is_empty() || !suffix.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) {
+            return None;
+        }
+        let path = agents.join(id).join("wire.jsonl");
+        let expected = agents.canonicalize().ok()?.join(id).join("wire.jsonl");
+        (path.canonicalize().ok()? == expected && path.is_file()).then_some(path)
+    }
+
+    fn stream(agents: &Path, id: &str, status: Option<String>) -> Option<SubagentStream> {
+        let path = Self::wire_path(agents, id)?;
+        let (tail, finished_at) = Self::tail_state(&path);
+        Some(SubagentStream {
+            time_window_ms: None,
+            label: Some(id.to_string()),
+            status: status.or(tail),
+            finished_at,
+            path,
+        })
+    }
+
     /// 从侧车尾部实测一条子任务流此刻的状态——主链回执还没落盘时的唯一来源。
     ///
     /// kimi 每一步收尾都写 `step.end`：`finishReason` 为 `tool_use` 说明它接着还要调工具
@@ -1029,13 +1052,17 @@ impl KimiSubagents {
         }
         let mut state = (None, None);
         for line in lines {
-            // 先按子串筛掉绝大多数行，只为真正的 step.end 付整行 JSON 解析的钱。
-            if !line.contains("step.end") {
+            // 恢复旧分支后，到新一轮首个 step.end 之前不能沿用上一轮的结局。
+            if !line.contains("step.end") && !line.contains("turn.prompt") {
                 continue;
             }
             let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
                 continue;
             };
+            if value["type"] == "turn.prompt" {
+                state = (Some("running".to_string()), None);
+                continue;
+            }
             let Some(event) = value.get("event") else {
                 continue;
             };
@@ -1072,10 +1099,7 @@ impl KimiSubagents {
             .flatten()
             .filter_map(|entry| {
                 let name = entry.file_name().to_str()?.to_string();
-                if !name.starts_with("agent-") {
-                    return None;
-                }
-                let path = entry.path().join("wire.jsonl");
+                let path = Self::wire_path(agents_dir, &name)?;
                 let head = read_head(&path, HEAD_LIMIT)?;
                 Some((name, path, head))
             })
@@ -1099,6 +1123,7 @@ impl KimiSubagents {
                 // 这一条还在跑。真状态去侧车尾部实测；读不出终结标记才算还在跑。
                 let (status, finished_at) = Self::tail_state(path);
                 Some(SubagentStream {
+                    time_window_ms: None,
                     label: Some(name.clone()),
                     status: Some(status.unwrap_or_else(|| "running".to_string())),
                     finished_at,
@@ -1248,19 +1273,18 @@ impl SubagentSpec for KimiSubagents {
         }
         merged
             .into_iter()
-            .map(|(id, status)| {
-                let path = agents_dir.join(&id).join("wire.jsonl");
-                let (tail, finished_at) = Self::tail_state(&path);
-                SubagentStream {
-                    // 结果里写着的结局是权威的；结果没写状态时退回侧车尾部实测。
-                    status: status.or(tail),
-                    finished_at,
-                    // 一批子任务必须能分辨谁是谁；单发时也显示，kimi 的 id 本身就是可读的。
-                    label: Some(id),
-                    path,
-                }
-            })
-            .filter(|stream| stream.path.is_file())
+            .filter_map(|(id, status)| Self::stream(agents_dir, &id, status))
+            .collect()
+    }
+
+    fn streams_for_threads(&self, main: Option<&Path>, ids: &[String]) -> Vec<SubagentStream> {
+        let Some(agents) = main.and_then(Path::parent).and_then(Path::parent) else {
+            return Vec::new();
+        };
+        let mut seen = std::collections::HashSet::new();
+        ids.iter()
+            .filter(|id| seen.insert(id.as_str()))
+            .filter_map(|id| Self::stream(agents, id, None))
             .collect()
     }
 
@@ -2550,6 +2574,33 @@ mod tests {
 
     const PROMPT_DONE: &str = "审查配置构建与依赖问题：CI 工作流与发布产物";
     const PROMPT_BUSY: &str = "审查 Rust 后端安全问题：命令注入与路径穿越";
+
+    #[test]
+    fn parity_kimi_journal_threads_show_progress_in_their_own_session() {
+        use crate::transcript::{probe_subagent_threads, read_subagent_threads};
+        let call = r#"{"type":"context.append_loop_event","event":{"type":"tool.call","toolCallId":"t","name":"Bash","args":{"command":"cargo test"}}}"#;
+        let main = kimi_session("threads", "", &[
+            ("agent-3", sidecar(PROMPT_DONE, "stop", 1787811844000)),
+            ("agent-4", format!("{}{}\n", sidecar(PROMPT_BUSY, "tool_use", 1787811845000), call)),
+            ("agent-5", sidecar("失败", "error", 1787811846000)),
+        ]);
+        let ids = ["agent-3", "agent-4", "agent-3", "agent-4/../agent-5", "main"].map(String::from);
+        let runs = read_subagent_threads(&KIMI_TRANSCRIPT, Some(&main), &ids);
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].status.as_deref(), Some("completed"));
+        assert_eq!(runs[1].label.as_deref(), Some("agent-4"));
+        let probe = probe_subagent_threads(&KIMI_TRANSCRIPT, Some(&main), &ids).unwrap();
+        assert_eq!(probe.status, "running");
+        assert_eq!(probe.activity.unwrap().name, "Bash");
+        let probe = probe_subagent_threads(&KIMI_TRANSCRIPT, Some(&main), &["agent-5".into()]).unwrap();
+        assert_eq!(probe.status, "failed");
+        assert!(probe.finished_at.is_some());
+        assert!(read_subagent_threads(&KIMI_TRANSCRIPT, None, &ids).is_empty());
+        let incomplete = ["agent-3".into(), "agent-6".into()];
+        let probe = probe_subagent_threads(&KIMI_TRANSCRIPT, Some(&main), &incomplete);
+        assert!(!probe.is_some_and(|p| p.status == "completed"));
+        std::fs::remove_dir_all(main.ancestors().nth(3).unwrap()).unwrap();
+    }
 
     /// 并行委派的回执要等同一步里的工具**全部**跑完才一起写盘，先收工的子任务在主链上
     /// 毫无痕迹——实拍：4 个 explore 里 1 个已 Completed，进度面板仍是 0/4，四行耗时一律

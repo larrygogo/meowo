@@ -11,19 +11,32 @@ const text = {
   resume: "找会话",
   usage: "用量",
 };
-const bare: ChatSlashOptions = { modes: [], fork: false, usage: false, text };
+const bare: ChatSlashOptions = { modes: [], fork: false, usage: false, compact: true, effort: true, text };
 const codex: ChatSlashOptions = {
   modes: [
     { name: "plan", option: "collaboration", choice: "plan" },
     { name: "default", option: "collaboration", choice: "default" },
   ],
   fork: true,
+  compact: true,
+  effort: true,
   usage: true,
   text,
 };
 
 describe("chatSlashRows", () => {
-  it("每家都有的宿主命令：模型、思考档、清空、压缩、找会话", () => {
+  it("没有可用档位或压缩入口时不展示对应的宿主命令", () => {
+    const unavailable = { ...bare, effort: false, compact: false };
+    expect(chatSlashRows([], unavailable).map((row) => row.name)).toEqual(["/model", "/clear", "/resume"]);
+    const rows = chatSlashRows([
+      { name: "effort", kind: "command", token: "/" },
+      { name: "compact", kind: "command", token: "/" },
+    ], unavailable);
+    expect(rows.filter((row) => !row.host).map((row) => row.name)).toEqual(["/effort", "/compact"]);
+    expect(chatHostCommand("/effort high", rows)).toBeNull();
+  });
+
+  it("宿主有思考档和压缩入口时两条都显示", () => {
     expect(chatSlashRows([], bare).map((row) => row.name))
       .toEqual(["/model", "/effort", "/clear", "/compact", "/resume"]);
   });

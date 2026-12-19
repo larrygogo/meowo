@@ -832,6 +832,53 @@ it("决策按决定卡展示、最新在上，进度不再平铺 phase 行，内
   expect(screen.getByText(visibleText("修复后复验通过"))).toBeTruthy();
 });
 
+it("无原生编号时继续跟踪未认领任务，认领后立即移除，历史未到时不查", async () => {
+  vi.useFakeTimers();
+  try {
+    snapshot.mockResolvedValueOnce(task()).mockResolvedValue(null);
+    const hook = renderHook(({ session }: { session: string | null | undefined }) => useLeadTask("C:/repo", session),
+      { initialProps: { session: null as string | null | undefined } });
+    await act(async () => {});
+    expect(hook.result.current[0]?.slug).toBe("20261109-demo");
+    await act(async () => vi.advanceTimersByTimeAsync(4000));
+    expect(hook.result.current[0]).toBeNull();
+    expect(snapshot).toHaveBeenCalledTimes(2);
+    hook.rerender({ session: undefined });
+    await act(async () => vi.advanceTimersByTimeAsync(4000));
+    expect(snapshot).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
+});
+
+it("慢于轮询周期的 Lead 请求也能显示，重连时主动取回最新关卡", async () => {
+  vi.useFakeTimers();
+  try {
+    let finish!: (next: LeadTaskDto) => void;
+    snapshot.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValue(task({ gate: gate("B") }));
+    const hook = renderHook(() => useLeadTask("C:/repo", "me"));
+    await act(async () => vi.advanceTimersByTimeAsync(8100));
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    await act(async () => finish(task()));
+    expect(hook.result.current[0]?.slug).toBe("20261109-demo");
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    expect(hook.result.current[0]?.gate?.id).toBe("B-1");
+  } finally { vi.useRealTimers(); }
+});
+
+it("旧会话作答回调晚到时不能取消当前会话的读取", async () => {
+  let finish!: (next: LeadTaskDto) => void;
+  snapshot.mockResolvedValueOnce(task()).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValue(task());
+  const hook = renderHook((sid: string) => useLeadTask("C:/repo", sid), { initialProps: "old" });
+  await act(async () => {});
+  const refreshOld = hook.result.current[1];
+  hook.rerender("new");
+  await act(async () => refreshOld());
+  await act(async () => finish(task({ slug: "new-task" })));
+  expect(hook.result.current[0]?.slug).toBe("new-task");
+  expect(snapshot).toHaveBeenCalledTimes(2);
+});
+
 it("历史缺少会话 id 时只查询并展示后端允许的未认领任务", async () => {
   snapshot.mockResolvedValue(task());
   render(<DockWork sessionId={1} cwd="C:/repo" ccSessionId={null} items={[]} history={history} loading={false} />);

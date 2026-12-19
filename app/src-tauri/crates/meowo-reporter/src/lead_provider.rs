@@ -13,6 +13,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod codex_chat;
+pub use codex_chat::codex_chat_claim;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Provider {
     Codex,

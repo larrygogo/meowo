@@ -5,12 +5,13 @@
 //! `structured-agent-session-adapter.ts`、`agent-session-capabilities.ts`、`structured-agent-registry.ts`（MIT）。
 //! 五个实现：Claude（stream-json）、Codex（app-server）、Kimi（KAP 1.0.0）、OpenCode（HTTP+SSE）、ACP（通用）。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 use meowo_agent::acp::{acp_permission_tier, codex_permission_policy, AcpTier, ChatProtocol};
 use meowo_agent::{AgentPlugin, LaunchOption};
+use meowo_protocol::ipc::{ChatMidTurnDelivery, ChatUndoScope};
 
 /// 适配器种类，也是会话登记表里记的值。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -46,13 +47,20 @@ impl PromptInput {
 
     /// 供对话日志显示、不支持原生附件的协议回退、以及非图片附件降级使用。
     pub(crate) fn to_plain_text(&self) -> String {
-        if self.attachments.is_empty() {
+        self.text_with_paths(self.attachments.iter().map(String::as_str))
+    }
+
+    /// 只按完整路径行去重。目录名、文件名和扩展名都可能互为前缀。
+    pub(super) fn text_with_paths<'a>(&'a self, paths: impl IntoIterator<Item = &'a str>) -> String {
+        let mut paths = paths.into_iter().peekable();
+        if paths.peek().is_none() {
             return self.text.clone();
         }
+        let mut seen: std::collections::HashSet<_> = self.text.lines().map(str::trim).collect();
         let mut out = self.text.trim_end().to_string();
-        for path in &self.attachments {
+        for path in paths {
             let trimmed = path.trim();
-            if trimmed.is_empty() || out.contains(trimmed) {
+            if trimmed.is_empty() || !seen.insert(trimmed) {
                 continue;
             }
             if !out.is_empty() {
@@ -84,11 +92,11 @@ pub(crate) struct Capabilities {
     pub writes_journal: bool,
     /// 回合进行中发的话 CLI 自己接得住（Claude stream-json、Codex turn/start、Kimi KAP /steer、OpenCode prompt_async）。
     /// 没有这个能力的（ACP 一次只跑一个 session/prompt），界面把回合中发的话放进宿主排队卡片。
-    pub mid_turn_input: bool,
+    pub mid_turn_delivery: Option<ChatMidTurnDelivery>,
     /// 支持原生多模态附件（图片块/文件上传），非图片附件自动降级为路径文本。
     pub native_attachments: bool,
     /// 支持撤回上一轮（Kimi KAP `:undo`、OpenCode `/revert`、Codex `thread/rollback`）。
-    pub undo_turn: bool,
+    pub undo_scope: Option<ChatUndoScope>,
     /// 支持中断/失败后原位续跑上一轮（Kimi KAP `:continue`）。
     pub continue_turn: bool,
     /// 支持接管被另一终端/窗口占用的会话（Kimi KAP `:takeover`）。
@@ -215,9 +223,9 @@ impl ChatAdapter for ClaudeAdapter {
         Capabilities {
             fork: ForkSupport::Always,
             writes_journal: true,
-            mid_turn_input: true,
+            mid_turn_delivery: Some(ChatMidTurnDelivery::CurrentTurn),
             native_attachments: true,
-            undo_turn: false,
+            undo_scope: None,
             continue_turn: false,
             takeover: false,
         }
@@ -284,9 +292,9 @@ impl ChatAdapter for CodexAdapter {
         Capabilities {
             fork: ForkSupport::Always,
             writes_journal: true,
-            mid_turn_input: true,
+            mid_turn_delivery: Some(ChatMidTurnDelivery::CurrentTurn),
             native_attachments: true,
-            undo_turn: true,
+            undo_scope: Some(ChatUndoScope::Conversation),
             continue_turn: false,
             takeover: false,
         }
@@ -335,9 +343,9 @@ impl ChatAdapter for KimiKapAdapter {
         Capabilities {
             fork: ForkSupport::Always,
             writes_journal: true,
-            mid_turn_input: true,
+            mid_turn_delivery: Some(ChatMidTurnDelivery::Agent),
             native_attachments: true,
-            undo_turn: true,
+            undo_scope: Some(ChatUndoScope::Conversation),
             continue_turn: true,
             takeover: true,
         }
@@ -400,9 +408,9 @@ impl ChatAdapter for OpencodeHttpAdapter {
         Capabilities {
             fork: ForkSupport::Always,
             writes_journal: true,
-            mid_turn_input: true,
+            mid_turn_delivery: Some(ChatMidTurnDelivery::Agent),
             native_attachments: true,
-            undo_turn: true,
+            undo_scope: Some(ChatUndoScope::Workspace),
             continue_turn: false,
             takeover: false,
         }
@@ -472,9 +480,9 @@ impl ChatAdapter for AcpAdapter {
         Capabilities {
             fork: ForkSupport::Declared,
             writes_journal: true,
-            mid_turn_input: false,
+            mid_turn_delivery: None,
             native_attachments: false,
-            undo_turn: false,
+            undo_scope: None,
             continue_turn: false,
             takeover: false,
         }
@@ -569,9 +577,9 @@ pub(crate) fn capabilities(provider: &str) -> Option<Capabilities> {
         .map(|p| for_protocol(&p).capabilities())
 }
 
-/// 这家的对话会话回合进行中能直接收话（见 [`Capabilities::mid_turn_input`]）。
+/// 这家的对话会话回合进行中能直接收话（见 [`Capabilities::mid_turn_delivery`]）。
 pub(crate) fn mid_turn_input(provider: &str) -> bool {
-    capabilities(provider).is_some_and(|c| c.mid_turn_input)
+    capabilities(provider).is_some_and(|c| c.mid_turn_delivery.is_some())
 }
 
 /// 这家 Agent 的对话会话写不写对话日志。
@@ -579,15 +587,72 @@ pub(crate) fn writes_journal(provider: &str) -> bool {
     capabilities(provider).is_some_and(|c| c.writes_journal)
 }
 
-fn live() -> &'static Mutex<HashMap<i64, Kind>> {
-    static LIVE: OnceLock<Mutex<HashMap<i64, Kind>>> = OnceLock::new();
+struct LiveSession {
+    kind: Kind,
+    shells: HashSet<String>,
+    subagents: HashSet<String>,
+}
+
+fn live() -> &'static Mutex<HashMap<i64, LiveSession>> {
+    static LIVE: OnceLock<Mutex<HashMap<i64, LiveSession>>> = OnceLock::new();
     LIVE.get_or_init(Default::default)
+}
+
+/// 终端记录未必包含对话协议的后台回执。只在当前宿主的生命周期内按日志条目去重，
+/// 会话退出即清空。Claude 已按 Stop 清单对账，不能再用较早的日志覆盖清单。
+pub(crate) fn track_background(sid: i64, item_id: &str, tool: meowo_protocol::ipc::ToolKind, running: bool) {
+    use meowo_protocol::ipc::ToolKind;
+    let Ok(mut live) = live().lock() else { return };
+    let Some(session) = live.get_mut(&sid) else { return };
+    let items = match (tool, session.kind) {
+        // ACP 的异步委派由磁盘对账收尾，不能让早期日志盖住已结算的结果。
+        (ToolKind::Agent, Kind::KimiKap) => &mut session.subagents,
+        (ToolKind::Run, Kind::Codex | Kind::KimiKap) => &mut session.shells,
+        _ => return,
+    };
+    if running {
+        items.insert(item_id.to_owned());
+    } else {
+        items.remove(item_id);
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct BackgroundCounts {
+    pub shells: u32,
+    pub subagents: u32,
+}
+
+impl BackgroundCounts {
+    pub(crate) fn busy(&self) -> bool {
+        self.shells > 0 || self.subagents > 0
+    }
+
+    /// 转录记录与对话日志可能描述同一项活动，不能相加。
+    pub(crate) fn merge(&self, shells: &mut u32, subagents: &mut u32) {
+        *shells = (*shells).max(self.shells);
+        *subagents = (*subagents).max(self.subagents);
+    }
+}
+
+pub(crate) fn background_counts(sid: i64) -> BackgroundCounts {
+    live().lock().ok().and_then(|all| all.get(&sid).map(|s| BackgroundCounts {
+        shells: s.shells.len() as u32,
+        subagents: s.subagents.len() as u32,
+    })).unwrap_or_default()
+}
+
+/// 分页首屏只按当前存活的任务补取日志，不扫描历次回合里的工具输出。
+pub(crate) fn background_ids(sid: i64) -> Vec<String> {
+    let Ok(live) = live().lock() else { return Vec::new() };
+    let Some(session) = live.get(&sid) else { return Vec::new() };
+    session.shells.iter().chain(&session.subagents).cloned().collect()
 }
 
 /// 宿主把进程登记进自己的会话表时调：之后发消息、停止、中断按这里找适配器。
 pub(crate) fn bind(sid: i64, kind: Kind) {
     if let Ok(mut live) = live().lock() {
-        live.insert(sid, kind);
+        live.insert(sid, LiveSession { kind, shells: HashSet::new(), subagents: HashSet::new() });
     }
 }
 
@@ -595,7 +660,7 @@ pub(crate) fn bind(sid: i64, kind: Kind) {
 pub(crate) fn unbind(sid: i64, kind: Kind) {
     if let Ok(mut live) = live().lock() {
         // 同一会话行可能已被新进程顶替成别的种类（恢复时换了协议），不误删。
-        if live.get(&sid) == Some(&kind) {
+        if live.get(&sid).map(|s| s.kind) == Some(kind) {
             live.remove(&sid);
         }
     }
@@ -608,7 +673,7 @@ pub(crate) fn live_ids() -> Vec<i64> {
 
 /// 正在跑的对话会话的适配器。
 pub(crate) fn of(sid: i64) -> Option<&'static dyn ChatAdapter> {
-    let kind = *live().lock().ok()?.get(&sid)?;
+    let kind = live().lock().ok()?.get(&sid)?.kind;
     Some(by_kind(kind))
 }
 
@@ -649,7 +714,7 @@ pub(crate) fn validate(adapter: &dyn ChatAdapter) -> Result<(), String> {
     if matches!(caps.fork, ForkSupport::Always | ForkSupport::Declared) && !opt.contains(&Optional::Fork) {
         return Err(format!("{:?} 声明能分叉但没有实现", adapter.kind()));
     }
-    if caps.undo_turn && !opt.contains(&Optional::Undo) {
+    if caps.undo_scope.is_some() && !opt.contains(&Optional::Undo) {
         return Err(format!("{:?} 声明能撤回但没有实现", adapter.kind()));
     }
     if caps.continue_turn && !opt.contains(&Optional::Continue) {
@@ -721,6 +786,24 @@ mod tests {
     }
 
     #[test]
+    fn conversation_send_and_undo_capabilities_are_independent_of_terminal_keys() {
+        use ChatMidTurnDelivery::{Agent, CurrentTurn};
+        use ChatUndoScope::{Conversation, Workspace};
+        for (provider, delivery, undo) in [
+            ("claude", CurrentTurn, None),
+            ("codex", CurrentTurn, Some(Conversation)),
+            ("kimi", Agent, Some(Conversation)),
+            ("opencode", Agent, Some(Workspace)),
+        ] {
+            let caps = capabilities(provider).unwrap();
+            assert_eq!(caps.mid_turn_delivery, Some(delivery), "{provider}");
+            assert_eq!(caps.undo_scope, undo, "{provider}");
+            assert!(mid_turn_input(provider));
+        }
+        assert!(!mid_turn_input("unregistered"));
+    }
+
+    #[test]
     fn validate_rejects_mismatch() {
         struct Liar;
         impl ChatAdapter for Liar {
@@ -731,9 +814,9 @@ mod tests {
                 Capabilities {
                     fork: ForkSupport::Always,
                     writes_journal: false,
-                    mid_turn_input: true,
+                    mid_turn_delivery: Some(ChatMidTurnDelivery::Agent),
                     native_attachments: false,
-                    undo_turn: true,
+                    undo_scope: Some(ChatUndoScope::Conversation),
                     continue_turn: false,
                     takeover: false,
                 }
@@ -758,6 +841,22 @@ mod tests {
             }
         }
         assert!(validate(&Liar).is_err());
+    }
+
+    #[test]
+    fn prompt_input_preserves_distinct_full_paths() {
+        let short = "C:/my docs/计划.md";
+        let long = "C:/my docs/计划.md.bak";
+        for (a, b) in [(long, short), (short, long)] {
+            let mut input = PromptInput {
+                text: "compare".into(),
+                attachments: vec![a.into(), b.into(), a.into(), "  ".into()],
+            };
+            let expected = format!("compare\n{a}\n{b}");
+            assert_eq!(input.to_plain_text(), expected);
+            input.text = format!("compare\n  {a}  \n");
+            assert_eq!(input.to_plain_text(), format!("compare\n  {a}\n{b}"));
+        }
     }
 
     #[test]

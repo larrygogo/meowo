@@ -161,7 +161,10 @@ function ShortcutsSection() {
 }
 
 // 每个账号读取实际安装状态；磁盘资产存在不能推导自动续跑已可用。
-export function LeadProviderRows({ onInstalledChange }: { onInstalledChange?: (installed: boolean) => void } = {}) {
+export function LeadProviderRows({ onInstalledChange, activeProfiles }: {
+  onInstalledChange?: (installed: boolean) => void;
+  activeProfiles?: Partial<Record<string, string>>;
+} = {}) {
   const t = useT();
   const [rows, setRows] = useState<LeadProviderInstallationDto[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -210,21 +213,25 @@ export function LeadProviderRows({ onInstalledChange }: { onInstalledChange?: (i
       if (mounted.current.active) setBusy(null);
     }
   };
+  const multiAccount = new Set(rows?.filter((row) => row.profileId).map((row) => row.provider));
   return <>
-    {/* 表头行：「其他 CLI」+ 一句说明 + 刷新；各家是它名下的 .row-sub（设置搜索按组显隐）。 */}
+    {/* 账号行紧跟表头，设置搜索才能按组显隐。 */}
     <div className="row">
       <div className="row-text">
         <div className="row-label">{t.settings.leadProviders}<InfoTip tip={t.settings.leadProvidersDesc} /></div>
+        <div className="row-desc">{t.settings.leadStartHint}</div>
       </div>
       <button type="button" className="sbtn" {...busyProps(busy !== null, reload)}>{t.settings.leadRefresh}</button>
     </div>
     {rows === null && !error && <div className="row row-sub"><div className="row-text"><div className="row-desc">{t.settings.leadLoading}</div></div></div>}
     {(rows ?? []).map((row) => {
       const key = JSON.stringify([row.provider, row.profileId]);
-      const title = row.profileId ? `${row.name} · ${row.profileName ?? row.profileId}` : row.name;
+      const named = multiAccount.has(row.provider);
+      const current = named && activeProfiles !== undefined && (activeProfiles[row.provider] ?? null) === row.profileId;
+      const title = named ? `${row.name} · ${row.profileName ?? row.profileId ?? t.settings.leadDefaultProfile}` : row.name;
       const status = row.managed ? row.installed ? row.automaticContinue ? t.settings.leadInstalled : t.settings.leadInstalledNoContinue : t.settings.leadNeedsConfiguration : t.settings.leadNotInstalled;
       return <div className="row row-sub" key={key}>
-        <div className="row-text"><div className="row-label">{title}</div><div className="row-desc">{status}</div>
+        <div className="row-text"><div className="row-label">{title}</div><div className="row-desc">{current && <><span>{t.settings.leadCurrentProfile}</span> · </>}{status}</div>
           {row.automaticContinue && (row.notes ?? []).map((note) => <div className="row-desc" key={note}>{formatBackendError(note, t.locale)}</div>)}
           {row.reason && <div className="row-desc">{formatBackendError(row.reason, t.locale)}</div>}
         </div>
@@ -355,7 +362,7 @@ export function GeneralSection({ searching = false, onOpenTeam }: { searching?: 
           <Switch checked={!!leadOn} onChange={toggleLead} label={t.settings.leadWorkflow} />
         </div>
         <TeamRow leadOn={leadOn} onOpenTeam={onOpenTeam} />
-        <LeadProviderRows onInstalledChange={setProviderLeadOn} />
+        <LeadProviderRows onInstalledChange={setProviderLeadOn} activeProfiles={settings ? settings.active_profile ?? {} : undefined} />
       </div>
 
       {/* 网络代理放在通用页最后（审查 2026-11-19）：首屏留给语言、自启、更新和「运行」组；

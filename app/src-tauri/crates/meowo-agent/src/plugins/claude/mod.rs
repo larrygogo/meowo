@@ -847,6 +847,10 @@ impl AgentPlugin for Claude {
         true // App 给 Claude Code 装了 UserPromptSubmit `lead prompt` hook（app lead.rs add_lead_hooks）
     }
 
+    fn lead_wake_on_resume(&self) -> bool {
+        true // SessionStart 的 wait hook 通过 asyncRewake 唤醒模型。
+    }
+
     fn composer(&self, _version: Option<&str>) -> Option<crate::chat_ui::ComposerSpec> {
         Some(crate::chat_ui::ComposerSpec {
             prompt_footer: false,

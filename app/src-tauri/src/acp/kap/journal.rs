@@ -18,6 +18,9 @@ use serde_json::Value;
 
 use crate::acp::timeline::{compaction_status, Assembler, Out, TextItem, TimelineEvent};
 
+#[path = "journal/background.rs"]
+mod background;
+
 /// 工具输出在日志里最多留多少字（同 `acp_journal`）。
 const OUTPUT_MAX_CHARS: usize = 64 * 1024;
 /// 编辑/写入详情每段文字最多留多少字。
@@ -69,6 +72,8 @@ pub(crate) struct KimiJournal {
     roles: HashMap<String, ItemRole>,
     /// 还没收尾的工具快照。
     tools: HashMap<String, ToolSnap>,
+    /// 按真实 task_id 保存跨回合的工具，原条目和回合号在结束时原样写回。
+    detached: HashMap<String, Out>,
     /// 本宿主乐观写入过的 `prompt_id`：WS 随后推来对应的 `user_message` 时去重，不写双份。
     echoed_prompts: HashSet<String>,
     /// 本回合最近一次已写出的重试行（连着重试共用一行，免得刷屏）。
@@ -86,6 +91,7 @@ impl KimiJournal {
             asm: Assembler::new("kap"),
             roles: HashMap::new(),
             tools: HashMap::new(),
+            detached: HashMap::new(),
             echoed_prompts: HashSet::new(),
             retry: None,
             retry_seq: 0,
@@ -135,13 +141,15 @@ impl KimiJournal {
             JournalToolState::Interrupted
         };
         self.tools.clear();
-        self.asm.apply(TimelineEvent::TurnEnd {
+        let mut rows = self.asm.apply(TimelineEvent::TurnEnd {
             turn: None,
             at,
             state,
             open_tools,
             divider: state == JournalTurnState::Interrupted,
-        })
+        });
+        rows.extend(self.detached.drain().map(|(_, row)| background::finish(row, JournalToolState::Interrupted)));
+        rows
     }
 
     /// 处理一条 KAP WebSocket 帧，返回要写入对话日志的条目与（若回合出错）错误原文。
@@ -155,6 +163,7 @@ impl KimiJournal {
             "item.ended" => (self.on_item_ended(&frame["item"]), None),
             "item.updated" => (self.on_item_updated(frame), None),
             "item.delta" => (self.on_item_delta(frame), None),
+            "task" => (self.on_task(frame), None),
             "notice" => self.on_notice(frame),
             _ => (Vec::new(), None),
         }
@@ -544,12 +553,23 @@ fn clip_detail(text: &str) -> (String, bool) {
 
 fn tool_kind_for(name: &str) -> ToolKind {
     match name.to_ascii_lowercase().as_str() {
+        "agent" | "agentswarm" => ToolKind::Agent,
         "shell" | "bash" | "runcommand" | "execute" => ToolKind::Run,
         "readfile" | "readmediafile" | "read" => ToolKind::Read,
         "writefile" | "strreplacefile" | "edit" | "multiedit" | "applypatch" => ToolKind::Edit,
         "glob" | "grep" | "search" | "findfiles" => ToolKind::Search,
         "fetchurl" | "searchweb" | "webfetch" | "websearch" => ToolKind::Web,
         _ => ToolKind::Other,
+    }
+}
+
+/// 旧 KAP 日志保留了原始调用 id，但没标委派。仅修正这条管线的内置工具。
+pub(crate) fn fill_delegation(id: &str, body: &mut JournalBody) {
+    let Some(call) = id.strip_prefix("kap:tool:").filter(|s| !s.is_empty()) else { return };
+    let JournalBody::ToolCall { name, tool_kind, subagent, .. } = body else { return };
+    if *tool_kind == ToolKind::Other && tool_kind_for(name) == ToolKind::Agent {
+        *tool_kind = ToolKind::Agent;
+        subagent.get_or_insert_with(|| SubagentLocator { call_id: Some(call.to_owned()), threads: vec![] });
     }
 }
 
@@ -613,15 +633,21 @@ fn merge_tool_fields(item_id: &str, snap: &mut ToolSnap, src: &Value, ended_fram
     {
         snap.exit = Some(code);
     }
-    if let Some(refs) = src["agent_refs"].as_array().filter(|a| !a.is_empty()) {
-        let threads: Vec<String> = refs
-            .iter()
-            .filter_map(|r| r["agent_id"].as_str().map(str::to_string))
-            .collect();
-        snap.subagent = Some(SubagentLocator {
+    if snap.kind == ToolKind::Agent {
+        // 派出时可能还没有 agent_refs。先按调用定位，后续帧再补分支，不能因终帧缺字段丢掉已有定位。
+        let locator = snap.subagent.get_or_insert_with(|| SubagentLocator {
             call_id: Some(item_id.to_string()),
-            threads,
+            threads: Vec::new(),
         });
+        if let Some(refs) = src["agent_refs"].as_array() {
+            for id in refs.iter().filter_map(|r| r["agent_id"].as_str()).map(str::trim) {
+                if !id.is_empty() && !locator.threads.iter().any(|old| old == id) {
+                    locator.threads.push(id.to_owned());
+                }
+            }
+        }
+    } else {
+        snap.subagent = None;
     }
     let is_ended = ended_frame || src["status"].as_str() == Some("ended");
     if is_ended {

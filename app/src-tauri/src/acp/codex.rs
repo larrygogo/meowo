@@ -27,6 +27,9 @@ use serde_json::{json, Value};
 use super::failure::{self, Kind};
 use super::peer::{AcpError, Incoming, Peer};
 
+#[path = "codex/terminals.rs"]
+mod terminals;
+
 /// 握手、建 thread 的等待上限：app-server 冷启动要连 MCP，实测数秒。
 const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
 /// `turn/start`、`turn/interrupt` 这类即时应答的请求。
@@ -818,21 +821,16 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapt
     }
     // 图片附件走 Codex app-server 原生 `localImage` 块，非图片附件并入文本路径。
     let mut image_paths: Vec<String> = Vec::new();
-    let mut text_body = input.text.clone();
+    let mut fallback_paths = Vec::new();
     for path_str in &input.attachments {
         let path = std::path::Path::new(path_str);
         if super::adapter::image_mime(path).is_some() && path.is_file() {
             image_paths.push(path_str.clone());
         } else {
-            let trimmed = path_str.trim();
-            if !trimmed.is_empty() && !text_body.contains(trimmed) {
-                if !text_body.is_empty() {
-                    text_body.push('\n');
-                }
-                text_body.push_str(trimmed);
-            }
+            fallback_paths.push(path_str.as_str());
         }
     }
+    let text_body = input.text_with_paths(fallback_paths);
     // 每回合带上协作模式（计划 / 默认），读这条会话存的选择：新建时选的计划、对话里切过的都算。
     // codex 只在计划模式下给模型提问工具（request_user_input）。
     let mut params = turn_start_params(&session.thread_id, &text_body);
@@ -1124,8 +1122,7 @@ fn on_notification(app: &tauri::AppHandle, sid: i64, method: &str, params: &Valu
         return;
     }
     // 先写日志（界面订阅它），再做原来的回合状态。
-    let outs = session.journal.lock().map(|mut j| j.on(method, params, crate::now_ms())).unwrap_or_default();
-    write_journal(app, sid, outs);
+    terminals::journal_notification(&session, sid, method, params);
     match method {
         "turn/started" => {
             if let (Some(turn), Ok(mut t)) = (params["turn"]["id"].as_str(), session.turn_id.lock())
@@ -1148,6 +1145,11 @@ fn on_notification(app: &tauri::AppHandle, sid: i64, method: &str, params: &Valu
                 (params["item"]["id"].as_str(), session.file_changes.lock())
             {
                 changes.remove(id);
+            }
+            if let Some(claim) = meowo_reporter::lead_provider::codex_chat_claim(
+                &session.cwd, &session.thread_id, params,
+            ) {
+                tauri::async_runtime::spawn_blocking(claim);
             }
         }
         "item/completed" if params["item"]["type"] == "agentMessage" => {

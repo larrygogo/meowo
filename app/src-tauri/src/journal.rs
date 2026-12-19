@@ -56,6 +56,9 @@ impl Host {
 
     fn queue(&mut self, sid: i64, item_id: String, turn_id: Option<String>, mut body: JournalBody) {
         crate::mcp_receipts::upgrade_journal_body(sid, &mut body);
+        if let JournalBody::ToolCall { tool_kind: kind @ (ToolKind::Run | ToolKind::Agent), state, background, .. } = &body {
+            crate::acp::adapter::track_background(sid, &item_id, *kind, *background && *state == JournalToolState::Running);
+        }
         if let JournalBody::Turn { turn_id: id, state, .. } = &body {
             if *state == meowo_protocol::journal::JournalTurnState::Running {
                 self.open_turns.insert(sid, id.clone());
@@ -152,6 +155,20 @@ fn sanitize_image_refs(body: &mut JournalBody) {
     }
 }
 
+/// 旧版 OpenCode 仅保存了原始参数。读取时恢复详情，不改库里的记录。
+fn fill_legacy_opencode_tool(item_id: &str, body: &mut JournalBody) {
+    if !item_id.starts_with("oc:tool:") { return; }
+    let JournalBody::ToolCall { name, input: Some(input), detail: detail @ None, tool_kind, .. } = body else {
+        return;
+    };
+    let Ok(args) = serde_json::from_str(input) else { return };
+    let (kind, parsed) = meowo_agent::plugins::opencode::native_tool(name, &args);
+    if parsed.is_some() {
+        *tool_kind = kind;
+        *detail = parsed;
+    }
+}
+
 fn to_item(row: &JournalRow) -> Option<JournalItem> {
     // 读不懂的条目（更新版本写的新种类）跳过，不让整批失败；记一行，免得缺条目没人知道。
     let mut body = match serde_json::from_str(&row.body) {
@@ -163,6 +180,7 @@ fn to_item(row: &JournalRow) -> Option<JournalItem> {
     };
     sanitize_image_refs(&mut body);
     fill_legacy_subagent(&row.item_id, &mut body);
+    fill_legacy_opencode_tool(&row.item_id, &mut body);
     Some(JournalItem {
         id: row.item_id.clone(),
         ord: row.ord,
@@ -208,6 +226,10 @@ pub(crate) fn put(app: &tauri::AppHandle, sid: i64, item_id: impl Into<String>, 
         }
         h.queue(sid, item_id.into(), turn_id.map(str::to_string), body);
     }
+    schedule_flush();
+}
+
+fn schedule_flush() {
     if !SCHEDULED.swap(true, Ordering::AcqRel) {
         std::thread::spawn(|| {
             std::thread::sleep(COALESCE);
@@ -315,7 +337,7 @@ fn missing_turns(
         return Ok(Vec::new());
     }
     let rows = store.turns_before(sid, min_ord).map_err(|e| e.to_string())?;
-    Ok(rows
+    let mut context: Vec<_> = rows
         .iter()
         .filter_map(to_item)
         .filter(|item| match &item.body {
@@ -327,7 +349,22 @@ fn missing_turns(
             }
             _ => false,
         })
-        .collect())
+        .collect();
+    // turns 是不参与分页下沿计算的上下文。跨回合后台任务可能比窗口里最早一条还早，
+    // 切回会话时仍要在停靠栏显示。只按宿主记着的主键取，拒绝已结束或陈旧的状态。
+    if include_running {
+        for id in crate::acp::adapter::background_ids(sid) {
+            let Ok(row) = store.row(sid, &id) else { continue };
+            if row.ord >= min_ord {
+                continue;
+            }
+            let Some(item) = to_item(&row) else { continue };
+            if matches!(item.body, JournalBody::ToolCall { state: JournalToolState::Running, background: true, .. }) {
+                context.push(item);
+            }
+        }
+    }
+    Ok(context)
 }
 
 fn page_in(store: &JournalStore, sid: i64, before: Option<i64>, limit: usize) -> Result<JournalBatch, String> {
@@ -531,30 +568,35 @@ pub(crate) struct DelegationEnd {
     pub text: String,
 }
 
-/// 记成「已中断」或仍在后台运行中的子任务委派：(调用 id 列表, 是否含运行中的后台委派)。
+pub(crate) struct PendingDelegation {
+    pub item_id: String,
+    pub seq: i64,
+    pub locator: SubagentLocator,
+}
+
+/// 回查期间同一条目可能已被新回执改写。只给原条目的原版本补结局。
+pub(crate) type RecoveredDelegations = HashMap<String, (i64, DelegationEnd)>;
+
+/// 记成「已中断」或仍在后台运行中的子任务委派。
 /// - Meowo 重启时后台子任务会被收成已中断，但 Agent 进程没退出，子任务照常跑完并把通知写进会话文件；
 /// - Antigravity 的 `invoke_subagent` 异步启动后在日志里标成 `Running + background`，结局同样落在会话库里。
 ///
 /// 两种情况都交给 `chat::reconcile_delegations` 补齐结局。
-pub(crate) fn pending_delegations(sid: i64) -> (Vec<String>, bool) {
-    let Ok(mut h) = host().lock() else { return (Vec::new(), false) };
-    let Ok(store) = h.store() else { return (Vec::new(), false) };
-    let Ok(rows) = store.all(sid) else { return (Vec::new(), false) };
-    let mut calls = Vec::new();
-    let mut has_running = false;
-    for row in &rows {
-        if let Some((call, body)) = stranded(row) {
-            if matches!(body, JournalBody::ToolCall { state: JournalToolState::Running, .. }) {
-                has_running = true;
-            }
-            calls.push(call);
-        }
-    }
-    (calls, has_running)
+pub(crate) fn pending_delegations(sid: i64) -> Vec<PendingDelegation> {
+    let rows = {
+        let Ok(mut h) = host().lock() else { return Vec::new() };
+        let Ok(store) = h.store() else { return Vec::new() };
+        let Ok(rows) = store.all(sid) else { return Vec::new() };
+        rows
+    };
+    rows.into_iter().filter_map(|row| {
+        let (locator, _) = stranded(&row)?;
+        Some(PendingDelegation { item_id: row.item_id, seq: row.seq, locator })
+    }).collect()
 }
 
-/// 待补齐结局的子任务委派（已中断，或运行中的后台子代理）：(调用 id, 条目正文)。
-fn stranded(row: &JournalRow) -> Option<(String, JournalBody)> {
+/// 与展开详情使用同一份定位。旧 Codex 日志只有子线程编号，不能要求必须有调用编号。
+fn stranded(row: &JournalRow) -> Option<(SubagentLocator, JournalBody)> {
     if row.kind != "tool_call" {
         return None;
     }
@@ -567,28 +609,37 @@ fn stranded(row: &JournalRow) -> Option<(String, JournalBody)> {
     if !pending {
         return None;
     }
-    let call = loc.call_id.clone()?;
-    Some((call, body))
+    if loc.call_id.as_deref().is_none_or(str::is_empty) && loc.threads.is_empty() {
+        return None;
+    }
+    Some((loc.clone(), body))
 }
 
 /// 找到结局的已中断委派改成终态，结论换成通知里的原文。
-pub(crate) fn settle_delegations(app: &tauri::AppHandle, sid: i64, ends: &HashMap<String, DelegationEnd>) {
-    let rows = {
+pub(crate) fn settle_delegations(app: &tauri::AppHandle, sid: i64, ends: &RecoveredDelegations) {
+    {
         let Ok(mut h) = host().lock() else { return };
         let Ok(store) = h.store() else { return };
         let Ok(rows) = store.all(sid) else { return };
-        rows
-    };
-    for (item_id, turn_id, body) in delegation_writes(&rows, ends) {
-        put(app, sid, item_id, turn_id.as_deref(), body);
+        if h.app.is_none() {
+            h.app = Some(app.clone());
+        }
+        for (item_id, turn_id, body) in delegation_writes(&rows, ends) {
+            // 60ms 合并窗口里已有主链回执时，不能用较早的侧车结果覆盖它。
+            if !h.pending.get(&sid).is_some_and(|items| items.iter().any(|(id, _)| *id == item_id)) {
+                h.queue(sid, item_id, turn_id, body);
+            }
+        }
     }
+    schedule_flush();
 }
 
-fn delegation_writes(rows: &[JournalRow], ends: &HashMap<String, DelegationEnd>) -> Vec<(String, Option<String>, JournalBody)> {
+fn delegation_writes(rows: &[JournalRow], ends: &RecoveredDelegations) -> Vec<(String, Option<String>, JournalBody)> {
     let mut out = Vec::new();
     for row in rows {
-        let Some((call, mut body)) = stranded(row) else { continue };
-        let Some(end) = ends.get(&call) else { continue };
+        let Some((seq, end)) = ends.get(&row.item_id) else { continue };
+        if *seq != row.seq { continue; }
+        let Some((_, mut body)) = stranded(row) else { continue };
         if let JournalBody::ToolCall { state, output, background, .. } = &mut body {
             *state = end.state;
             *background = false;
@@ -972,6 +1023,50 @@ pub(crate) fn request_kind(body: &JournalBody) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn live_commands_follow_item_identity_and_host_lifetime() {
+        use crate::acp::adapter::{background_counts, bind, unbind, Kind};
+        let busy_shells = |id| background_counts(id).shells;
+        use JournalToolState::{Completed, Failed, Interrupted, Running};
+        let sid = -94539;
+        let mut host = Host::default();
+        let mut put = |id: &str, tool_kind, state, background| {
+            host.queue(sid, id.into(), None, JournalBody::ToolCall {
+                name: "shell".into(), tool_kind, detail: None, title: "cmd".into(), input: None,
+                output: None, state, exit_code: None, background, subagent: None,
+            });
+        };
+        bind(sid, Kind::Codex);
+        put("fg", ToolKind::Run, Running, false);
+        put("agent", ToolKind::Agent, Running, true);
+        assert_eq!(busy_shells(sid), 0);
+        for id in ["a", "a", "b", "c", "d"] {
+            put(id, ToolKind::Run, Running, true);
+        }
+        assert_eq!(busy_shells(sid), 4);
+        assert_eq!(busy_shells(sid - 1), 0);
+        for (id, state) in [("a", Completed), ("b", Failed), ("c", Interrupted)] {
+            put(id, ToolKind::Run, state, false);
+        }
+        unbind(sid, Kind::Claude);
+        assert_eq!(busy_shells(sid), 1);
+        unbind(sid, Kind::Codex);
+        put("late", ToolKind::Run, Running, true);
+        assert_eq!(busy_shells(sid), 0);
+        bind(sid, Kind::Codex);
+        assert_eq!(busy_shells(sid), 0);
+        unbind(sid, Kind::Codex);
+        bind(sid, Kind::KimiKap);
+        put("agent", ToolKind::Agent, Running, true);
+        put("agent", ToolKind::Agent, Running, true);
+        let counts = background_counts(sid);
+        assert!(counts.busy());
+        assert_eq!((counts.subagents, counts.shells), (1, 0));
+        put("agent", ToolKind::Agent, Completed, false);
+        assert!(!background_counts(sid).busy());
+        unbind(sid, Kind::KimiKap);
+    }
+
     /// 对话模式写进库的工具输出带着 CLI 另存截图的路径（2026-12-08 kimi-cu 截图实测，已写进库的旧条目
     /// 也是这样）：读出时这一行改成普通文字，前端不会拿它去加载；指向 Meowo 图片目录的引用行原样保留。
     #[test]
@@ -1043,6 +1138,21 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_delegation_can_have_only_a_thread_id() {
+        let row = |threads: Vec<String>| JournalRow {
+            item_id: "codex:t:subagent-child".into(), ord: 1, seq: 5, kind: "tool_call".into(),
+            turn_id: Some("t".into()), created_at: 1, updated_at: 5,
+            body: serde_json::to_string(&JournalBody::ToolCall {
+                name: "spawn_agent".into(), tool_kind: ToolKind::Agent, detail: None,
+                title: "核对".into(), input: None, output: None, state: JournalToolState::Interrupted,
+                exit_code: None, background: false, subagent: Some(SubagentLocator { call_id: None, threads }),
+            }).unwrap(),
+        };
+        assert!(stranded(&row(vec!["child".into()])).is_some());
+        assert!(stranded(&row(vec![])).is_none());
+    }
+
+    #[test]
     fn stranded_delegation_takes_the_found_end() {
         let row = |id: &str, body: &JournalBody| JournalRow {
             item_id: id.into(), ord: 0, seq: 0, kind: kind_of(body).into(), turn_id: Some("t".into()),
@@ -1058,9 +1168,10 @@ mod tests {
             row("claude:tool:b", &agent(JournalToolState::Completed, "b")),
             row("claude:tool:c", &agent(JournalToolState::Interrupted, "c")),
         ];
-        let ends: HashMap<String, DelegationEnd> = [
-            ("a".to_string(), DelegationEnd { state: JournalToolState::Completed, text: "完成".into() }),
-            ("b".to_string(), DelegationEnd { state: JournalToolState::Failed, text: "不该动".into() }),
+        let ends: RecoveredDelegations = [
+            ("claude:tool:a".to_string(), (0, DelegationEnd { state: JournalToolState::Completed, text: "完成".into() })),
+            ("claude:tool:b".to_string(), (0, DelegationEnd { state: JournalToolState::Failed, text: "不该动".into() })),
+            ("claude:tool:c".to_string(), (1, DelegationEnd { state: JournalToolState::Completed, text: "版本已变".into() })),
         ]
         .into();
         let writes = delegation_writes(&rows, &ends);
@@ -1160,6 +1271,25 @@ mod tests {
         assert!(matches!(&out[1], ChatItem::ToolResult { subagent: Some(o), .. } if o.running == 1 && o.completed == 0 && !o.interrupted));
     }
 
+    #[test]
+    fn parity_old_opencode_tools_recover_only_from_their_own_input() {
+        let read = |id: &str, input: &str| {
+            let body = JournalBody::ToolCall {
+                name: "write".into(), tool_kind: ToolKind::Edit, detail: None, title: "a.txt".into(),
+                input: Some(input.into()), output: None, state: JournalToolState::Completed, exit_code: None,
+                background: false, subagent: None,
+            };
+            to_item(&JournalRow {
+                item_id: id.into(), ord: 0, seq: 0, kind: kind_of(&body).into(), turn_id: Some("t".into()),
+                body: serde_json::to_string(&body).unwrap(), created_at: 1, updated_at: 5,
+            }).unwrap().body
+        };
+        let input = r#"{"filePath":"a.txt","content":"hi"}"#;
+        assert!(matches!(read("oc:tool:t", input), JournalBody::ToolCall { tool_kind: ToolKind::Write, detail: Some(_), .. }));
+        assert!(matches!(read("other:t", input), JournalBody::ToolCall { tool_kind: ToolKind::Edit, detail: None, .. }));
+        assert!(matches!(read("oc:tool:t", "{bad"), JournalBody::ToolCall { detail: None, .. }));
+    }
+
     /// 记子任务定位之前写进库的派子代理工具卡：读出时补上定位。导入条目按导入前缀认，
     /// 适配器写的交给各家日志转换器认（Claude 的条目 id、Codex input 里的子线程 id）。已有定位的不动。
     #[test]
@@ -1254,6 +1384,36 @@ mod tests {
 
     /// 长回合超过一页时，首屏尾部页的 `items` 里不含回合行，`turns` 必须补回该回合的回合行，
     /// 并且 `items` 的起始 `ord` 保持分页下沿不变（不把回合行混进 items 破坏向上翻页）。
+    #[test]
+    fn live_background_is_pinned_across_long_pages_without_moving_the_floor() {
+        use crate::acp::adapter::{bind, unbind, Kind};
+        for (sid, kind) in [(-4021, Kind::Codex), (-4022, Kind::KimiKap)] {
+            bind(sid, kind);
+            let mut host = Host { store: Some(JournalStore::open_in_memory().unwrap()), ..Host::default() };
+            let command = |state, background| JournalBody::ToolCall {
+                name: "shell".into(), tool_kind: ToolKind::Run, detail: None, title: "cmd".into(),
+                input: None, output: None, state, exit_code: None, background, subagent: None,
+            };
+            host.queue(sid, "long".into(), Some("previous".into()), command(JournalToolState::Running, true));
+            for i in 0..=PAGE_ITEMS {
+                host.queue(sid, format!("n{i}"), Some("next".into()), command(JournalToolState::Completed, false));
+            }
+            host.flush_session(sid).unwrap();
+            let store = host.store().unwrap();
+            let first = page_in(store, sid, None, PAGE_ITEMS).unwrap();
+            assert_eq!(first.items.len(), PAGE_ITEMS);
+            assert_eq!(first.items[0].id, "n1");
+            assert_eq!(first.turns.iter().filter(|t| t.id == "long").count(), 1);
+            let earlier = page_in(store, sid, Some(first.items[0].ord), PAGE_ITEMS).unwrap();
+            assert_eq!(earlier.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["long", "n0"]);
+            assert!(earlier.turns.is_empty());
+            host.queue(sid, "long".into(), None, command(JournalToolState::Failed, false));
+            host.flush_session(sid).unwrap();
+            assert!(page_in(host.store().unwrap(), sid, None, PAGE_ITEMS).unwrap().turns.is_empty());
+            unbind(sid, kind);
+        }
+    }
+
     #[test]
     fn page_carries_cropped_turn_rows_without_shifting_floor() {
         use meowo_protocol::journal::JournalTurnState;

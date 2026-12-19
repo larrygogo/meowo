@@ -93,7 +93,10 @@ export function QueuedPrompts({
     setDismissing(item.id);
     try {
       // 卡在 delivering 时原发送 Promise 可能永不返回；这里只结束宿主记账，不冒充撤回 CLI 输入。
-      if (item.state === "delivering") await promptQueueFinish(sessionId, item.id, false);
+      if (item.state === "delivering" && !await promptQueueFinish(sessionId, item.id, false, item.updatedAt)) {
+        onError("queue/not_cancellable");
+        return false;
+      }
       const cancelled = await promptQueueCancel(sessionId, item.id);
       if (!cancelled) onError("queue/not_cancellable");
       return cancelled;

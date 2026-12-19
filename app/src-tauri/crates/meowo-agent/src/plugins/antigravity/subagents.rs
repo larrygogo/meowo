@@ -340,6 +340,7 @@ impl SubagentSpec for AntigravitySubagents {
             }
         };
         vec![SubagentStream {
+            time_window_ms: None,
             label: hit.label,
             status,
             finished_at,
@@ -361,6 +362,7 @@ impl SubagentSpec for AntigravitySubagents {
                     None => (None, None),
                 };
                 Some(SubagentStream {
+                    time_window_ms: None,
                     label: None,
                     status,
                     finished_at,

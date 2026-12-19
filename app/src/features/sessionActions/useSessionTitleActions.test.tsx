@@ -253,6 +253,21 @@ describe("复制到其他引擎与分叉", () => {
     expect(deps.setSending).toHaveBeenLastCalledWith(false);
   });
 
+  it.each(["copy", "fork"])("%s 返回前已经切到别的会话，不抢走新窗口或交接草稿", async (action) => {
+    api.copySessionToProvider.mockResolvedValue({ handoffPath: "demo.md", tempId: -5 });
+    api.forkChatSession.mockResolvedValue(-8);
+    const { hook, deps } = setup({ chatPage: true });
+    await act(async () => {
+      const pending = action === "fork" ? hook.result.current.forkCurrent() : hook.result.current.startProviderCopy(codex);
+      deps.activeSessionRef.current = 2;
+      await pending;
+    });
+    expect(deps.resetTo).not.toHaveBeenCalled();
+    expect(deps.abandonFirstPrompt).not.toHaveBeenCalled();
+    expect(deps.handoffRef.current).toBeNull();
+    expect(deps.setSending).not.toHaveBeenCalledWith(false);
+  });
+
   it("复制失败报错，不切会话", async () => {
     api.copySessionToProvider.mockRejectedValue("bad");
     const { hook, deps } = setup();

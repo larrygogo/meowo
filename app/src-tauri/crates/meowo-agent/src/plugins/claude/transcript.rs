@@ -2395,6 +2395,7 @@ impl SubagentSpec for ClaudeSubagents {
             .or_else(|| Self::locate_by_agent_id(main_transcript, tool_use_id))
             .map(|path| {
                 vec![SubagentStream {
+                    time_window_ms: None,
                     label: None,
                     // claude 的 meta.json 只记身份不记结局，没有可靠的状态信号。
                     status: None,

@@ -199,13 +199,15 @@ export function useSessionTitleActions(deps: SessionTitleActionsDeps) {
     setSendError("");
     try {
       const started = await copySessionToProvider(sessionId, target.id, model ? { model } : undefined);
+      // 创建新会话可以慢于用户切换窗口。此时不得覆盖新会话的首条消息或把焦点抢回去。
+      if (activeSessionRef.current !== sessionId) return;
       abandonFirstPrompt();
       handoffRef.current = { prompt: t.chat.handoffPrompt(started.handoffPath), failMessage: t.chat.handoffInjectFailed, expectProvider: target.id, at: Date.now(), tempId: started.tempId, realId: null };
       resetTo(started.tempId);
     } catch (error) {
-      setSendError(formatBackendError(error, t.locale));
+      if (activeSessionRef.current === sessionId) setSendError(formatBackendError(error, t.locale));
     } finally {
-      setSending(false);
+      if (activeSessionRef.current === sessionId) setSending(false);
     }
   };
 
@@ -242,22 +244,27 @@ export function useSessionTitleActions(deps: SessionTitleActionsDeps) {
   /// 分叉会话（对照 Kimi 会话菜单的「分叉会话」）：后端用 CLI 原生分叉在原目录起一个独立的
   /// 新会话（带完整上下文，原会话不动），这里切过去——与切换引擎同样落在临时会话上等认领。
   const forkCurrent = async () => {
-    if (sessionId <= 0) return;
+    if (sessionId <= 0) return false;
     setSending(true);
     setSendError("");
     try {
       // 分叉出来的终端与当前终端同尺寸（写死的话首屏先按占位宽度排版，挂上后再整屏重排）。
       // 标题菜单在外壳里、两种会话共用：对话会话分出来的也是对话会话（Claude --fork-session、Codex thread/fork、ACP session/fork）。
+      let next: number;
       if (chatPage) {
-        resetTo(await forkChatSession(sessionId));
-        return;
+        next = await forkChatSession(sessionId);
+      } else {
+        const grid = launchGrid(terminalGridRef.current);
+        next = await forkSession(sessionId, grid.cols, grid.rows);
       }
-      const grid = launchGrid(terminalGridRef.current);
-      resetTo(await forkSession(sessionId, grid.cols, grid.rows));
+      if (activeSessionRef.current !== sessionId) return false;
+      resetTo(next);
+      return true;
     } catch (error) {
-      setSendError(formatBackendError(error, t.locale));
+      if (activeSessionRef.current === sessionId) setSendError(formatBackendError(error, t.locale));
+      return false;
     } finally {
-      setSending(false);
+      if (activeSessionRef.current === sessionId) setSending(false);
     }
   };
 

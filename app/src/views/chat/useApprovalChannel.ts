@@ -7,6 +7,7 @@
  * 终端写入和屏幕识别交织，是「回应」不是「接收」。
  */
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -160,6 +161,16 @@ export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setVi
   // ⇒ emit 能到达本窗口，轮询只需低频保险。ref 而非 state：翻转不需要重渲染，
   // 下一拍轮询自然读到新值。
   const pushProvenRef = useRef(false);
+  // 审批、提问可在另一端处理。请求飞行期间若推送或本地作答改变卡片，旧快照整份作废。
+  const cardVersion = useRef(0);
+  const updateApproval = useCallback<typeof setApproval>((value) => {
+    cardVersion.current++;
+    setApproval(value);
+  }, [setApproval]);
+  const updateQuestion = useCallback<typeof setStructuredQuestion>((value) => {
+    cardVersion.current++;
+    setStructuredQuestion(value);
+  }, []);
   // 审批 + 题面的轮询兜底，一次 IPC 取两样（此前是两条 400ms 的独立轮询）。push 事件
   // 是主路径：通道一旦证明可用，轮询退避到 2.5s 只做保险——空闲对话窗的 IPC 频次从
   // ~5 次/秒降到 ~1 次/秒。事件从未到达过（冷启动 1~2s 窗口、通道故障）时保持 400ms，
@@ -168,8 +179,9 @@ export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setVi
     if (sessionId <= 0) return;
     let cancelled = false;
     let timer: number | undefined;
-    const poll = () => pendingInteraction(sessionId).then((snapshot) => {
-      if (cancelled) return;
+    let latest = 0;
+    const poll = (round: number, version: number) => pendingInteraction(sessionId).then((snapshot) => {
+      if (cancelled || round !== latest || version !== cardVersion.current) return;
       const { approval: legacyApproval, question, runtimeRequest, runtimeRequests } = snapshot;
       // 进程代次变了：上一个进程留下的提示条与卡片作废（旧宿主不带这个字段，按 0）。
       const generation = snapshot.ptyGeneration ?? 0;
@@ -230,13 +242,24 @@ export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setVi
       });
     }).catch(() => {});
     const tick = () => {
-      void poll().then(() => {
-        if (cancelled) return;
+      window.clearTimeout(timer);
+      const round = ++latest;
+      void poll(round, cardVersion.current).then(() => {
+        if (cancelled || round !== latest) return;
         timer = window.setTimeout(tick, pushProvenRef.current ? 2_500 : 400);
       });
     };
+    // 手机恢复联网或解锁时，断线前的请求可能仍未返回。只让最新一轮安排下一次轮询。
+    const onVisible = () => { if (!document.hidden) tick(); };
+    window.addEventListener("online", tick);
+    document.addEventListener("visibilitychange", onVisible);
     tick();
-    return () => { cancelled = true; window.clearTimeout(timer); };
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      window.removeEventListener("online", tick);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps -- 会话级状态（sessionScope 的 useSessionState / useSessionRef）的 setter 与 ref 引用稳定，依赖同原来
   }, [sessionId, setSendError]);
 
@@ -284,7 +307,7 @@ export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setVi
         return next;
       });
       setBrokerOwnsReview(true);
-      setApproval(asRuntimeApproval(event.payload));
+      updateApproval(asRuntimeApproval(event.payload));
       // 用户正在终端视图里操作时别把界面切回对话（焦点在 xterm，切换会打断输入）；
       // 不在终端才拉回来——审批卡在对话页，没人看就等于卡住。
       if (viewRef.current !== "terminal") setView("chat");
@@ -317,7 +340,7 @@ export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setVi
       ) {
         setSendError(approvalEndedNotice(event.payload.endedStatus, tRef.current));
       }
-      setApproval((current) => current?.requestId === event.payload.requestId ? null : current);
+      updateApproval((current) => current?.requestId === event.payload.requestId ? null : current);
       setLiveQuestionId((current) => (current === event.payload.requestId ? null : current));
       // 对话界面宿主的提问被中断（取消）：照实说「已取消」，不等轮询发现题面没了再说成「在别处处理」。
       if (event.payload.endedStatus === "cancelled") {
@@ -345,7 +368,7 @@ export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setVi
     if (payload.sessionId === activeSessionRef.current) {
       // 题面卡就是处理面：抑制 pendingReview 的「去终端处理」降级卡（与 broker 审批同理）。
       setBrokerOwnsReview(true);
-      setStructuredQuestion(payload);
+      updateQuestion(payload);
       // push 到卡出现、用户在下一轮 poll 前就点收起时，liveQuestionId 还停在上一题
       // 的值（或 null），折叠条会被判死秒清——push 这条路径同样要同步（复核指出）。
       setLiveQuestionId(payload.requestId);
@@ -389,8 +412,8 @@ export function useApprovalChannel({ sessionId, activeSessionRef, viewRef, setVi
   }, [sessionId]);
 
   return {
-    approval, setApproval, approvalCountdown, approvalTimedOut,
-    structuredQuestion, setStructuredQuestion, liveQuestionId,
+    approval, setApproval: updateApproval, approvalCountdown, approvalTimedOut,
+    structuredQuestion, setStructuredQuestion: updateQuestion, liveQuestionId,
     approvalAwaitingIds, setApprovalAwaitingIds,
     brokerOwnsReview, setBrokerOwnsReview,
     // 交出去给消解逻辑清空:卡了结时必须连领养暂存一起清,否则切走再切回弹幽灵卡。

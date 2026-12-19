@@ -6,15 +6,17 @@ import { invoke, chatUiReady } from "./chatWindow.harness";
 import { ChatWindow } from "./ChatWindow";
 import { chatUi } from "../test/agents";
 
-function mount(sessionId: number, status: string, provider = "kimi", midTurn = false, queue: Array<{ id: number; state: string; prompt: string }> = []) {
+function mount(sessionId: number, status: string, provider = "kimi", midTurn = false, queue: Array<{ id: number; state: string; prompt: string }> = [], facts: Record<string, unknown> = {}, confirmed = false) {
   window.history.replaceState({}, "", `/?sessionId=${sessionId}`);
   const history = {
     sessionId, title: "对话", status, provider, cwd: "C:/repo", chatMidTurnInput: midTurn,
     supported: true, offset: 1, reset: false, pendingReview: null, hasMore: false, earliest: 0,
     items: [{ type: "user_text", id: "u1", timestamp: null, text: "你好" }],
-    acp: true, acpFork: false, clearedContext: false, ptyManaged: false, connected: true,
+    acp: true, acpFork: false, clearedContext: false, ptyManaged: false, connected: true, ...facts,
   };
   invoke.mockImplementation((command: string, args?: { offset?: number; draft?: { prompt: string } }) => {
+    if (command === "fork_chat_session") return Promise.reject(new Error("fork unavailable"));
+    if (command === "confirm_dialog") return Promise.resolve(confirmed);
     if (command === "get_chat_history") return Promise.resolve({ ...history, items: (args?.offset ?? 0) > 0 ? [] : history.items });
     if (command === "pending_interaction") return Promise.resolve({ approval: null, question: null });
     if (command === "agent_chat_ui") return Promise.resolve(chatUi(provider));
@@ -44,6 +46,96 @@ async function enter(text: string) {
 }
 
 describe("ChatWindow 对话会话排队", () => {
+  it("对话按本次发送的去向提示，不沿用 Codex 终端的排队文案", async () => {
+    invoke.mockClear();
+    mount(9410, "running", "codex", true, [], { chatMidTurnDelivery: "currentTurn" });
+    await chatUiReady();
+    expect(box().placeholder).toContain("插入当前回合");
+    await enter("继续");
+    expect(calls("send_acp_prompt")).toHaveLength(1);
+    expect(calls("prompt_queue_enqueue")).toHaveLength(0);
+  });
+
+  it("旧宿主只声明接收时不承诺处理时机", async () => {
+    mount(9411, "running", "codex", true);
+    await chatUiReady();
+    expect(box().placeholder).toContain("交给 Agent");
+  });
+
+  it.each([false, true])("文件撤回先确认，确认结果 %s", async (confirmed) => {
+    invoke.mockClear();
+    mount(9412, "waiting", "opencode", false, [], { chatUndo: true, chatUndoScope: "workspace" }, confirmed);
+    await chatUiReady();
+    await enter("/undo ");
+    expect(calls("confirm_dialog")).toHaveLength(1);
+    expect(calls("confirm_dialog")[0][1]).toMatchObject({ danger: true, message: expect.stringContaining("文件") });
+    expect(calls("undo_chat_turn")).toHaveLength(confirmed ? 1 : 0);
+    expect(calls("send_acp_prompt")).toHaveLength(0);
+    expect(box().value.trim()).toBe(confirmed ? "" : "/undo");
+  });
+
+  it("旧宿主缺少撤回范围，取消时不唤醒会话", async () => {
+    invoke.mockClear();
+    mount(9414, "waiting", "opencode", false, [], { chatUndo: true, acp: false, chatSession: true, connected: false });
+    await chatUiReady();
+    await enter("/undo ");
+    expect(calls("confirm_dialog")).toHaveLength(1);
+    expect(calls("undo_chat_turn")).toHaveLength(0);
+    expect(calls("reopen_chat_session")).toHaveLength(0);
+  });
+
+  it.each([false, true])("没有宿主撤回能力时，只转交 Agent 明确声明的命令 %s", async (reported) => {
+    invoke.mockClear();
+    mount(9415, "waiting", "grok", false, [], {
+      acpCommands: reported ? [{ name: "undo", token: "/", kind: "command" }] : [],
+    });
+    await chatUiReady();
+    await enter("/undo ");
+    expect(calls("undo_chat_turn")).toHaveLength(0);
+    expect(calls("send_acp_prompt")).toHaveLength(reported ? 1 : 0);
+    expect(box().value.trim()).toBe(reported ? "" : "/undo");
+  });
+
+  it.each(["/compact ", "/COMPACT 重点", "/effort high"])("未声明的命令 %s 不当作提示发送", async (command) => {
+    invoke.mockClear();
+    mount(9420, "waiting", "qwen-code", false, [], { acpCommands: [] });
+    await chatUiReady();
+    await enter(command);
+    expect(calls("send_acp_prompt")).toHaveLength(0);
+    expect(box().value.trim()).toBe(command.trim());
+  });
+
+  it.each(["effort", "compact"])("没有宿主入口时保留上报的原生命令 /%s", async (name) => {
+    invoke.mockClear();
+    mount(9421, "waiting", "qwen-code", false, [], {
+      acpCommands: [{ token: "/", name, kind: "command" }],
+    });
+    await chatUiReady();
+    await enter("/" + name + " high");
+    expect(calls("send_acp_prompt")).toHaveLength(1);
+    expect(box().value).toBe("");
+  });
+
+  it.each([true, false])("分叉失败保留草稿，不额外重开原会话（在线 %s）", async (acp) => {
+    invoke.mockClear();
+    mount(9430, "waiting", "codex", true, [], { chatSession: true, acp, connected: acp, acpFork: true });
+    await chatUiReady();
+    await enter("/fork ");
+    expect(calls("fork_chat_session")).toHaveLength(1);
+    expect(calls("reopen_chat_session")).toHaveLength(0);
+    expect(calls("send_acp_prompt")).toHaveLength(0);
+    expect(box().value.trim()).toBe("/fork");
+  });
+
+  it("只撤回对话不显示文件警告", async () => {
+    invoke.mockClear();
+    mount(9413, "waiting", "kimi", false, [], { chatUndo: true, chatUndoScope: "conversation" });
+    await chatUiReady();
+    await enter("/undo ");
+    expect(calls("confirm_dialog")).toHaveLength(0);
+    expect(calls("undo_chat_turn")).toHaveLength(1);
+  });
+
   it("回合在跑时发的话进排队卡片，不直接发给 Agent", async () => {
     invoke.mockClear();
     mount(9401, "running");

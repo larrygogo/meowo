@@ -1375,7 +1375,7 @@ describe("ChatWindow", () => {
     render(<ChatWindow />);
     fireEvent.click(await screen.findByRole("button", { name: "计划" }));
     expect(await screen.findByText("计划模式已开启，写出的计划会显示在这里")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "后台 Bash" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "后台命令" })).toBeNull();
   });
 
   /**

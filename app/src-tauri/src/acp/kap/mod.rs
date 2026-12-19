@@ -621,13 +621,7 @@ fn build_kap_content(http: &KapHttp, input: &PromptInput) -> Vec<Value> {
         }
         extra_paths.push(path_str.as_str());
     }
-    let mut text = input.text.trim().to_string();
-    if !extra_paths.is_empty() {
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        text.push_str(&extra_paths.join("\n"));
-    }
+    let text = input.text_with_paths(extra_paths);
     if !text.is_empty() {
         parts.insert(0, json!({"type": "text", "text": text}));
     }
@@ -863,7 +857,7 @@ fn on_ws_frame(app: &tauri::AppHandle, sid: i64, session: &Arc<KimiKapSession>, 
         "todo" => sync_todos(sid, frame),
         "interaction" => on_interaction(app, sid, session, frame),
         "turn.started" | "turn.ended" | "turn.updated" | "item.started" | "item.updated" | "item.ended"
-        | "item.delta" | "notice" => {
+        | "item.delta" | "notice" | "task" => {
             let at = crate::now_ms();
             let (outs, err_msg, reply) = match session.journal.lock() {
                 Ok(mut j) => {

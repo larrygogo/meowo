@@ -122,7 +122,7 @@ exports[`五家回放：真实会话样本 → 解析 → 归并 → 渲染 > op
 用户｜Read the file C:\\Windows\\win.ini and tell me its first line
 工具[error]｜读取｜C:/Windows/ win.ini｜读取失败｜The user rejected permission to use this specific tool call.
 用户｜Read the file C:\\Windows\\system.ini and tell me its first line
-工具[done]｜读取｜C:/Windows/ system.ini｜读取了 6 行｜读取了 6 行
+工具[done]｜读取｜C:/Windows/ system.ini｜读取了 1 行｜读取了 1 行
 助手｜The first line of C:\\Windows\\system.ini is: 复制; for 16-bit app support I…
 样本｜opencode.Iy4ogJ
 用户｜opencode要如何才能不要一直提示我确认权限
@@ -170,7 +170,7 @@ exports[`五家回放：真实会话样本 → 解析 → 归并 → 渲染 > op
 思考｜思考过程10s›
 工具[done]｜运行｜npx -y rea-agents@latest analyze-javascript-application "C:\\Program File…｜｜
 思考｜思考过程1s›
-工具[done]｜读取｜C:/Users/user/AppData/Local/Temp/ kimi-code-rea.json｜读取了 9 行｜读取了 9 行
+工具[done]｜读取｜C:/Users/user/AppData/Local/Temp/ kimi-code-rea.json｜｜
 思考｜思考过程3s›
 工具[done]｜运行｜npx -y rea-agents@latest analyze-javascript-application "C:\\Program File…｜｜
 思考｜思考过程1s›

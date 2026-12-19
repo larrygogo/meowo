@@ -54,10 +54,8 @@ fn log_hidden(cwd: &str, session: Option<&str>, hidden: bool) {
 
 /// leader 回答关卡。核对关卡 id 与状态后写入 answered；同一答案重复提交视为成功。
 ///
-/// 送达：会话活着时，agent 侧的 asyncRewake 后台 hook（`meowo-reporter lead wait`）看到 answered
-/// 就唤醒模型。会话的 claude 进程已经不在（例如 Meowo 重启时托管终端随之退出），后台就没有人在等——
-/// 这时由这里把会话以托管终端恢复（--resume），恢复后 SessionStart 上的 wait 发现已作答，立刻唤醒。
-/// 恢复失败不影响作答本身：答复已落盘，用户下次打开会话时一样会被注入。
+/// 优先使用归属会话支持的送达机制。仅当原生终端具备启动唤醒 hook 时才尝试恢复，
+/// 不把对话会话转成终端。恢复失败不影响作答本身，答复已落盘。
 // 参数即前端 invoke 的键（与 AnswerLeadGateArgs 一一对应），收进结构体会改变桥上的形状。
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
@@ -86,7 +84,7 @@ pub(crate) async fn answer_lead_gate(
         )?;
         if !managed {
             if let Err(e) = resume_owner_if_gone(&app, &task) {
-                eprintln!("Lead 关卡已作答，但恢复会话失败（答复已保存，打开会话时会送达）: {e}");
+                eprintln!("Lead 关卡答复已保存，但恢复会话失败：{e}");
             }
         }
         Ok(())
@@ -113,17 +111,19 @@ pub(crate) async fn retry_lead_gate_delivery(
 
 fn resume_owner_if_gone(app: &tauri::AppHandle, task: &std::path::Path) -> Result<(), String> {
     use tauri::Manager;
-    let owner = std::fs::read_to_string(task.join(".owner")).unwrap_or_default();
+    let Ok(owner) = crate::lead_conversation::owner(task) else {
+        return Ok(());
+    };
     let state = app.state::<crate::AppState>();
     let store = crate::open_store(&state.db_path)?;
     let Some(sid) = store
-        .find_session_id_pub(owner.trim())
+        .find_session_id_pub(&owner)
         .map_err(|e| e.to_string())?
     else {
         return Ok(()); // 找不到会话：交给用户打开时注入
     };
     let provider = store.session_provider(sid).map_err(|e| e.to_string())?;
-    if !auto_resume_on_answer(&provider) {
+    if !auto_resume_on_answer(&provider) || crate::lead_conversation::chat_owner(&store, sid) {
         return Ok(()); // 答复已保存，面板提示打开会话后说一句继续
     }
     if state.ptys.is_managed(sid) || crate::terminal::session_agent_alive(&store, sid)? {
@@ -155,25 +155,24 @@ fn resume_owner_if_gone(app: &tauri::AppHandle, task: &std::path::Path) -> Resul
     }
 }
 
-/// 作答后会话不在时能否替用户把会话拉起来：只有宿主自带 Lead 流程的 provider（没有 LeadCap，
-/// 即 claude：恢复后 SessionStart 上的 wait hook 会立刻唤醒模型）。声明了 LeadCap 的 provider
-/// 一律不拉起——TUI 不在时不起任何进程（leader 2026-11-13「不需要离线」），而且版本门不通过、
-/// 投递返回 Unsupported 时拉起来也不会自动继续，只是白开一个终端（做空 R6）。面板走手动提示。
-fn auto_resume_on_answer(provider: &str) -> bool {
-    meowo_agent::resolve(Some(provider)).is_some_and(|plugin| plugin.lead().is_none())
+/// 未声明 LeadCap 的也可能是完全没有 hook 的插件，只有能在恢复时主动唤醒的才可拉起。
+pub(crate) fn auto_resume_on_answer(provider: &str) -> bool {
+    meowo_agent::resolve(Some(provider)).is_some_and(|plugin| plugin.lead_wake_on_resume())
 }
 
 #[cfg(test)]
 mod auto_resume_tests {
-    /// 做空 R6：claude（含没写过 provider 的老会话）照旧自动恢复；声明了 LeadCap 的 provider
-    /// （不论版本门是否通过）一律不拉起 TUI；不认识的 provider 不猜。
+    /// 没有声明 LeadCap 的基础档同样不能靠重新打开终端自动唤醒。
     #[test]
-    fn only_providers_without_lead_cap_are_resumed_on_answer() {
+    fn only_a_declared_wake_hook_can_resume_on_answer() {
         assert!(super::auto_resume_on_answer("claude"));
         assert!(super::auto_resume_on_answer(""));
-        for provider in ["codex", "kimi", "antigravity", "opencode"] {
-            assert!(!super::auto_resume_on_answer(provider), "{provider}");
-        }
+        let eligible = meowo_agent::all()
+            .iter()
+            .map(|plugin| plugin.id().as_str())
+            .filter(|id| super::auto_resume_on_answer(id))
+            .collect::<Vec<_>>();
+        assert_eq!(eligible, ["claude"]);
         assert!(!super::auto_resume_on_answer("nope"));
     }
 }
@@ -587,6 +586,12 @@ fn provider_installation_state(
     reporter: Option<&str>,
 ) -> meowo_protocol::ipc::LeadProviderInstallationDto {
     use meowo_agent::lead_install;
+    // 仅支持 API 账号的插件共用默认目录；不能给这些账号单独安装，也不能借用默认账号的启用状态。
+    let missing = match profile {
+        None => "lead/provider_missing",
+        Some(_) if plugin.profile().is_none() => "lead/shared_profile",
+        Some(_) => "lead/profile_missing",
+    };
     let mut dto = meowo_protocol::ipc::LeadProviderInstallationDto {
         provider: plugin.id().as_str().into(),
         profile_id: profile.map(|(id, _)| id.into()),
@@ -601,7 +606,7 @@ fn provider_installation_state(
         hooks_installed: false,
         automatic_continue: false,
         notes: Vec::new(),
-        reason: Some("lead/provider_missing".into()),
+        reason: Some(missing.into()),
     };
     let Some(cap) = plugin.lead() else {
         dto.reason = Some("lead/provider_unsupported".into());
@@ -624,7 +629,7 @@ fn provider_installation_state(
     }
     // 身份策略仅是准入条件；模型等待、答复消费及离线恢复仍需各自闭环证据，不能从磁盘安装推导。
     dto.reason = if !dto.configured {
-        Some("lead/provider_missing".into())
+        Some(missing.into())
     } else if reporter.is_none() {
         Some("lead/reporter_missing".into())
     } else {
@@ -657,6 +662,9 @@ fn known_provider_profile(
                 .get(plugin.id().as_str())
                 .and_then(|profiles| profiles.iter().find(|profile| profile.id == id))
                 .ok_or("lead/profile_missing")?;
+            if plugin.profile().is_none() {
+                return Err("lead/shared_profile".into());
+            }
             let root = crate::profile::profile_root(plugin.id().as_str(), id);
             if !root.is_dir() {
                 return Err("lead/profile_missing".into());
@@ -1328,6 +1336,25 @@ mod provider_install_tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn missing_cli_missing_account_and_shared_account_have_distinct_states() {
+        let shared = meowo_agent::by_id("antigravity").unwrap();
+        let isolated = meowo_agent::by_id("codex").unwrap();
+        let account = Some(("work", "工作"));
+        for (plugin, profile, reason) in [
+            (shared, account, "lead/shared_profile"),
+            (isolated, account, "lead/profile_missing"),
+            (shared, None, "lead/provider_missing"),
+            (isolated, None, "lead/provider_missing"),
+        ] {
+            let dto = provider_installation_state(plugin, None, profile, None, None);
+            assert_eq!(dto.reason.as_deref(), Some(reason), "{}", plugin.id());
+            assert_eq!(dto.profile_id.as_deref(), profile.map(|pair| pair.0));
+            assert!(!dto.configured && !dto.supported && !dto.managed);
+            assert!(!dto.installed && !dto.automatic_continue);
         }
     }
 

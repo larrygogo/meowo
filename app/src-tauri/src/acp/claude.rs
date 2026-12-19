@@ -1040,17 +1040,7 @@ pub(crate) fn user_message_input(
         }
         fallback_paths.push(path_str.as_str());
     }
-    let mut text = input.text.clone();
-    for p in fallback_paths {
-        let trimmed = p.trim();
-        if trimmed.is_empty() || text.contains(trimmed) {
-            continue;
-        }
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        text.push_str(trimmed);
-    }
+    let text = input.text_with_paths(fallback_paths);
     if !text.is_empty() || blocks.is_empty() {
         blocks.insert(0, json!({"type": "text", "text": text}));
     }

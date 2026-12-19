@@ -21,6 +21,40 @@ use std::time::{Duration, Instant};
 const ROWS: u16 = 40;
 const COLS: u16 = 140;
 
+// PTY 可能把同一次终端查询拆成几次 read，光标位置也必须取查询当刻的值。
+#[derive(Default)]
+struct TerminalQueries([u8; 4]);
+
+impl TerminalQueries {
+    fn feed(&mut self, parser: &mut vt100::Parser, bytes: &[u8], mut reply: impl Write) {
+        let mut start = 0;
+        for (i, &byte) in bytes.iter().enumerate() {
+            self.0.rotate_left(1);
+            self.0[3] = byte;
+            if self.0.ends_with(b"\x1b[c") || self.0 == *b"\x1b[0c" {
+                let _ = reply.write_all(b"\x1b[?1;2c");
+            } else if self.0 == *b"\x1b[6n" {
+                parser.process(&bytes[start..=i]);
+                start = i + 1;
+                let (row, col) = parser.screen().cursor_position();
+                let _ = write!(reply, "\x1b[{};{}R", row + 1, col + 1);
+            }
+        }
+        parser.process(&bytes[start..]);
+    }
+}
+
+#[test]
+fn probe_answers_split_terminal_queries_at_the_right_cursor() {
+    let mut queries = TerminalQueries::default();
+    let mut parser = vt100::Parser::new(ROWS, COLS, 0);
+    let mut reply = Vec::new();
+    for bytes in [b"\x1b[3;7H\x1b[".as_slice(), b"6nabc\x1b[6n\x1b[0", b"c\x1b[c"] {
+        queries.feed(&mut parser, bytes, &mut reply);
+    }
+    assert_eq!(reply, b"\x1b[3;7R\x1b[3;10R\x1b[?1;2c\x1b[?1;2c");
+}
+
 struct Tui {
     child: Box<dyn portable_pty::Child + Send + Sync>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
@@ -60,6 +94,7 @@ impl Tui {
         let (p2, w2) = (parser.clone(), writer.clone());
         std::thread::spawn(move || {
             let mut chunk = [0u8; 16384];
+            let mut queries = TerminalQueries::default();
             while let Ok(n) = reader.read(&mut chunk) {
                 if n == 0 {
                     break;
@@ -75,13 +110,11 @@ impl Tui {
                         let _ = f.write_all(bytes);
                     }
                 }
-                // kimi 启动时问终端能力（DA1）；不答就停在空白首帧（memory kimi-probe-da1）。
-                if bytes.windows(3).any(|w| w == b"\x1b[c")
-                    || bytes.windows(4).any(|w| w == b"\x1b[0c")
-                {
-                    let _ = w2.lock().unwrap().write_all(b"\x1b[?1;2c");
+                let mut reply = Vec::new();
+                queries.feed(&mut p2.lock().unwrap(), bytes, &mut reply);
+                if !reply.is_empty() {
+                    let _ = w2.lock().unwrap().write_all(&reply);
                 }
-                p2.lock().unwrap().process(bytes);
             }
         });
         Tui {
@@ -447,13 +480,17 @@ fn kimi_argv(extra: &[&str]) -> Vec<String> {
     argv
 }
 
+fn kimi_trust_prompt(s: &str) -> bool {
+    s.contains("Trust this folder") || (s.contains("Trust this project?") && s.contains("Trust and continue"))
+}
+
 fn pass_trust(tui: &Tui) {
     tui.wait("kimi 启动", 30, |s| {
-        s.contains("Trust this folder")
+        kimi_trust_prompt(s)
             || s.contains("Welcome to Kimi")
             || s.contains("Ask When Needed")
     });
-    if tui.screen().contains("Trust this folder") {
+    if kimi_trust_prompt(&tui.screen()) {
         tui.send("\r");
     }
     assert!(
@@ -1045,9 +1082,9 @@ fn r2_flow(provider: &str) {
         let reopen: Vec<String> = kimi_argv(&["-S", &native]);
         let tui2 = Tui::spawn(&reopen, &sb.cwd, &env);
         tui2.wait("kimi 恢复会话", 60, |s| {
-            s.contains("Trust this folder") || s.contains("context:")
+            kimi_trust_prompt(s) || s.contains("context:")
         });
-        if tui2.screen().contains("Trust this folder") {
+        if kimi_trust_prompt(&tui2.screen()) {
             tui2.send("\r");
         }
         assert!(tui2.wait("kimi 恢复会话输入框", 60, |s| s.contains("context:")));

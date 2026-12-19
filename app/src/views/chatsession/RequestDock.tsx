@@ -83,7 +83,7 @@ export const RequestDock = forwardRef<RequestDockHandle, Props>(function Request
     if (!approval || resolving || !approvalModel?.live || approvalModel.state !== "pending") return;
     answeringApprovalIdRef.current = approval.requestId;
     const result = await broker.respond(approval.requestId, choice);
-    if (result?.ok) setApproval(null);
+    if (result?.ok) setApproval((current) => current?.requestId === approval.requestId ? null : current);
     else answeringApprovalIdRef.current = null;
   };
 
@@ -161,7 +161,7 @@ export const RequestDock = forwardRef<RequestDockHandle, Props>(function Request
   const submit = async () => {
     if (!answerable || !question || resolving || !answerMap) return;
     const result = await broker.respond(question.requestId, `answers:${JSON.stringify(answerMap)}`);
-    if (result?.ok) setStructuredQuestion(null);
+    if (result?.ok) setStructuredQuestion((current) => current?.requestId === question.requestId ? null : current);
     else if (result) onError(result.message);
   };
 

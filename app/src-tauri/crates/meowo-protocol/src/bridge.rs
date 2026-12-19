@@ -588,6 +588,15 @@ bridged_args!(PromptQueueEntryArgs {
     id: i64
 });
 
+bridged_args!(PromptQueueDispatchChatArgs {
+    #[cfg_attr(test, ts(type = "number"))]
+    session_id: i64,
+    #[cfg_attr(test, ts(type = "number | null"))]
+    id: Option<i64>,
+    // 缺少消息编号不能默认为放行整批，调用方必须明确是中断后续发。
+    after_interrupt: bool
+});
+
 bridged_args!(PromptQueueReorderArgs {
     #[cfg_attr(test, ts(type = "number"))]
     session_id: i64,
@@ -600,7 +609,10 @@ bridged_args!(PromptQueueFinishArgs {
     session_id: i64,
     #[cfg_attr(test, ts(type = "number"))]
     id: i64,
-    delivered: bool
+    delivered: bool,
+    #[serde(default)]
+    #[cfg_attr(test, ts(type = "number | null", optional))]
+    claimed_at: Option<i64>
 });
 
 bridged_args!(SavePastedAttachmentArgs {

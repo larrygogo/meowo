@@ -9,6 +9,8 @@ import { icCircleCheck, icClose } from "../../icons/glyphs";
 import { TodoBadge } from "./TodoBadge";
 import { ASSUME_LIVE, liveTurnStart, type SessionLive } from "./toolState";
 import { fmtTokens } from "./cliStatus";
+import { watchSubagentProbes } from "./subagentActivity";
+import type { SubagentStepDto } from "../../generated/contracts/SubagentStepDto";
 
 export type BackgroundTask = {
   id: string;
@@ -183,7 +185,7 @@ function taskStats(task: BackgroundTask, now: number, tokens: number | undefined
 
 /// 任务列表（对照 Kimi 的 TasksPane）：状态图标 + 说明 + 「$ 命令」 + 耗时，一行一个任务。
 /** 侧车实测：已用 token 与最初委派的说明（见 probe_subagent_states），拿不到的字段缺省。 */
-export type TaskProbe = { tokens?: number; description?: string | null };
+export type TaskProbe = { tokens?: number; description?: string | null; activity?: SubagentStepDto };
 
 export const TasksPanel = memo(function TasksPanel({ tasks, filter, now = Date.now(), probes, onOpen }: {
   tasks: BackgroundTask[];
@@ -237,13 +239,14 @@ const TOKEN_POLL_MS = 5000;
 
 /// 面板头 + 筛选 + 列表的整块（后台 Bash 与子代理共用；筛选状态各自独立）。
 /// `probe` 只给子代理面板：向侧车查各子代理用掉的 token 与最初委派的说明（拿不到的不出现在结果里）。
-export function TasksDockPanel({ title, icon, tasks, onClose, probe, onOpen }: {
+export function TasksDockPanel({ title, icon, tasks, onClose, probe, onProbes, onOpen }: {
   title: string;
   icon: JSX.Element;
   tasks: BackgroundTask[];
   onClose: () => void;
   onOpen?: (task: BackgroundTask) => void;
   probe?: (ids: string[]) => Promise<Record<string, TaskProbe>>;
+  onProbes?: (probes: Record<string, TaskProbe>) => void;
 }) {
   const t = useT();
   const [filter, setFilter] = useState<TaskFilter>("recent");
@@ -259,20 +262,19 @@ export function TasksDockPanel({ title, icon, tasks, onClose, probe, onOpen }: {
     return () => window.clearInterval(timer);
   }, [running]);
   // 用量：打开时查一次；有运行中的任务时每 5 秒再查（结束的数不会再变）。
-  const probeKey = useMemo(() => tasks.map((task) => `${task.probeId ?? task.id}:${task.state}`).join("|"), [tasks]);
+  // 协议的调用 ID 可以包含任意分隔符。状态也参与依赖，结束时补查最终用量。
+  const probeKey = useMemo(() => JSON.stringify(tasks.map((task) => [task.probeId ?? task.id, task.state])), [tasks]);
   const [probes, setProbes] = useState<Record<string, TaskProbe>>({});
   useEffect(() => {
     if (!probe) return;
-    const probeIds = probeKey.split("|").filter(Boolean).map((key) => key.slice(0, key.lastIndexOf(":")));
-    if (probeIds.length === 0) return;
-    let alive = true;
-    const load = () => {
-      probe(probeIds).then((next) => { if (alive) setProbes(next); }).catch(() => { /* 查不到就不显示数字 */ });
-    };
-    load();
-    const timer = running > 0 ? window.setInterval(load, TOKEN_POLL_MS) : undefined;
-    return () => { alive = false; if (timer !== undefined) window.clearInterval(timer); };
-  }, [probe, probeKey, running]);
+    const entries: [string, string][] = JSON.parse(probeKey);
+    const ids = entries.map(([id]) => id);
+    if (!ids.length) return;
+    return watchSubagentProbes(() => probe(ids), (next) => {
+      setProbes(next);
+      onProbes?.(next);
+    }, running > 0 ? TOKEN_POLL_MS : undefined);
+  }, [probe, probeKey, running, onProbes]);
   return (
     <div className="dock-work-panel panel-tasks">
       <div className="dock-work-head">
