@@ -72,6 +72,43 @@ fn read_receipt(path: &Path) -> Option<Receipt> {
     Some(result)
 }
 
+// 模板注释可以与正文共用一行，也可能跨行。闭合标记后面的结论仍然可见。
+fn visible_line<'a>(mut line: &'a str, comment: &mut bool) -> std::borrow::Cow<'a, str> {
+    if !*comment && !line.contains("<!--") {
+        return line.into();
+    }
+    let mut out = String::new();
+    loop {
+        if *comment {
+            let Some((_, rest)) = line.split_once("-->") else {
+                break;
+            };
+            line = rest;
+            *comment = false;
+        }
+        let Some((visible, rest)) = line.split_once("<!--") else {
+            out.push_str(line);
+            break;
+        };
+        out.push_str(visible);
+        *comment = true;
+        line = rest;
+    }
+    out.into()
+}
+
+fn has_visible_words(text: &str) -> bool {
+    use std::sync::LazyLock;
+    // 只排除结构标记，保留标签和勾选框后面的正文。结论是否可信仍需人工核对。
+    static TAGS: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)</?[a-z][a-z0-9-]*(?:\s[^<>]*)?/?>").unwrap());
+    static LIST: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^\s*(?:(?:[-*+>]|\d+[.)])(?:\s+|$))*(?:\[[ xX]\])?").unwrap()
+    });
+    let plain = TAGS.replace_all(text, "");
+    LIST.replace(&plain, "").chars().any(char::is_alphanumeric)
+}
+
 // 只认最后一个一级或二级标题下的非空结论。代码块里的模板不算交付。
 fn has_conclusion(body: &str) -> bool {
     let mut fence: Option<(char, usize)> = None;
@@ -85,13 +122,11 @@ fn has_conclusion(body: &str) -> bool {
             }
             continue;
         }
-        if comment {
-            comment = !text.contains("-->");
+        if !comment && (line.starts_with("    ") || line.starts_with('\t')) {
             continue;
         }
-        if line.starts_with("    ") || line.starts_with('\t') {
-            continue;
-        }
+        let visible = visible_line(text, &mut comment);
+        let text = visible.trim();
         if let Some(marker) = text.chars().next().filter(|c| matches!(c, '`' | '~')) {
             let width = text.chars().take_while(|c| *c == marker).count();
             if width >= 3 {
@@ -99,12 +134,6 @@ fn has_conclusion(body: &str) -> bool {
                 continue;
             }
         }
-        let text = if let Some((visible, rest)) = text.split_once("<!--") {
-            comment = !rest.contains("-->");
-            visible.trim()
-        } else {
-            text
-        };
         if ["# ", "## ", "#\t", "##\t"]
             .iter()
             .any(|prefix| text.starts_with(prefix))
@@ -114,13 +143,7 @@ fn has_conclusion(body: &str) -> bool {
                 .is_some_and(|s| s.trim() == "总结论");
             content = false;
         } else if in_section && !text.starts_with('#') {
-            // 空标题、列表编号和分隔线只说明模板已经写出，不代表有审查结果。
-            let body = text.trim_start_matches(|c: char| c.is_ascii_digit());
-            if body != text && matches!(body, "." | ")") {
-                continue;
-            }
-            let line = text.trim_start_matches(['-', '*', '+', ' ']);
-            content |= !matches!(line, "[x]" | "[X]") && line.chars().any(char::is_alphanumeric);
+            content = content || has_visible_words(text);
         }
     }
     content

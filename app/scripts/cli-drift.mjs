@@ -43,7 +43,11 @@ function whichAll(command) {
     ? spawnSync("where.exe", [command], { encoding: "utf8" })
     : spawnSync("sh", ["-c", `which -a ${command}`], { encoding: "utf8" });
   if (out.status !== 0 || !out.stdout) return [];
-  return [...new Set(out.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean))];
+  const paths = [...new Set(out.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean))];
+  // where 会同时列出 npm 的 POSIX 脚本和同目录的 .cmd。Windows 只选择可直接执行的扩展名。
+  if (!isWin) return paths;
+  const extensions = (process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD").toLowerCase().split(";");
+  return paths.filter((file) => extensions.includes(path.extname(file).toLowerCase()));
 }
 
 const isScriptLike = (file) => {
@@ -97,7 +101,8 @@ function resolveTargets({ command, locations = [] }) {
   const pathHits = whichAll(command);
   // 未知启动脚本可能指向不同版本，不能改扫其它默认落点并宣称命令已经通过。
   const hits = pathHits.length ? pathHits : declaredBinaries(locations).filter((file) => fs.existsSync(file));
-  for (const hit of hits) {
+  // PATH 首项无法识别时保留诊断，绝不拿靠后的同名程序为它作证。
+  for (const hit of hits.slice(0, 1)) {
     let real = hit;
     try { real = fs.realpathSync(hit); } catch { continue; }
     try { fs.accessSync(real, fs.constants.R_OK); } catch { continue; }

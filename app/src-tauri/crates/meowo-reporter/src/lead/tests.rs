@@ -2176,14 +2176,18 @@ fn standalone_review_needs_a_conclusion_with_content_and_a_valid_result() {
         "<!--\n## 总结论\n失败 0 项\n-->", "## 总结论\n<!-- 这里填审查摘要 -->",
         "## 总结论\n---", "## 总结论\n###", "## 总结论\n* [ ]", "## 总结论\n1. ",
         "## 总结论\n- <!-- 待填 -->", "## 总结论\n### 未填的标题\n***",
+        "## 总结论\n1. [ ]", "## 总结论\n2) [x]", "## 总结论\n<hr />",
+        "## 总结论\n<br>", "## 总结论\n<span class=\"blank\"></span>",
     ] {
         fs::write(&report, partial).unwrap();
         assert_eq!(issues(), ["lead/review_report_incomplete: agents/redteam-7.md"]);
     }
     fs::write(&report, [0xff]).unwrap();
     assert_eq!(issues(), ["lead/review_report_unreadable: agents/redteam-7.md"]);
-    fs::write(&report, "## 总结论\r\n完成").unwrap();
-    assert!(issues().is_empty());
+    for visible in ["完成", "<!-- 注意 --> 审查通过 1 项。", "<!-- 记录\n--> 失败 1 项", "1. [x] 完成"] {
+        fs::write(&report, format!("## 总结论\r\n{visible}")).unwrap();
+        assert!(issues().is_empty(), "{visible}");
+    }
     let result = task.join("agents/snapshots/redteam-7-result.json");
     for invalid in ["{", r#"{"status":"failed"}"#, r#"{"status":"unknown"}"#] {
         fs::write(&result, invalid).unwrap();

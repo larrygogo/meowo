@@ -27,6 +27,17 @@ test("区分未安装与命令已找到但无法解析的启动脚本", (t) => {
   assert.equal(agent.problem, "unresolved");
   assert.equal(agent.candidates.includes(shim), true);
   assert.equal(result.status, 1);
+  // 首项未解析时，不能跳到另一个安装目录去凑齐版本和文案。
+  const second = path.join(root, "another");
+  mkdirSync(second);
+  copyFileSync(process.execPath, path.join(second, win ? "agy.exe" : "agy"));
+  env.PATH += path.delimiter + second;
+  const conflict = check();
+  const [first] = JSON.parse(conflict.stdout);
+  assert.equal(first.problem, "unresolved");
+  assert.equal(first.scanned, undefined);
+  assert.equal(first.version, undefined);
+  assert.equal(conflict.status, 1);
 });
 
 test("漂移检查在 PATH 之外也能找到插件声明的安装位置，版本来自同一程序", (t) => {
