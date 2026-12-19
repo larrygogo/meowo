@@ -91,6 +91,8 @@ describe("modelDisplayLabel", () => {
     ["gpt-6.3-astra", "GPT-6.3-Astra"],
     ["gemini-helium-high", "Gemini Helium (High)"],
     ["claude-opus-5-5", "Claude Opus 5.5"],
+    ["claude-fable-5-1[1m]", "Claude Fable 5.1 (1M)"],
+    ["auto[1m]", "Auto (1M)"],
     ["anthropic/claude-3-5-sonnet", "Claude 3.5 Sonnet"],
     ["kimi-code/k3", "K3"],
   ])("把历史模型 ID %s 格式化为 %s", (id, expected) => {

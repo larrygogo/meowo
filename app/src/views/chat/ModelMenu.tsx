@@ -15,7 +15,7 @@ export type ModelMenuStarred = { id: string; label: string; detail: string };
 export function ModelLabel({ name, effort }: { name: string; effort?: string | null }) {
   return (
     <span className="chat-model-label" data-short={[...name].length <= 8 ? "" : undefined}>
-      {name}
+      <span className="chat-model-pill-name">{name}</span>
       {effort && <span className="chat-model-pill-effort"> · {effortLabel(effort)}</span>}
     </span>
   );
@@ -142,14 +142,14 @@ export function ModelMenu({ title, position, items, currentId, starred = [], eff
       ))}
     </div>,
   );
-  if (effort) {
-    sections.push(
-      <div className="chat-model-quick-section chat-model-effort" key="effort">
-        <span className="chat-model-effort-label">{t.chat.effortLabel}</span>
-        <EffortChoices label={t.chat.effortLabel} {...effort} />
-      </div>,
-    );
-  }
+  // 手机面板整页滚动，Claude 的长清单会把思考档挤出首屏（2026-12-19 实拍）。复用面板的固定底栏。
+  const effortSection = effort && (
+    <div className="chat-model-quick-section chat-model-effort" key="effort">
+      <span className="chat-model-effort-label">{t.chat.effortLabel}</span>
+      <EffortChoices label={t.chat.effortLabel} {...effort} />
+    </div>
+  );
+  if (!phone && effortSection) sections.push(effortSection);
   // 排队与置灰的说明放在清单与思考档之后、缓存提醒之前：它说的是「现在点会怎样」。
   const stateNote = blocked ?? queuedNote;
   if (stateNote && items.length > 0) {
@@ -172,7 +172,7 @@ export function ModelMenu({ title, position, items, currentId, starred = [], eff
     );
   }
   return (
-    <ChoiceMenu phone={phone} title={t.chat.switchModel} label={title} position={position} onClose={onClose} quick>
+    <ChoiceMenu phone={phone} title={t.chat.switchModel} label={title} position={position} onClose={onClose} phoneFooter={effortSection} quick>
       {sections}
     </ChoiceMenu>
   );

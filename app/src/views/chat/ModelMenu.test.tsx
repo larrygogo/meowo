@@ -78,6 +78,19 @@ describe("ModelMenu 收藏段", () => {
 });
 
 describe("ModelMenu 思考程度", () => {
+  it("手机把思考档放在滚动区外，桌面仍在菜单里显示一次", () => {
+    const onPick = vi.fn();
+    const effort = { levels: ["low", "medium", "high", "xhigh", "max"], current: "high", onPick };
+    const { rerender } = render(<ModelMenu {...base} phone effort={effort} />);
+    expect(screen.getByRole("radiogroup").closest(".chat-sheet-foot")).toBeTruthy();
+    fireEvent.click(screen.getByRole("radio", { name: "Max" }));
+    expect(onPick).toHaveBeenCalledWith("max");
+    rerender(<ModelMenu {...base} phone />);
+    expect(document.querySelector(".chat-sheet-foot")).toBeNull();
+    rerender(<ModelMenu {...base} effort={effort} />);
+    expect(screen.getByRole("radiogroup").closest("[role=menu]")).toBeTruthy();
+  });
+
   it("给了档位才显示分段；当前档不重复切换，忙时禁用", () => {
     const onPick = vi.fn();
     const { rerender } = render(<ModelMenu {...base} />);
