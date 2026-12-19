@@ -501,7 +501,8 @@ fn create_session(
     // best-effort：profile 写失败绝不能中断建会话。曾因迁移漏 bump 版本、老库缺 profile 列，
     // 这里一个 `?` 让 profile 会话的 SessionStart 半途而废——排在后面的 cwd/pid 全没写上，
     // 会话从此识别不到工作区、还会在 120s 无事件后被误收尾成掉线。
-    if let Some(p) = profile_from_env() {
+    // HTTP 不可用时 reporter 在本地写库，也不能绕过 App 的恢复确认。
+    if let Some(p) = profile_from_env().filter(|_| crate::resume::token_for(&ev.session_id).is_none()) {
         if let Err(e) = store.set_session_profile(sid, Some(&p)) {
             eprintln!("meowo-reporter: 记录会话 profile 失败（继续建会话）: {e}");
         }

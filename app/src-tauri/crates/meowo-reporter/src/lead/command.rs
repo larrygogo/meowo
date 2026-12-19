@@ -69,7 +69,9 @@ fn run_with_owner(args: &[String], kimi_pid: Option<u32>) -> Result<Value, Strin
         Vec::new()
     });
     if let Some(conflict) = super::status_conflict(&task) { issues.push(conflict.into()); }
-    match publication::view(&task, checks) {
+    let reviews = super::reviews::inspect(&task, operation == "status");
+    issues.extend(reviews.issues);
+    let mut result = match publication::view(&task, checks) {
         // 发布后附上问法提示：照常发布，agent 看到后自己决定要不要撤回重写（lint.rs）。
         Ok(Some(view)) if operation == "publish" => {
             let advice = view.gate.as_ref().map(super::lint::advise).unwrap_or_default();
@@ -82,7 +84,11 @@ fn run_with_owner(args: &[String], kimi_pid: Option<u32>) -> Result<Value, Strin
             Ok(json!({"snapshotAvailable":false, "issues":issues}))
         }
         Err(reason) => Err(reason),
+    }?;
+    if operation == "status" && !reviews.history.is_empty() {
+        result["reviews"] = json!(reviews.history);
     }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -192,6 +198,55 @@ mod tests {
         assert!(call(temp.path(), "status", &["--task", "x"]).is_err());
         assert!(call(temp.path(), "status", &["--session", "x"]).is_err());
         assert!(run(&["status".into(), "--task".into()]).is_err());
+    }
+
+    #[test]
+    fn review_status_separates_parent_interrupts_delivery_and_retries() {
+        let temp = tempfile::tempdir().unwrap();
+        let task = temp.path().join(".lead/20261219-review");
+        let snapshots = task.join("agents/snapshots");
+        fs::create_dir_all(&snapshots).unwrap();
+        fs::write(task.join("acceptance.json"), "[]").unwrap();
+        let status = || call(&task, "status", &[]).unwrap();
+        fs::write(snapshots.join("redteam-2-before.txt"), "").unwrap();
+        fs::create_dir(task.join("agents/redteam-2-work")).unwrap();
+        assert_eq!(status()["issues"], json!([]));
+        assert_eq!(status()["reviews"][0]["status"], "unconfirmed");
+        fs::write(snapshots.join("redteam-2-result.json"),
+            r#"{"status":"interrupted","reason":"parent_interrupt","agent":"r2"}"#).unwrap();
+        let stopped = status();
+        assert_eq!(stopped["reviews"][0]["agent"], "r2");
+        assert_eq!(stopped["reviews"][0]["delivery"], "missing");
+        assert_eq!(stopped["issues"], json!([
+            "lead/review_parent_interrupt: agents/redteam-2.md",
+            "lead/review_report_missing: agents/redteam-2.md"
+        ]));
+        fs::write(snapshots.join("redteam-3-result.json"),
+            r#"{"status":"failed","reason":"provider unavailable"}"#).unwrap();
+        assert_eq!(status()["reviews"][1]["reason"], "provider unavailable");
+        assert_eq!(status()["issues"][0], "lead/review_failed: agents/redteam-3.md");
+        fs::write(snapshots.join("redteam-10-result.json"), r#"{"status":"completed"}"#).unwrap();
+        assert_eq!(status()["issues"], json!(["lead/review_report_missing: agents/redteam-10.md"]));
+        fs::write(task.join("agents/redteam-10.md"), "## 总结论\n完成").unwrap();
+        let retry = status();
+        assert_eq!(retry["issues"], json!([]));
+        assert_eq!(retry["reviews"][0]["reason"], "parent_interrupt");
+        assert_eq!(retry["reviews"][2]["delivery"], "complete");
+        assert_eq!(retry["reviews"][2]["status"], "completed");
+        assert!(call(&task, "initialize", &[]).unwrap().get("reviews").is_none());
+    }
+
+    #[test]
+    fn status_reports_missing_redteam_report() {
+        let temp = tempfile::tempdir().unwrap();
+        let task = temp.path().join(".lead/20261219-review");
+        fs::create_dir_all(task.join("agents/redteam-2-work")).unwrap();
+        fs::write(task.join("acceptance.json"), "[]").unwrap();
+        let status = call(&task, "status", &[]).unwrap();
+        assert_eq!(
+            status["issues"],
+            json!(["lead/review_report_missing: agents/redteam-2.md"])
+        );
     }
 
     #[test]

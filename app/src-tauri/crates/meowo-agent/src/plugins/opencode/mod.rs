@@ -38,6 +38,12 @@ pub fn tool_aborted(error: &str) -> bool {
     error == "Tool execution aborted"
 }
 
+/// 1.19.6 实测非零退出也报 completed。历史库瘦身、回放与实时事件共用同一取值顺序。
+pub fn tool_exit_code(state: &serde_json::Value) -> Option<i64> {
+    let meta = &state["metadata"];
+    meta["exit"].as_i64().or_else(|| meta["exitCode"].as_i64())
+}
+
 /// 回放测试用：库里一条 part 走导出器的瘦身（附件里的图落进图片目录、只留路径），与对话页读的导出行同一份。
 #[cfg(test)]
 pub(crate) fn export_part_for_test(part: serde_json::Value) -> serde_json::Value {
@@ -455,12 +461,10 @@ impl AgentPlugin for Opencode {
     }
     fn launch_defaults(
         &self,
-        _env: &[(String, String)],
+        env: &[(String, String)],
         cwd: Option<&std::path::Path>,
     ) -> crate::LaunchDefaults {
-        self.resolve()
-            .map(|inst| models::launch_defaults(&inst.data_dir, cwd))
-            .unwrap_or_default()
+        models::launch_defaults(env, cwd)
     }
     /// 用户自定义的 primary agent（`opencode agent list`），新建时以 `--agent <名>` 启动。
     fn dynamic_mode_choices(

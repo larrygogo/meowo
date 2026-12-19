@@ -590,11 +590,7 @@ fn slim_part(part: Value) -> Value {
             // metadata 只留命令的退出码（bash 工具的 `metadata.exit`）：命令跑完状态都是 completed，
             // 退出码是唯一能看出「测试没过」的地方（本机 47 条 bash 实测有 0 和 1）。
             "metadata": {
-                "exit": state
-                    .and_then(|s| s.pointer("/metadata/exit"))
-                    .filter(|v| v.is_i64())
-                    .cloned()
-                    .unwrap_or(Value::Null),
+                "exit": state.and_then(super::tool_exit_code),
             },
         },
     })

@@ -509,10 +509,9 @@ impl ReaderFront {
         let data = if self.probe_scanner.painted() {
             raw
         } else {
-            let (cleaned, probes) = self.probe_scanner.feed(&raw);
-            for _ in 0..probes {
-                let _ = managed.input_tx.try_send(CURSOR_REPORT.to_vec());
-            }
+            let cleaned = self.probe_scanner.feed_with_reply(&raw, |reply| {
+                let _ = managed.input_tx.try_send(reply.to_vec());
+            });
             std::borrow::Cow::Owned(cleaned)
         };
         if data.is_empty() {
@@ -557,6 +556,9 @@ struct ManagedPty {
     backlog: Mutex<VecDeque<u8>>,
     /// 自 PTY 启动以来累计输出的字节位置；与 backlog 锁内更新，供快照和实时帧去重排序。
     output_end: AtomicU64,
+    /// 只有负责回收进程的线程能确认它活过了启动观察期。
+    startup_confirmed: AtomicBool,
+    resume_token: Option<String>,
     subscribers: Mutex<Vec<AttachSubscriber>>,
     /// 屏幕检测状态（终端仿真 + 防抖）。见 [`ScreenProbe`]。
     probe: ScreenProbe,
@@ -1108,6 +1110,9 @@ fn finalize_exit(
 ) {
     if managed.finalized.swap(true, Ordering::AcqRel) {
         return;
+    }
+    if let Some(token) = managed.resume_token.as_deref() {
+        host().cancel_resume(token);
     }
     // reap 本身有界（宽限 + kill 后限时收尸，见 reap_child），锁也必须有界：child 锁的
     // 持有者理论上都短持，但保证路径不赌这个——拿不到就放弃退出码，一个退出码不值得
@@ -1705,6 +1710,9 @@ impl PtyBroker {
             stop_requested_at: Mutex::new(None),
             backlog: Mutex::new(VecDeque::new()),
             output_end: AtomicU64::new(0),
+            startup_confirmed: AtomicBool::new(false),
+            resume_token: env.iter().find(|(key, _)| key == "MEOWO_RESUME")
+                .and_then(|(_, marker)| marker.split_once(':')).map(|(token, _)| token.to_owned()),
             subscribers: Mutex::new(Vec::new()),
             finalized: AtomicBool::new(false),
             probe: ScreenProbe::new(pty_size.rows, pty_size.cols, provider.to_string()),
@@ -1750,23 +1758,32 @@ impl PtyBroker {
         let waiter = managed.clone();
         let waiter_broker = self.clone();
         let waiter_app = app.clone();
+        let confirm_after = std::time::Instant::now() + std::time::Duration::from_secs(1);
         std::thread::spawn(move || {
             let mut tree_killed = false;
+            let mut startup = true;
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(200));
                 if waiter.finalized.load(Ordering::Acquire) {
                     return;
                 }
-                let exited = waiter
+                // 输出可能只是报错。先过观察期再探活，不能把上一次轮询的存活结论沿用到截止时间。
+                let confirm = startup && std::time::Instant::now() >= confirm_after;
+                let status = waiter
                     .child
                     .lock()
                     .ok()
-                    .and_then(|mut child| child.try_wait().ok())
-                    .flatten()
-                    .is_some();
-                if exited {
-                    finalize_exit(&waiter_broker, &waiter_app, &waiter, false);
-                    return;
+                    .and_then(|mut child| child.try_wait().ok());
+                match status {
+                    Some(Some(_)) => {
+                        finalize_exit(&waiter_broker, &waiter_app, &waiter, false);
+                        return;
+                    }
+                    Some(None) if confirm => {
+                        waiter.startup_confirmed.store(true, Ordering::Release);
+                        startup = false;
+                    }
+                    _ => {}
                 }
                 // 「结束会话」的升级链。stop() 只发 TerminateProcess，对卡死在 ConPTY 内核
                 // I/O 的进程它会静默无效（kill 恒返回 Ok 是谎报）——只等 try_wait 的话这里
@@ -2527,18 +2544,15 @@ impl PtyBroker {
         Some((completed.code, readable_tail(&completed.data, 240)))
     }
 
-    /// 该会话累计产出的输出字节数（仍在运行时）。读一个原子量，可用于高频轮询。
-    /// 秒退探测用它当「进程确实活起来了」的信号，好提前结束等待。
-    pub fn output_len(&self, session_id: i64) -> u64 {
-        self.sessions
-            .lock()
-            .ok()
-            .and_then(|sessions| {
-                sessions
-                    .get(&session_id)
-                    .map(|s| s.output_end.load(Ordering::Acquire))
+    /// 启动探测用。只读本次 PTY 的确认，不与 waiter 竞争回收子进程。
+    pub fn startup_confirmed(&self, session_id: i64) -> bool {
+        self.sessions.lock().is_ok_and(|sessions| {
+            sessions.get(&session_id).is_some_and(|session| {
+                session.startup_confirmed.load(Ordering::Acquire)
+                    && !session.finalized.load(Ordering::Acquire)
+                    && session.stop_requested_at.lock().is_ok_and(|at| at.is_none())
             })
-            .unwrap_or(0)
+        })
     }
 
     /// 临时 id → 真实会话 id 的绑定结果。**只读不消费**：对话窗口以 250ms 轮询它，前端

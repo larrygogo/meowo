@@ -108,25 +108,26 @@ fn text_content(v: &Value, key: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("\n"))
 }
 
-/// `status`：没有或 inProgress 是进行中；interrupted 是中断；不是 completed 是失败；completed 但退出码非零也算失败。
-fn run_state(item: &Value) -> JournalToolState {
+fn command_exit(item: &Value) -> Option<i64> {
+    item["exitCode"].as_i64().or_else(|| item["exit_code"].as_i64())
+}
+
+fn command_output(item: &Value) -> Option<&str> {
+    s(item, "aggregatedOutput").or_else(|| s(item, "aggregated_output"))
+}
+
+/// 结算帧可能省略状态或沿用启动帧的 inProgress，仍须核对退出码。中断优先于退出码。
+fn done_state(item: &Value, done: bool) -> JournalToolState {
+    if !done {
+        return JournalToolState::Running;
+    }
     match item["status"].as_str() {
-        None | Some("inProgress") => JournalToolState::Running,
-        Some("completed") => match item["exitCode"].as_i64() {
+        None | Some("inProgress" | "completed") => match command_exit(item) {
             Some(code) if code != 0 => JournalToolState::Failed,
             _ => JournalToolState::Completed,
         },
         Some("interrupted") => JournalToolState::Interrupted,
         Some(_) => JournalToolState::Failed,
-    }
-}
-
-/// completed 通知里的状态；没写状态的按已完成。
-fn done_state(item: &Value, done: bool) -> JournalToolState {
-    match (done, run_state(item)) {
-        (false, _) => JournalToolState::Running,
-        (true, JournalToolState::Running) => JournalToolState::Completed,
-        (true, state) => state,
     }
 }
 
@@ -287,7 +288,7 @@ pub(crate) fn item_body(item: &Value, stream: Option<&str>, done: bool) -> Optio
         "commandExecution" => {
             let output = stream
                 .map(str::to_string)
-                .or_else(|| s(item, "aggregatedOutput").or_else(|| s(item, "aggregated_output")).map(str::to_string));
+                .or_else(|| command_output(item).map(str::to_string));
             let command = super::codex::unwrap_shell(&command_line(item));
             let detail = (!command.is_empty()).then(|| ToolDetail::Command { command: command.clone(), description: None });
             Some(tool(
@@ -298,7 +299,7 @@ pub(crate) fn item_body(item: &Value, stream: Option<&str>, done: bool) -> Optio
                 s(item, "cwd").map(str::to_string),
                 output,
                 done_state(item, done),
-                item["exitCode"].as_i64(),
+                command_exit(item),
             ))
         }
         "fileChange" => Some(JournalBody::Diff { files: file_changes(item), state: done_state(item, done) }),
@@ -529,7 +530,7 @@ impl CodexJournal {
                 }
                 // completed 的命令自带输出时以它为准；只给增量的用累加的。
                 let own_text = match item["type"].as_str() {
-                    Some("commandExecution") => s(item, "aggregatedOutput").is_some(),
+                    Some("commandExecution") => command_output(item).is_some(),
                     _ => true,
                 };
                 let use_stream = stream.as_deref().filter(|_| !own_text);
@@ -707,6 +708,23 @@ mod tests {
         assert!(matches!(&a[0].body, JournalBody::ToolCall { title, state: JournalToolState::Running, tool_kind: ToolKind::Run, .. } if title == "ls"));
         let c = j.on("item/completed", &json!({"item": {"type": "commandExecution", "id": "c1", "command": "ls", "status": "completed", "exitCode": 2}}), 4);
         assert!(matches!(&c[0].body, JournalBody::ToolCall { state: JournalToolState::Failed, exit_code: Some(2), output: Some(o), detail: Some(ToolDetail::Command { .. }), .. } if o == "a\n"));
+    }
+
+    #[test]
+    fn command_parity_final_output_and_exit_without_status() {
+        let mut j = CodexJournal::default();
+        j.on("turn/started", &json!({"turn":{"id":"t"}}), 1);
+        j.on("item/started", &json!({"item":{"type":"commandExecution","id":"x","command":"test"}}), 2);
+        j.on("item/commandExecution/outputDelta", &json!({"itemId":"x","delta":"part"}), 3);
+        let end = j.on("item/completed", &json!({"item":{"type":"commandExecution","id":"x",
+            "command":"test","aggregated_output":"part 2","exit_code":7}}), 4);
+        assert!(matches!(&end[0].body, JournalBody::ToolCall {
+            state: JournalToolState::Failed, exit_code: Some(7), output: Some(s), ..
+        } if s == "part 2"));
+        for (status, expected) in [(Value::Null, JournalToolState::Failed), (json!("interrupted"), JournalToolState::Interrupted)] {
+            let body = item_body(&json!({"type":"commandExecution","id":"x","status":status,"exitCode":1}), None, true);
+            assert!(matches!(body, Some(JournalBody::ToolCall { state, .. }) if state == expected));
+        }
     }
 
     #[test]

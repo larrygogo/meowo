@@ -17,6 +17,7 @@ pub mod command;
 pub mod lint;
 mod guard;
 mod reply;
+mod reviews;
 pub mod migrate;
 pub(crate) mod ownership;
 pub mod publication;
@@ -1780,6 +1781,7 @@ fn task_snapshot(cwd: &str, task: &Path) -> Option<LeadTaskDto> {
         issues.push(reason);
         Vec::new()
     });
+    issues.extend(reviews::inspect(task, false).issues);
     if let Some(conflict) = status_conflict(task) { issues.push(conflict.into()); }
     Some(LeadTaskDto {
         outputs,

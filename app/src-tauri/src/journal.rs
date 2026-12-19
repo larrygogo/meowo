@@ -572,6 +572,7 @@ pub(crate) struct PendingDelegation {
     pub item_id: String,
     pub seq: i64,
     pub locator: SubagentLocator,
+    pub running: bool,
 }
 
 /// 回查期间同一条目可能已被新回执改写。只给原条目的原版本补结局。
@@ -590,8 +591,9 @@ pub(crate) fn pending_delegations(sid: i64) -> Vec<PendingDelegation> {
         rows
     };
     rows.into_iter().filter_map(|row| {
-        let (locator, _) = stranded(&row)?;
-        Some(PendingDelegation { item_id: row.item_id, seq: row.seq, locator })
+        let (locator, body) = stranded(&row)?;
+        let running = matches!(body, JournalBody::ToolCall { state: JournalToolState::Running, .. });
+        Some(PendingDelegation { item_id: row.item_id, seq: row.seq, locator, running })
     }).collect()
 }
 
@@ -641,6 +643,7 @@ fn delegation_writes(rows: &[JournalRow], ends: &RecoveredDelegations) -> Vec<(S
         if *seq != row.seq { continue; }
         let Some((_, mut body)) = stranded(row) else { continue };
         if let JournalBody::ToolCall { state, output, background, .. } = &mut body {
+            if *state == end.state { continue; }
             *state = end.state;
             *background = false;
             if !end.text.is_empty() {
@@ -788,14 +791,18 @@ pub(crate) fn from_chat_items(items: &[ChatItem], fallback_at: i64) -> Vec<Impor
                     at(timestamp),
                 ));
             }
-            ChatItem::ToolResult { tool_use_id, text, is_error, exit_code, interrupted, .. } => {
+            ChatItem::ToolResult { tool_use_id, text, is_error, exit_code, interrupted, subagent, .. } => {
                 let Some(&i) = tool_use_id.as_ref().and_then(|t| tools.get(t)) else { continue };
                 if let JournalBody::ToolCall { output, state, exit_code: code, .. } = &mut out[i].2 {
                     *output = Some(text.clone()).filter(|t| !t.is_empty());
-                    *state = if *interrupted {
+                    // 一次性导入没有旧进程的订阅。仅有启动回执时沿用失联任务的中断语义，
+                    // 后面同一调用若还有结局回执，仍由它定稿。
+                    *state = if *interrupted || subagent.as_ref().is_some_and(|o| o.interrupted) {
                         JournalToolState::Interrupted
-                    } else if *is_error {
+                    } else if *is_error || subagent.as_ref().is_some_and(|o| o.failed > 0) {
                         JournalToolState::Failed
+                    } else if subagent.as_ref().is_some_and(|o| o.running > 0) {
+                        JournalToolState::Interrupted
                     } else {
                         JournalToolState::Completed
                     };
@@ -1331,6 +1338,15 @@ mod tests {
         let out = to_chat_items(&[item(JournalToolState::Running, true)]);
         assert_eq!(out.len(), 2);
         assert!(matches!(&out[1], ChatItem::ToolResult { subagent: Some(o), interrupted: false, is_error: false, .. } if o.running == 1));
+        let history = from_chat_items(&out, 0);
+        assert!(matches!(history[0].2, JournalBody::ToolCall {
+            state: JournalToolState::Interrupted, background: false, ..
+        }), "旧进程的后台启动回执不能算成功或挂到新进程上");
+        let mut finished = out;
+        finished.push(to_chat_items(&[item(JournalToolState::Completed, false)]).remove(1));
+        assert!(matches!(from_chat_items(&finished, 0)[0].2, JournalBody::ToolCall {
+            state: JournalToolState::Completed, background: false, ..
+        }));
         assert_eq!(to_chat_items(&[item(JournalToolState::Running, false)]).len(), 1, "流式输出中的命令不算后台");
         let out = to_chat_items(&[item(JournalToolState::Completed, false)]);
         assert!(matches!(&out[1], ChatItem::ToolResult { subagent: None, interrupted: false, .. }));

@@ -1836,6 +1836,18 @@ impl Store {
         new_sid: i64,
         now_ms: i64,
     ) -> Result<(), StoreError> {
+        self.supersede_session_with_args(old_sid, new_sid, now_ms, None)
+    }
+
+    /// 对话里的 /clear 会起新进程，切账号时启动参数可能已变。把实际生效的存档与接续链
+    /// 一起写入，避免旧账号的模型被复制回来。终端原进程换段仍沿用旧存档。
+    pub fn supersede_session_with_args(
+        &self,
+        old_sid: i64,
+        new_sid: i64,
+        now_ms: i64,
+        launch_args: Option<&str>,
+    ) -> Result<(), StoreError> {
         if new_sid == old_sid {
             return Err(StoreError::InvalidInput(
                 "接续链不允许自环（new_sid == old_sid）".into(),
@@ -1860,7 +1872,9 @@ impl Store {
                 .optional()?
                 .flatten())
         };
-        if let Some(old) = args(old_sid)? {
+        if let Some(launch_args) = launch_args {
+            self.set_session_launch_args(new_sid, launch_args)?;
+        } else if let Some(old) = args(old_sid)? {
             let new_cleared = args(new_sid)?.is_some_and(|json| has_cleared_marker(&json));
             let merged = match serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&old) {
                 Ok(mut map) => {
@@ -1980,6 +1994,17 @@ impl Store {
         now_ms: i64,
     ) -> Result<(), StoreError> {
         let tx = self.conn.unchecked_transaction()?;
+        Self::set_profile_in(&tx, session_id, profile, now_ms)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn set_profile_in(
+        tx: &rusqlite::Transaction<'_>,
+        session_id: i64,
+        profile: Option<&str>,
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
         let row = tx.query_row(
             "SELECT profile, started_at FROM sessions WHERE id = ?1",
             [session_id],
@@ -2002,7 +2027,6 @@ impl Store {
             "UPDATE sessions SET profile = ?1 WHERE id = ?2",
             rusqlite::params![profile, session_id],
         )?;
-        tx.commit()?;
         Ok(())
     }
 

@@ -440,6 +440,8 @@ fn managed_with_child(
         stop_requested_at: Mutex::new(None),
         backlog: Mutex::new(VecDeque::new()),
         output_end: AtomicU64::new(0),
+        startup_confirmed: AtomicBool::new(false),
+        resume_token: None,
         subscribers: Mutex::new(Vec::new()),
         probe: ScreenProbe::new(24, 80, "claude".into()),
         last_size: AtomicU32::new(0),
@@ -1789,6 +1791,24 @@ fn completed_snapshot_preserves_output_offsets() {
     assert_eq!(snapshot.exit_code, Some(0));
 }
 
+#[cfg(target_os = "windows")]
+#[test]
+fn conpty_startup_answers_once_before_view_and_preserves_app_queries() {
+    let stream = b"\x1b[1t\x1b[6n\x1b[c\x1b[?1004h\x1b[cHello\x1b[6n\x1b[c";
+    for split in 0..=stream.len() {
+        let mut scanner = StartupProbeScanner::new();
+        let mut answers = Vec::new();
+        let mut output = Vec::new();
+        for chunk in [&stream[..split], &stream[split..]] {
+            output.extend(scanner.feed_with_reply(chunk, |data| answers.extend_from_slice(data)));
+        }
+        assert_eq!(answers, b"\x1b[1;1R\x1b[?1;0c");
+        assert_eq!(output, b"\x1b[1t\x1b[?1004h\x1b[cHello\x1b[6n\x1b[c");
+    }
+    let mut scanner = StartupProbeScanner::new();
+    assert_eq!(scanner.feed(b"\x1b[c"), (b"\x1b[c".to_vec(), 0));
+}
+
 /// 启动探测代答的核心契约:首个可见字节之前的 `ESC[6n` 答、且每个只答一次,同时
 /// **从流中摘除**——下游(attach DsrFilter、GUI xterm)看不到已答的查询,就不可能
 /// 再答第二遍;其余字节一个不动。画过首帧后永久停机、原样透传(实时查询交还给
@@ -2849,6 +2869,8 @@ fn tms_probe_program_status_background_sessions() {
             stop_requested_at: Mutex::new(None),
             backlog: Mutex::new(VecDeque::new()),
             output_end: AtomicU64::new(0),
+            startup_confirmed: AtomicBool::new(false),
+            resume_token: None,
             subscribers: Mutex::new(Vec::new()),
             probe: ScreenProbe::new(40, 120, provider.into()),
             last_size: AtomicU32::new(0),

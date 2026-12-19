@@ -25,6 +25,7 @@
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -42,7 +43,11 @@ function whichAll(command) {
     ? spawnSync("where.exe", [command], { encoding: "utf8" })
     : spawnSync("sh", ["-c", `which -a ${command}`], { encoding: "utf8" });
   if (out.status !== 0 || !out.stdout) return [];
-  return [...new Set(out.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean))];
+  const paths = [...new Set(out.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean))];
+  // where 会同时列出 npm 的 POSIX 脚本和同目录的 .cmd。Windows 只选择可直接执行的扩展名。
+  if (!isWin) return paths;
+  const extensions = (process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD").toLowerCase().split(";");
+  return paths.filter((file) => extensions.includes(path.extname(file).toLowerCase()));
 }
 
 const isScriptLike = (file) => {
@@ -78,36 +83,56 @@ function walkJs(dir, out = [], depth = 0) {
   return out;
 }
 
-/** 从 PATH 命中项解析出要扫的程序文件：原生可执行直接扫；npm shim 跟到包里的 exe 或 JS bundle。 */
-function resolveTargets(command) {
-  const hits = whichAll(command);
-  for (const hit of hits) {
+function declaredBinaries(locations) {
+  const home = os.homedir();
+  return locations.flatMap(({ env, data, sub, stem }) => {
+    let roots = [env ? process.env[env] : home];
+    if (data) {
+      const override = data.env && process.env[data.env];
+      roots = override ? [path.join(override, data.suffix)] : data.dirs.map((dir) => path.join(home, dir));
+    }
+    return roots.filter((root) => root && path.isAbsolute(root))
+      .map((root) => path.join(root, sub, isWin ? stem + ".exe" : stem));
+  });
+}
+
+/** 保留命令行的 PATH 优先级，未安装 shim 时再查插件声明的原生位置。 */
+function resolveTargets({ command, locations = [] }) {
+  const pathHits = whichAll(command);
+  // 未知启动脚本可能指向不同版本，不能改扫其它默认落点并宣称命令已经通过。
+  const hits = pathHits.length ? pathHits : declaredBinaries(locations).filter((file) => fs.existsSync(file));
+  // PATH 首项无法识别时保留诊断，绝不拿靠后的同名程序为它作证。
+  for (const hit of hits.slice(0, 1)) {
     let real = hit;
     try { real = fs.realpathSync(hit); } catch { continue; }
+    try { fs.accessSync(real, fs.constants.R_OK); } catch { continue; }
     if (!isScriptLike(real)) {
       if (fs.statSync(real).size > 1024 * 1024) return { hit, files: [real], kind: "binary" };
       continue;
     }
-    const text = fs.readFileSync(real, "utf8");
+    let text;
+    try { text = fs.readFileSync(real, "utf8"); } catch { continue; }
     const base = path.dirname(real);
     const refs = [...text.matchAll(/(?:\$basedir|%~?dp0%?|%dp0%)[\\/]+([^"'\s%$]+)/g)].map((m) => path.resolve(base, m[1].replace(/\\/g, "/")));
     for (const ref of refs) {
       if (!fs.existsSync(ref)) continue;
       if (/\.(m?js|cjs)$/i.test(ref)) {
         const root = packageRoot(ref);
-        return { hit, files: walkJs(root), kind: "bundle", root };
+        const files = walkJs(root);
+        if (files.length) return { hit, files, kind: "bundle", root };
+        continue;
       }
       if (/\.exe$/i.test(ref) || fs.statSync(ref).size > 1024 * 1024) return { hit, files: [ref], kind: "binary" };
     }
   }
-  return null;
+  return hits.length ? { kind: "unresolved", candidates: hits } : null;
 }
 
-function version(command) {
+function version(command, hit) {
   // Windows 上 npm 装的是 .cmd shim，要经 shell 才能起；命令名来自清单（插件 launch_stem），不含外部输入。
-  const out = isWin
+  const out = isWin && !/\.exe$/i.test(hit)
     ? spawnSync(`${command} --version`, { encoding: "utf8", timeout: 15_000, shell: true, windowsHide: true })
-    : spawnSync(command, ["--version"], { encoding: "utf8", timeout: 15_000 });
+    : spawnSync(hit, ["--version"], { encoding: "utf8", timeout: 15_000, windowsHide: true });
   const line = `${out.stdout ?? ""}\n${out.stderr ?? ""}`.split(/\r?\n/).map((s) => s.trim()).find(Boolean);
   return line ?? "（读不到版本）";
 }
@@ -194,11 +219,17 @@ function scan(files, entries) {
 const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
 const report = [];
 let missingTotal = 0;
+let unresolved = 0;
 for (const agent of manifest.agents) {
   if (only.length && !only.includes(agent.id)) continue;
-  const target = resolveTargets(agent.command);
+  const target = resolveTargets(agent);
   if (!target) { report.push({ id: agent.id, name: agent.name, installed: false }); continue; }
-  const ver = version(agent.command);
+  if (target.kind === "unresolved") {
+    unresolved++;
+    report.push({ id: agent.id, name: agent.name, installed: true, problem: target.kind, candidates: target.candidates });
+    continue;
+  }
+  const ver = version(agent.command, target.hit);
   const found = scan(target.files, agent.entries);
   // 版本行：拿真实首行比对（不区分大小写）。读不到版本就是缺失。
   for (const entry of agent.entries) {
@@ -219,6 +250,10 @@ if (asJson) {
   for (const r of report) {
     console.log(`\n== ${r.name}（${r.id}）`);
     if (!r.installed) { console.log("   本机没装，跳过"); continue; }
+    if (r.problem === "unresolved") {
+      console.log(`   已找到命令，无法解析要扫描的程序文件：${r.candidates.join("、")}`);
+      continue;
+    }
     console.log(`   版本：${r.version}`);
     console.log(`   扫描：${r.scanned}`);
     if (!r.declaredComplete) console.log("   提示：该插件的正则规则还没声明样例，下面只含自动抽取的字面量");
@@ -237,6 +272,7 @@ if (asJson) {
       if (row.note) console.log(`       说明：${row.note}`);
     }
   }
-  console.log(`\n共 ${missingTotal} 条缺失${missingTotal ? "：先对照上面的规则位置取证再改规则，新旧格式都要认" : ""}`);
+  const incomplete = unresolved ? `，另有 ${unresolved} 个命令未能扫描` : "";
+  console.log(`\n共 ${missingTotal} 条缺失${incomplete}${missingTotal ? "：先对照上面的规则位置取证再改规则，新旧格式都要认" : ""}`);
 }
-process.exitCode = missingTotal > 0 ? 1 : 0;
+process.exitCode = missingTotal > 0 || unresolved > 0 ? 1 : 0;

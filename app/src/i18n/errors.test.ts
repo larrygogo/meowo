@@ -17,6 +17,23 @@ describe("formatBackendError", () => {
     expect(formatBackendError("lead/answer_too_large", "zh-CN")).toContain("未保存");
     expect(formatBackendError("lead/publication_history_missing", "en-US")).toContain("cannot be replayed");
   });
+  it("Lead 独立审查报告交付问题保留报告路径", () => {
+    const reason = "lead/review_report_missing: agents/redteam-1.md";
+    expect(formatBackendError(reason, "zh-CN")).toContain("agents/redteam-1.md");
+    expect(formatBackendError(reason, "zh-CN")).toContain("报告缺失");
+    expect(formatBackendError(reason, "en-US")).toContain("agents/redteam-1.md");
+    expect(formatBackendError(reason, "en-US")).toContain("report is missing");
+    const stopped = "lead/review_parent_interrupt: agents/redteam-2.md";
+    expect(formatBackendError(stopped, "zh-CN")).toContain("主会话中断");
+    expect(formatBackendError(stopped, "en-US")).toContain("parent session");
+    for (const code of ["interrupted", "failed", "result_invalid", "report_incomplete", "report_unreadable"]) {
+      for (const lang of ["zh-CN", "en-US"] as const) {
+        const message = formatBackendError(`lead/review_${code}: agents/redteam-3.md`, lang);
+        expect(message).toContain("agents/redteam-3.md");
+        expect(message).not.toContain("lead/review_");
+      }
+    }
+  });
   it("精确匹配:中英各取对应文案", () => {
     expect(formatBackendError("无效 session_id", "zh-CN")).toBe("会话已失效，请重新打开");
     expect(formatBackendError("无效 session_id", "en-US")).toBe("Session is no longer valid; reopen it");

@@ -55,29 +55,38 @@ fn recover_delegations(
     pending: &[crate::journal::PendingDelegation],
 ) -> crate::journal::RecoveredDelegations {
     use meowo_protocol::journal::JournalToolState;
-    let threads = spec.subagents().and_then(|plugin| plugin.completed_threads(text));
+    use meowo_agent::transcript::ThreadEnd;
+    let threads = spec.subagents().and_then(|plugin| plugin.thread_ends(text));
     let calls = pending.iter().filter(|p| threads.is_none() || p.locator.threads.is_empty())
         .filter_map(|p| p.locator.call_id.clone()).collect::<std::collections::HashSet<_>>();
     let mut receipts = if calls.is_empty() { Default::default() } else { delegation_ends(spec, text, &calls) };
     let mut ends = crate::journal::RecoveredDelegations::new();
     for item in pending {
         let loc = &item.locator;
-        let state = if let Some(completed) = threads.as_ref().filter(|_| !loc.threads.is_empty()) {
+        let end = if let Some(known) = threads.as_ref().filter(|_| !loc.threads.is_empty()) {
             // 主日志有独立的线程终态时不能退回名称关联，尤其是同名并行和中断后重开。
-            if !loc.threads.iter().all(|id| completed.contains(id)) { continue; }
-            JournalToolState::Completed
+            let Some(state) = loc.threads.iter().try_fold(JournalToolState::Completed, |state, id| {
+                Some(match known.get(id)? {
+                    ThreadEnd::Completed => state,
+                    ThreadEnd::Interrupted => JournalToolState::Interrupted,
+                })
+            }) else { continue };
+            crate::journal::DelegationEnd { state, text: String::new() }
         } else if let Some(receipt) = loc.call_id.as_ref().and_then(|call| receipts.remove(call)) {
-            ends.insert(item.item_id.clone(), (item.seq, receipt));
-            continue;
+            receipt
         } else {
             let probe = probe_delegation(spec, Some(path), loc);
-            match probe.as_ref().map(|p| p.status.as_str()) {
+            let state = match probe.as_ref().map(|p| p.status.as_str()) {
                 Some("completed") => JournalToolState::Completed,
                 Some("failed") => JournalToolState::Failed,
                 _ => continue,
-            }
+            };
+            crate::journal::DelegationEnd { state, text: String::new() }
         };
-        ends.insert(item.item_id.clone(), (item.seq, crate::journal::DelegationEnd { state, text: String::new() }));
+        // 已收成中断的条目仍可接收续跑结局，但不重复写相同的中断回执。
+        if item.running || end.state != JournalToolState::Interrupted {
+            ends.insert(item.item_id.clone(), (item.seq, end));
+        }
     }
     ends
 }
@@ -144,8 +153,6 @@ fn delegation_ends(
         };
         ends.insert(delegation, crate::journal::DelegationEnd { state, text });
     }
-    // 最后仍是「被打断」的不用改：日志里本来就是已中断。
-    ends.retain(|_, end| end.state != JournalToolState::Interrupted);
     ends
 }
 
@@ -153,7 +160,7 @@ fn delegation_ends(
 mod tests {
     fn delegation_row(item_id: &str, ids: &[&str]) -> crate::journal::PendingDelegation {
         crate::journal::PendingDelegation {
-            item_id: item_id.into(), seq: 17,
+            item_id: item_id.into(), seq: 17, running: true,
             locator: meowo_protocol::journal::SubagentLocator {
                 call_id: None, threads: ids.iter().map(|id| id.to_string()).collect(),
             },
@@ -161,11 +168,37 @@ mod tests {
     }
 
     #[test]
+    fn parity_recover_codex_background_interrupt_waits_for_all_threads() {
+        use meowo_protocol::journal::JournalToolState;
+        let spec = meowo_agent::by_id("codex").unwrap().telemetry().unwrap().transcript().unwrap();
+        let pending = [delegation_row("one", &["b"]), delegation_row("both", &["a", "b"])];
+        let activity = |thread: &str, kind: &str| serde_json::json!({
+            "type":"event_msg","payload":{"type":"item_completed","item":{
+                "type":"SubAgentActivity","kind":kind,"agent_path":"/root/check","agent_thread_id":thread
+            }}
+        }).to_string();
+        let recover = |lines: &[String]| super::recover_delegations(
+            spec, std::path::Path::new("unused"), &lines.join("\n"), &pending,
+        );
+        let mut lines = vec![activity("b", "interrupted")];
+        let partial = recover(&lines);
+        assert_eq!(partial["one"].1.state, JournalToolState::Interrupted);
+        assert!(!partial.contains_key("both"));
+        lines.push(activity("a", "completed"));
+        assert_eq!(recover(&lines)["both"].1.state, JournalToolState::Interrupted);
+        lines.push(activity("b", "started"));
+        assert!(recover(&lines).is_empty());
+        lines.push(activity("b", "completed"));
+        assert_eq!(recover(&lines)["both"].1.state, JournalToolState::Completed);
+    }
+
+    #[test]
     fn parity_recover_codex_thread_only_and_partial_group() {
         let spec = meowo_agent::by_id("codex").unwrap().telemetry().unwrap().transcript().unwrap();
-        let pending = [
+        let mut pending = [
             delegation_row("first", &["a"]), delegation_row("other", &["b"]), delegation_row("both", &["a", "b"]),
         ];
+        for item in &mut pending { item.running = false; }
         let activity = |thread: &str, kind: &str| serde_json::json!({
             "type":"event_msg","payload":{"type":"item_completed","item":{
                 "type":"SubAgentActivity","kind":kind,"agent_path":"/root/check","agent_thread_id":thread
@@ -220,7 +253,10 @@ mod tests {
         let calls: std::collections::HashSet<String> = ["toolu_orig".to_string()].into();
 
         let stopped = [launch.to_string(), notify("n1", None, "stopped", "didn't finish")].join("\n");
-        assert!(super::delegation_ends(spec, &stopped, &calls).is_empty(), "只被打断过的维持已中断");
+        let mut pending = delegation_row("claude", &[]);
+        pending.locator.call_id = Some("toolu_orig".into());
+        let recovered = super::recover_delegations(spec, std::path::Path::new("unused"), &stopped, &[pending]);
+        assert_eq!(recovered["claude"].1.state, JournalToolState::Interrupted);
 
         let resumed = [
             launch.to_string(),

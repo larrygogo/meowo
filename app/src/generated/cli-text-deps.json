@@ -286,46 +286,60 @@
           "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:457"
         },
         {
-          "legacy": false,
+          "legacy": true,
           "needle": "set as default",
           "note": "2.1.322 模型选择器 `Y({chord:\"enter\",action:N?\"set as default\":\"confirm\"})` 运行时拼，未实拍",
           "rule": "literal:enter to set as default",
-          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:458"
+          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:463"
+        },
+        {
+          "legacy": false,
+          "max_gap": 1800,
+          "needle": "",
+          "note": "2.1.352 隔离终端 /model 实拍。程序里以 use this session only 为起点，标题、调节提示和 save 分别相距 225、234、1625 字节",
+          "parts": [
+            "use this session only",
+            "select model",
+            "to adjust",
+            "save"
+          ],
+          "rule": "literal:enter to save",
+          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:464"
         },
         {
           "legacy": false,
           "needle": "do you want to proceed?",
           "note": "",
           "rule": "literal:do you want to proceed?",
-          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:466"
+          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:471"
         },
         {
           "legacy": false,
           "needle": "bash command",
           "note": "",
           "rule": "literal:bash command",
-          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:497"
+          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:502"
         },
         {
           "legacy": false,
           "needle": "powershell command",
           "note": "",
           "rule": "literal:powershell command",
-          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:498"
+          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:503"
         },
         {
           "legacy": false,
           "needle": "bash(",
           "note": "",
           "rule": "literal:bash(",
-          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:499"
+          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:504"
         },
         {
           "legacy": false,
           "needle": "contains expansion",
           "note": "",
           "rule": "literal:contains expansion",
-          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:500"
+          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:505"
         },
         {
           "legacy": false,
@@ -337,56 +351,56 @@
             "\"amend\""
           ],
           "rule": "literal:tab to amend",
-          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:501"
+          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:506"
         },
         {
           "legacy": true,
           "needle": "ctrl+e to explain",
           "note": "2.1.322 包内没有 explain 的按键提示（无 chord:\"ctrl+e\"），疑似已移除；bash 审批另有 do you want to proceed? 兜底",
           "rule": "literal:ctrl+e to explain",
-          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:502"
+          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:507"
         },
         {
           "legacy": false,
           "needle": "would you like to proceed?",
           "note": "",
           "rule": "literal:would you like to proceed?",
-          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:587"
+          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:592"
         },
         {
           "legacy": false,
           "needle": "would you like to",
           "note": "",
           "rule": "literal:would you like to",
-          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:640"
+          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:645"
         },
         {
           "legacy": false,
           "needle": "waiting for permission",
           "note": "",
           "rule": "literal:waiting for permission",
-          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:653"
+          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:658"
         },
         {
           "legacy": false,
           "needle": "do you want to allow this connection?",
           "note": "",
           "rule": "literal:do you want to allow this connection?",
-          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:658"
+          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:663"
         },
         {
           "legacy": false,
           "needle": "review your answers",
           "note": "",
           "rule": "literal:review your answers",
-          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:679"
+          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:684"
         },
         {
           "legacy": true,
           "needle": "skip interview and plan immediately",
           "note": "2.1.322 全包 0 处，疑似已改名；所在规则 legacy_no_prompt_blocker 只是弱兜底",
           "rule": "literal:skip interview and plan immediately",
-          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:684"
+          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:689"
         },
         {
           "legacy": false,
@@ -439,6 +453,13 @@
         },
         {
           "legacy": false,
+          "needle": "Couldn't set effort level: ",
+          "note": "2.1.352 程序文件中位于 overrides effort this session 后面的模板，错误详情为模拟输入",
+          "rule": "effort.reject",
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/claude/mod.rs:651"
+        },
+        {
+          "legacy": true,
           "needle": "Failed to set effort level: ",
           "note": "2.1.322 模板 `Failed to set effort level: ${S.message}`，message 按写设置失败填",
           "rule": "effort.reject",
@@ -663,6 +684,13 @@
         },
         {
           "legacy": false,
+          "needle": "Couldn't switch model: ",
+          "note": "2.1.352 程序文件，紧邻 Confirm switching the model，错误详情为模拟输入",
+          "rule": "model.reject",
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/claude/mod.rs:709"
+        },
+        {
+          "legacy": true,
           "needle": "Model switch failed: ",
           "note": "2.1.322 模板 `Model switch failed: ${jp(d(bo))}`",
           "rule": "model.reject",
@@ -924,10 +952,26 @@
           "needle": "",
           "note": "OSC 9;4 进度序列，不是文案，不搜",
           "rule": "screen:osc_progress_idle",
-          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:713"
+          "source": "app/src-tauri/crates/meowo-agent/rules/claude.json:718"
         }
       ],
       "id": "claude",
+      "locations": [
+        {
+          "stem": "claude",
+          "sub": ".local/bin"
+        },
+        {
+          "env": "APPDATA",
+          "stem": "claude",
+          "sub": "npm/node_modules/@anthropic-ai/claude-code/bin"
+        },
+        {
+          "env": "USERPROFILE",
+          "stem": "claude",
+          "sub": "AppData/Roaming/npm/node_modules/@anthropic-ai/claude-code/bin"
+        }
+      ],
       "name": "Claude Code"
     },
     {
@@ -1366,6 +1410,42 @@
         }
       ],
       "id": "kimi",
+      "locations": [
+        {
+          "data": {
+            "dirs": [
+              ".kimi-code"
+            ],
+            "env": "KIMI_CODE_HOME",
+            "suffix": ""
+          },
+          "stem": "kimi",
+          "sub": "bin"
+        },
+        {
+          "stem": "kimi",
+          "sub": ".kimi-code/bin"
+        },
+        {
+          "data": {
+            "dirs": [
+              ".kimi"
+            ],
+            "env": "KIMI_SHARE_DIR",
+            "suffix": ""
+          },
+          "stem": "kimi",
+          "sub": "bin"
+        },
+        {
+          "stem": "kimi",
+          "sub": ".kimi/bin"
+        },
+        {
+          "stem": "kimi",
+          "sub": ".local/bin"
+        }
+      ],
       "name": "Kimi Code"
     },
     {
@@ -1664,6 +1744,28 @@
         }
       ],
       "id": "codex",
+      "locations": [
+        {
+          "stem": "codex",
+          "sub": ".bun/bin"
+        },
+        {
+          "data": {
+            "dirs": [
+              ".codex"
+            ],
+            "env": "CODEX_HOME",
+            "suffix": ""
+          },
+          "stem": "codex",
+          "sub": "packages/standalone/current/bin"
+        },
+        {
+          "env": "LOCALAPPDATA",
+          "stem": "codex",
+          "sub": "Programs/OpenAI/Codex/bin"
+        }
+      ],
       "name": "Codex"
     },
     {
@@ -1826,6 +1928,17 @@
         }
       ],
       "id": "antigravity",
+      "locations": [
+        {
+          "env": "LOCALAPPDATA",
+          "stem": "agy",
+          "sub": "agy/bin"
+        },
+        {
+          "stem": "agy",
+          "sub": ".local/bin"
+        }
+      ],
       "name": "Antigravity CLI"
     },
     {
@@ -1851,14 +1964,14 @@
           "needle": "",
           "note": "运行时拼接：模式名与模型名在底栏分别渲染，中间点由模板插入；`build`、`plan` 在程序文件里是通用词，搜它们证明不了什么",
           "rule": "literal:build · ",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:670"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:674"
         },
         {
           "legacy": false,
           "needle": "",
           "note": "运行时拼接：同 build · ",
           "rule": "literal:plan · ",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:674"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:678"
         },
         {
           "legacy": false,
@@ -1984,63 +2097,63 @@
           "needle": "Ask anything",
           "note": "1.19.5 真机 2026-11-14（probe_tui_script cells）：空输入框的灰色占位，引号里的示例会轮换",
           "rule": "composer.empty",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:618"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:622"
         },
         {
           "legacy": false,
           "needle": "[Pasted ~",
           "note": "1.19.5 真机 2026-11-14（tests/probe_draft_fidelity.rs）：3 行的小粘贴就折成这个占位；opencode.exe 含模板 `[Pasted ~${n} lines]`",
           "rule": "composer.paste",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:635"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:639"
         },
         {
           "legacy": false,
           "needle": "[image ",
           "note": "1.19.3 opencode.exe 内嵌 JS：`[image ${n+1}]`（与 `[pdf ${n+1}]` 并列的附件占位）",
           "rule": "clipboard_image",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:695"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:699"
         },
         {
           "legacy": false,
           "needle": "Allow once",
           "note": "1.19.5 opencode.exe `options:{once:\"Allow once\",always:\"Allow always\",reject:\"Reject\"}` 与真机屏幕 2026-11-14",
           "rule": "option:opencode:command-approval#0",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:547"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:551"
         },
         {
           "legacy": false,
           "needle": "Allow always",
           "note": "1.19.5 opencode.exe 同上",
           "rule": "option:opencode:command-approval#1",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:553"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:557"
         },
         {
           "legacy": false,
           "needle": "",
           "note": "1.19.5 真机屏幕 2026-11-14。选项只有一个通用词，搜程序文件证明不了什么；这一项在不在由同屏的问句规则盯着",
           "rule": "option:opencode:command-approval#2",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:559"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:563"
         },
         {
           "legacy": false,
           "needle": "permission required",
           "note": "1.19.3 opencode.exe：`c(x,k(\"\\u25b3\")),c(j,k(\"permission required\"))`，三角符号与文字分开渲染",
           "rule": "attention:opencode:command-approval",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:530"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:534"
         },
         {
           "legacy": false,
           "needle": "always allow",
           "note": "1.19.5 opencode.exe：权限框第二段 `title:\"Always allow\"`，三角符号与文字分开渲染；真机屏幕见 probe_tui_script 2026-11-14",
           "rule": "attention:opencode:always-allow-confirm",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:576"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/mod.rs:580"
         },
         {
           "legacy": false,
           "needle": "MessageAbortedError",
           "note": "1.19.x 库内实样经导出（用户中断，画中断分隔条而不是错误卡；本机 3 次）；opencode.exe 15 处",
           "rule": "record:MessageAbortedError",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/telemetry.rs:602"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/opencode/telemetry.rs:598"
         },
         {
           "legacy": false,
@@ -2058,6 +2171,22 @@
         }
       ],
       "id": "opencode",
+      "locations": [
+        {
+          "env": "APPDATA",
+          "stem": "opencode",
+          "sub": "npm/node_modules/opencode-ai/bin"
+        },
+        {
+          "env": "USERPROFILE",
+          "stem": "opencode",
+          "sub": "AppData/Roaming/npm/node_modules/opencode-ai/bin"
+        },
+        {
+          "stem": "opencode",
+          "sub": ".opencode/bin"
+        }
+      ],
       "name": "OpenCode"
     },
     {
@@ -2080,6 +2209,12 @@
         }
       ],
       "id": "grok",
+      "locations": [
+        {
+          "stem": "grok",
+          "sub": ".grok/bin"
+        }
+      ],
       "name": "Grok"
     },
     {
@@ -2102,6 +2237,7 @@
         }
       ],
       "id": "qwen-code",
+      "locations": [],
       "name": "Qwen Code"
     }
   ]

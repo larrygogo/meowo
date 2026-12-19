@@ -379,7 +379,9 @@ fn parse_tool_part(pid: &str, part: &Value) -> (JournalBody, bool) {
     let st = &part["state"];
     let (kind, detail) = meowo_agent::plugins::opencode::native_tool(&name, &st["input"]);
     let status = st["status"].as_str().unwrap_or("pending");
+    let exit_code = meowo_agent::plugins::opencode::tool_exit_code(st);
     let (state, close) = match status {
+        "completed" if kind == ToolKind::Run && exit_code.is_some_and(|c| c != 0) => (JournalToolState::Failed, true),
         "completed" => (JournalToolState::Completed, true),
         "error" if st["error"].as_str().is_some_and(meowo_agent::plugins::opencode::tool_aborted) => (JournalToolState::Interrupted, true),
         "error" => (JournalToolState::Failed, true),
@@ -400,7 +402,6 @@ fn parse_tool_part(pid: &str, part: &Value) -> (JournalBody, bool) {
         .as_str()
         .or_else(|| st["error"].as_str())
         .map(|s| s.chars().take(OUTPUT_MAX_CHARS).collect::<String>());
-    let exit_code = st["metadata"]["exit"].as_i64().or_else(|| st["metadata"]["exitCode"].as_i64());
     // 普通工具也可能带有会话元数据，不能把任意 sessionId 当子会话打开。
     let subagent = (kind == ToolKind::Agent).then(|| SubagentLocator {
         call_id: Some(part["callID"].as_str().filter(|s| !s.is_empty()).unwrap_or(pid).to_string()),
@@ -440,6 +441,18 @@ fn extract_error_msg(err: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn command_parity_nonzero_exit_is_not_success() {
+        for metadata in [json!({"exit":7}), json!({"exitCode":7})] {
+            for (status, expected) in [("running", JournalToolState::Running), ("completed", JournalToolState::Failed),
+                                       ("error", JournalToolState::Interrupted)] {
+                let (body, _) = parse_tool_part("p", &json!({"tool":"bash","state":{"input":{"command":"exit 7"},
+                    "status":status,"metadata":metadata,"error":"Tool execution aborted"}}));
+                assert!(matches!(body, JournalBody::ToolCall { state, exit_code: Some(7), .. } if state == expected));
+            }
+        }
+    }
 
     #[test]
     fn opencode_native_tools_keep_the_terminal_details_in_chat() {

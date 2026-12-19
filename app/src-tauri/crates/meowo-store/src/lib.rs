@@ -8,6 +8,8 @@ pub mod models;
 pub mod query;
 pub mod pr_monitor;
 pub mod queue;
+mod resume;
+pub use resume::ResumeArchive;
 pub mod store;
 
 pub use checkpoint::{RestoreCheckpoint, TurnCheckpoint};

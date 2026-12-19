@@ -89,6 +89,8 @@ pub trait PtyHost: Send + Sync {
     fn close_session_panels(&self, app: &tauri::AppHandle, session_id: i64);
     /// 通知用户 CLI 意外退出。
     fn notify_unexpected_exit(&self, app: &tauri::AppHandle, session_id: i64, code: u32);
+    /// 结束本次 PTY 尚未完成的恢复确认。
+    fn cancel_resume(&self, _token: &str) {}
     /// 看板需要刷新。
     fn board_changed(&self, app: &tauri::AppHandle, reason: &'static str);
     /// 会话换号：排队中的提示词跟过去。pty 的调用点带 cfg(not(any(test, feature = "test-support")))（单测不碰真实提示词队列），

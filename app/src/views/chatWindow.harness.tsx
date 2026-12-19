@@ -8,6 +8,7 @@ import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react
 import { chatUi } from "../test/agents";
 import type { QueuedPromptDto, TerminalScreenFrameDto } from "../api";
 import { outgoingStore } from "./chat/outgoingPrompts";
+import { resetPathLinks } from "./pathLinks";
 
 const invoke = vi.hoisted(() => vi.fn());
 const openDialog = vi.hoisted(() => vi.fn());
@@ -190,6 +191,8 @@ export function stubEarlierObserver(): { revealEarlier: () => void } {
 
 afterEach(() => {
   cleanup();
+  // 正文里的路径会延迟合批查询，必须在撤掉 IPC 模拟前清掉计时器。
+  resetPathLinks();
   vi.unstubAllGlobals();
   promptQueues.clear();
   invoke.mockReset();

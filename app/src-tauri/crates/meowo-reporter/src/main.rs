@@ -244,6 +244,7 @@ fn handle(
     let request = hook_http::HookRequest {
         provider: provider.clone(),
         payload: payload.to_string(),
+        resume_token: meowo_reporter::resume::token_for(&ev.session_id),
         db: path.to_string_lossy().into_owned(),
         profile: std::env::var("MEOWO_PROFILE")
             .ok()

@@ -2,6 +2,116 @@
 
 2026-12-19 · 范围为 Windows x64 本地验收版，基于 v0.9.6（222c681a），含上一轮后台、子任务和 Lead 改动。43 个插件中，7 个深度集成逐项检查，另 36 个保留注册表快照。矩阵以结构化对话为主，涉及终端时单独注明。
 
+## 第九阶段 · 进程、命令结果和版本漂移
+
+2026-12-19，Windows x64，基于主分支 #421（2485a9f7）。本阶段复核五个适配器。下表中的回放只证明所给事件的处理结果。用户设备、付费账号、供应商的全部交互路径仍需独立验证。
+
+| 入口 | 验证操作 | 观察结果与边界 |
+| --- | --- | --- |
+| 后台任务 | Claude 主回合 Stop 清单和完成通知，Kimi 分离命令，Codex 多线程中断，Antigravity 跨回合子任务，OpenCode 普通命令 | 子任务和后台命令分别计数。历史导入只有启动回执时按原进程已断开处理，同一调用有最终回执则以结局为准。未证明后两家可独立停止和接管后台 Shell。 |
+| Lead | 回放移动端答复、重复认领、离线重开及审查报告缺失 | Claude 有回合结束钩子，Codex 队列防重，OpenCode 等原终端重开再补送。Kimi 和 Antigravity 在终端退出后保留答复。原生任务状态、文件交付与验收结论各自记录。 |
+| 命令 | Codex 先收增量再收完整结果，OpenCode 终态带非零退出码，Claude 和 Kimi 回放后台收尾，Antigravity 区分系统事件 | Codex 两种字段拼写以最终全文结算，OpenCode 历史库和实时日志都保留非零退出失败。用户主动停止优先标中断。未提供退出码的调用不补造 0。 |
+| 模型与权限 | 切换隔离账号、取消模型菜单、模拟切换被拒绝、对照模型和上下文显示 | 中转账号与默认账号使用各自的配置。Claude Code 2.1.352 模型选择器实拍为 enter to save。模型或思考档被拒时显示原话并保留原值。上下文标签不代表实测可用额度。 |
+| 消息 | 运行中排队、中断超时、结算重试、手机回到前台 | 中断超时不发送正文，已投递只重试结算。手机可重试读取，不自动重放写操作。 |
+| 手机 | 复核模型按钮、菜单、思考档、上下文、审批及直连协议 | 覆盖组件和传输测试。手机后台唤醒及蜂窝网络切换尚缺真机记录。 |
+| CLI 漂移 | 由插件导出可执行候选，扫描 PATH 和默认安装目录 | 版本取自命中的程序。加入无 PATH 安装的脚本回归，CI 用本地替身验证发现、版本读取及缺失告警。 |
+
+### 第四轮复审后的改动
+
+独立复审在 984c7708 发现两个一秒内误判启动成功的场景。托管重启时只保留权限配置，接收器先输出报错，350 毫秒后退出 23。外部恢复时中止本次测试启动的 PowerShell，旧的启动标记仍然存在。两项都曾改写原账号。修复后的进程测试分别返回启动失败并保留原存档。
+
+托管恢复现在等待一秒后的首次进程存活确认，最多给回收线程三秒，超过等待时间仍未确认就保留原设置。外部恢复检查启动标记所属的外壳进程，正常结束和失败分别写终态。另用真实 Windows Terminal 验证两次存活超过一秒的启动和一次立即退出。这个探测不保证一秒后的模型请求能成功。
+
+同轮另外两个反例也已加入回归。只有分隔线、空标题或空列表的报告仍显示未完成。发现启动脚本却无法确定扫描目标时，CLI 检查列出候选路径，JSON 返回 `installed: true`、`problem: "unresolved"`，命令返回 1。
+
+### 第五轮复审与恢复确认
+
+第五轮复审发现多层启动器仍会误写存档。在 5b8d6672 重放，实际接收进程在 60 毫秒内退出 23，启动器继续收尾 1,350 毫秒。托管和外部入口都清空了账号和模型，托管还把权限从 accept-edits 改成 auto。
+
+修复后，终端打开和设置保存分开确认。启动时登记一次性标识，主会话的 SessionStart 或 UserPromptSubmit 经 reporter 返回，数据库、会话、Agent、目标账号及启动标识都一致才接纳。压缩、清空和子代理事件不作确认。启动检查和会话事件可以先后到达。两者都满足后在一个事务中校验原账号与启动选项，写入账号、切换历史、选项及打开标记。期间另有保存时整份旧计划失效。
+
+| 隔离测试 | 修复后本机自验 |
+| --- | --- |
+| 第五轮原始转发器和真实接收进程 | 托管及外部恢复都报告失败。每 25 毫秒采样一次，原账号、模型和权限保持不变。 |
+| 收尾 1,350 毫秒及 4,200 毫秒 | 两个入口均保留原设置。后一组超出启动观察期，终端可以先打开，尚不能预报之后的退出码。 |
+| 真实 reporter、AppHandle、ConPTY、PowerShell 和 Windows Terminal | 中转转中转、回默认账号各比较三个入口。延迟发送会话事件前保留原设置，事件到达后保存新选择。Windows Terminal 另测三个独立标签。 |
+| 旧代回调、取消、重复启动、换库、并发修改、reporter 本地回退 | 旧计划未覆盖新值。单独新会话仍能正常记录所属账号。 |
+
+无回调时，启动探测最多等三秒后允许进入存活的终端。部分 Agent 会等到第一次发言才上报。待确认计划只在发起恢复的桌面进程中保留。若该进程退出、回调始终未送达或使用旧版 reporter，无法保证保存本次选择。会话接通也不保证模型请求成功。这里记录的是修复后的自验，独立复审覆盖到 fdadcc91。
+
+报告检查另覆盖编号复选框、纯 HTML 分隔符和同一行中注释结束后的有效正文。CLI 检查在 PATH 存在同名命令时只解析首个可执行候选，避免把前一个命令的版本和后一个程序的文案拼在一起。两处均以独立复审的原始样本复测。
+
+### 复现与限制
+
+1. 在 app/src-tauri 先运行 `cargo build --locked -p meowo-reporter`，再运行 `cargo test --locked -p meowo-app --lib windows_resume_process_matrix -- --ignored --nocapture --test-threads=1`。用隔离的 agy 替身转交会话事件给真实 reporter，未使用个人凭据。另运行 `cargo test --locked -p meowo-reporter --test resume_test` 检查回调乱序及旧存档保护。
+2. 同目录运行 `cargo test --locked -p meowo-agent -p meowo-app --lib -- command_parity background_command_gets_running_receipt`。四个断言修复前失败，修复后通过。另复跑七项进程故障注入，对照启动前后 SQLite，旧网关、已删除账号、中途终止、并发写入和提前退出均已覆盖。
+3. 在根目录运行 `node --test scripts/cli-drift.test.mjs`，再运行 `node app/scripts/cli-drift.mjs --only claude,codex,kimi,antigravity,opencode`。本机 Claude Code 2.1.352 还有 14 条静态文案未命中，涉及导航、审批、长会话恢复等，Codex 0.179.0 还有 1 条分页提示未命中。命令仍以 1 退出。部分导航文案在实拍可见，不能把静态缺失等同于产品故障。Kimi 2.10.1、Antigravity 1.6.1、OpenCode 1.19.6 无新增缺失。Grok、Qwen Code 在本轮五家范围外，全清单扫描另有三条通用信任页文案未命中。
+4. 在 app 运行 `bunx vitest run src/views/chat/useModelControls.test.ts src/views/chat/modelLabels.test.ts src/views/chat/ContextMeter.test.tsx src/views/chatsession/useChatSettings.test.ts src/views/ChatWindow.promptQueue.test.tsx src/features/send/useSendPipeline.test.tsx src/mobile/transport.test.ts src/direct`。配合 Rust 的 lead_conversation、lead_native、chat::delegations 回放验证跨端结果。
+
+## 第八阶段 · 独立审查和账号默认值
+
+本轮在 Windows x64 的 `fix/chat-relaunch-profile` 工作树验证，基线为 `cfd34225`。下面的结论仅适用于当前源码。
+
+### 运行状态与报告交付
+
+2026-12-19 的两次 Codex 独立审查分别在 17:08 和 17:15 被主会话调用 `interrupt_agent` 中断。两次回执均为 `previous_status=running`，同一调用对应的子线程事件为 `interrupted`。两轮都没有报告，仅第一轮有临时目录和前后快照。先前关于外部编排器故障的判断缺少依据，现已更正。等待返回 `timed_out` 只说明这一段时间没有收到完成消息。
+
+| 环节 | 处理 | 验证方式 |
+| --- | --- | --- |
+| 子任务结束 | 主会话等到原生明确回执，按轮写入 `agents/snapshots/redteam-N-result.json`。失败和中断附脱敏原因，主会话主动中断用 `parent_interrupt` | 用原始调用和应答补录两轮历史记录。没有回执时保留 `unconfirmed`，不从临时目录推断进程结局 |
+| 报告交付 | `lead status` 按轮列出 `reviews`。分别显示运行状态、报告路径和交付状态。只有派发前快照时暂不报缺失 | 覆盖无工作目录、报告缺失、非 UTF-8、代码块和 HTML 注释里的示例、空总结论、后续未完章节、损坏回执和完整报告 |
+| 重试和面板 | `LeadTaskDto.issues` 只提示最新一轮，保留中英文说明和报告路径。完整报告仍需人工核对结论 | 验证第 10 轮成功后不再显示第 2、3 轮告警，命令行保留历史 |
+| 会话恢复 | Codex 用线程编号回放完成和中断，组内等全部线程结束。Claude 按原始调用和任务编号恢复停止通知 | 旧代码在两家都漏掉了后台运行中的中断。验证重开、续跑、迟到回执及同名不同线程 |
+
+写回执依赖主会话执行共享 Lead 流程。未升级的工作流或主会话自身突然退出时可能没有回执。结果文件只供诊断，不能让验收项自动通过。
+
+### OpenCode 默认值
+
+本机 1.19.6 在隔离用户目录下运行 `opencode debug config`。用户配置给出模型 base 和模式 plan，项目指定 project 和 build，账号只指定 profile。最终模型为 profile，模式为 build。去掉项目后模式为 plan，去掉账号后项目模型生效。旧代码忽略所选账号环境，错误返回 project。现在新建页按字段读取账号、项目、用户配置，进程探针把账号环境检查从观察项升级为断言。
+
+### Windows 隔离进程验证
+
+同一条 Antigravity 会话分别从中转 A 切到中转 B 和默认账号。每次恢复前还原相同的会话状态。真实 Tauri AppHandle、ConPTY 和 PowerShell 下，托管恢复、托管重启、外部恢复收到的会话编号、账号、模型清单、网关地址、权限参数均一致，默认账号没有旧网关变量。测试程序代替 agy 接收参数，并代替 Windows Terminal 把编码命令转给无窗口的 PowerShell。
+
+该探针还复现了启动误判。ConPTY 会在用户程序执行前发出光标位置和设备属性查询，空白界面还不能应答。旧逻辑收到控制序列就写入新账号，随后才发现程序已退出。现在 PTY 只在 Windows 输出流开头识别约定握手，按次序应答并移除已答查询，后续查询留给终端。启动观察期内提前返回还需要进程在输出后存活。测试程序立即以 23 退出时，恢复返回错误并保留原账号和启动选项。观察期仍有一秒上限，无法保证后续执行结果。
+
+第三轮独立审查在两个等待窗口结束后交付了完整报告。审查指出，干净环境漏测了旧网关继承和并发保存。以下是修正后的本地复测，独立报告只覆盖修正前的代码。
+
+| 注入条件 | 修正后观察结果 |
+| --- | --- |
+| 宿主或外部终端已带旧网关 | 清除继承的地址、密钥、请求头、协议和模型清单，再应用显式配置。默认账号接收程序看不到旧值 |
+| 数据库存有已删除的账号 | 在三次恢复前分别注入旧记录，均回到默认账号，未传入旧中转配置 |
+| 启动中强制结束宿主 | 启动过程中和中断后均保留原账号及权限 |
+| 启动时另存新模型，随后子进程报错 | 数据库保留并发保存的模型，不再用旧快照覆盖 |
+| 外部 CLI 立即退出 23、托管 CLI 输出错误后延迟 350 毫秒退出 | 两次都保留原账号、权限和模型。成功路径仍能使用新账号 |
+
+以下测试使用真实 CLI 和本地模拟模型服务。各行只覆盖所列入口，未使用真实供应商账号。
+
+| CLI | 实测入口 | 结果 |
+| --- | --- | --- |
+| Claude Code 2.1.352 | 临时用户目录，`--session-id` 后用 `--resume` 接回 | 两次会话编号和模型一致，第二次请求含第一轮内容 |
+| Codex 0.179.0 | App Server 和 TUI | 模型、权限、恢复和 Lead 参数检查通过 |
+| Kimi 2.10.1 | PTY 重启 | 21 项通过。测试代码兼容新版信任提示，强杀 CLI 观察不覆盖喵呜草稿回填 |
+| Antigravity 1.6.1 | `local_agy_probe` 经过本地网关 | 收到指定的带推理档位模型名 |
+| OpenCode 1.19.6 | TUI、HTTP 和新建页默认值 | 23 项通过，含账号优先级 |
+
+在 `app/src-tauri` 下可运行以下回归。最后三条使用本机已安装的 CLI。
+
+```sh
+cargo test --locked -p meowo-agent --lib -- defaults_use_selected_profile thread_ends_are_keyed shared_workflow_keeps_risk
+cargo test --locked -p meowo-reporter --lib -- review_status_separates standalone_review missing_or_incomplete_redteam status_reports_missing_redteam
+cargo test --locked -p meowo-app --lib -- parity_recover_ stranded_delegation delegation_end_follows
+cargo build --locked -p meowo-reporter
+cargo test --locked -p meowo-app --lib windows_resume_process_matrix -- --ignored --nocapture --test-threads=1
+cargo test --locked -p meowo-app --lib tms_probe_restart -- --ignored --nocapture --test-threads=1
+cargo test --locked -p meowo-app --lib tms_probe_codex -- --ignored --nocapture --test-threads=1
+cargo test --locked -p meowo-app --lib tms_probe_opencode -- --ignored --nocapture --test-threads=1
+```
+
+## 第七阶段 · 恢复会话的账号与启动选项
+
+普通恢复、托管重启和外部终端使用同一份启动计划。按实际目标账号准备环境和启动参数，跨账号时校验旧模型。对话里的 `/clear` 和 `/fork` 复用账号与模型决策，分别处理新会话和需要历史文件的操作。启动选项先在内存中合并。确认启动后，只有数据库原值仍匹配时才写入选项。失败、中断和重复启动不需要回写旧选项。外部终端通过一次性目录报告命令开始执行和早期失败，最长等 10 秒接收开始信号，随后观察一秒。后续长时间运行结果及 macOS 实机表现仍未验证。
+
 ## 第六阶段 · OpenCode 子任务归属和 Kimi 续跑
 
 2026-12-19，Windows x64，基于合入主分支后的 `e3185fe1` 和第五阶段工作树。两款 CLI 都是真实程序，在隔离目录中接入本地模拟模型。未改动正在使用的安装版、账号配置或云端。

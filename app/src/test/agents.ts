@@ -164,9 +164,9 @@ export const SUBAGENT_VIEW: NonNullable<ChatUi["subagent_view"]> = {
 };
 
 /** claude 插件 effort_control().reject_pattern 的同值镜像（2.1.322 取证，见 plugins/claude/mod.rs）。 */
-export const CLAUDE_EFFORT_REJECT_PATTERN = String.raw`effort '[^']+' exceeds the cap(?:[^;]*; set to '(\w+)' instead)?|effort '[^']+' isn't|invalid argument: |failed to set effort level: |not applied: claude_code_effort_level=|claude_code_effort_level=\S+ overrides this session|is session-scoped and won't reach the remote process`;
+export const CLAUDE_EFFORT_REJECT_PATTERN = String.raw`effort '[^']+' exceeds the cap(?:[^;]*; set to '(\w+)' instead)?|effort '[^']+' isn't|invalid argument: |(?:failed to|couldn't) set effort level: |not applied: claude_code_effort_level=|claude_code_effort_level=\S+ overrides this session|is session-scoped and won't reach the remote process`;
 /** claude 插件 model_select_reply().reject_pattern 的同值镜像。 */
-export const CLAUDE_MODEL_REJECT_PATTERN = String.raw`^\s*(?:⎿\s*)?(?:kept model as |model switch cancelled|model switch (?:to .+ was )?blocked by a premodelswitch hook|model switch failed: |model '[^']+' is (?:restricted|not available|not currently available)|failed to validate model: |couldn't confirm model '|1m context is turned off|\S.* doesn['’]t have a 1m context window|'[^']+' isn['’]t available: the |(?:opus|sonnet) with 1m context is not available|\S.* isn['’]t available for your account yet)`;
+export const CLAUDE_MODEL_REJECT_PATTERN = String.raw`^\s*(?:⎿\s*)?(?:kept model as |model switch cancelled|model switch (?:to .+ was )?blocked by a premodelswitch hook|model switch failed: |couldn't switch model: |model '[^']+' is (?:restricted|not available|not currently available)|failed to validate model: |couldn't confirm model '|1m context is turned off|\S.* doesn['’]t have a 1m context window|'[^']+' isn['’]t available: the |(?:opus|sonnet) with 1m context is not available|\S.* isn['’]t available for your account yet)`;
 
 export function grammar(
   provider: string,
