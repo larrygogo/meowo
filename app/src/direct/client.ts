@@ -635,12 +635,54 @@ export function directFileUrl(path: string, protocol?: string) {
   return (protocol === "meowo-view" ? "/view/asset" : "/file") + "?direct=" + id;
 }
 
+const DEFAULT_VIEW_CSP =
+  "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; style-src 'unsafe-inline'; " +
+  "img-src data: blob:; font-src data:; media-src data: blob:; worker-src blob:; " +
+  "connect-src 'none'; form-action 'none'; frame-src 'none'; base-uri 'none'";
+
+/** 将 HTTP CSP 响应头转换成适合 `<iframe srcdoc>` 的 meta 标签，去掉仅 HTTP 有效的指令。 */
+export function withInlineCsp(html: string, headerCsp?: string | null): string {
+  const directives = (headerCsp || DEFAULT_VIEW_CSP)
+    .split(";")
+    .map(part => part.trim())
+    .filter(part => part && !/^frame-ancestors\b/i.test(part) && !/^sandbox\b/i.test(part));
+  const csp = (directives.length ? directives.join("; ") : DEFAULT_VIEW_CSP).replace(/"/g, "&quot;");
+  const meta = `<meta http-equiv="Content-Security-Policy" content="${csp}">`;
+  const trimmed = html.trimStart();
+  if (/^<!doctype\b/i.test(trimmed)) {
+    const end = trimmed.indexOf(">");
+    if (end >= 0) return trimmed.slice(0, end + 1) + meta + trimmed.slice(end + 1);
+  }
+  return meta + html;
+}
+
+/** 直连模式下直接经数据通道拉取 HTML 视图卡，绕开 iOS Safari 下 SW + sandbox iframe 的空白 bug。 */
+export async function directViewHtml(
+  id: string,
+  theme: "light" | "dark",
+  signal?: AbortSignal,
+): Promise<string> {
+  if (!/^[0-9a-f]{32}$/.test(id)) throw new Error("view/missing");
+  const data = await directRequest({ kind: "view", path: `${id}.html`, theme }, signal);
+  if (data.status < 200 || data.status >= 300) throw new Error(`remote/http_${data.status}`);
+  const csp = data.headers.find(([k]) => k.toLowerCase() === "content-security-policy")?.[1];
+  return withInlineCsp(decoder.decode(data.body), csp);
+}
+
+const filesListeners = new Set<() => void>();
+export function onDirectFilesReady(fn: () => void) {
+  filesListeners.add(fn);
+  return () => { filesListeners.delete(fn); };
+}
+
 let filesReady: Promise<void> | null = null;
 async function enableFiles() {
   if (filesReady) return filesReady;
   filesReady = (async () => {
     navigator.serviceWorker.addEventListener("message", e => {
-      if (e.source !== navigator.serviceWorker.controller || !e.ports[0]) return;
+      const ctrl = navigator.serviceWorker.controller;
+      // clients.claim() 切换瞬间 controller 可能短暂为 null，不要静默丢弃导致 SW 挂满 61s 超时。
+      if ((ctrl && e.source !== ctrl) || !e.ports[0]) return;
       const { id, kind, theme } = e.data;
       const path = paths.get(id);
       if (!path || !["file", "view", "download"].includes(kind)) return;
@@ -660,6 +702,7 @@ async function enableFiles() {
         }, { once: true });
       });
     }
+    filesListeners.forEach(fn => fn());
   })().catch(() => {
     filesReady = null;
   });
