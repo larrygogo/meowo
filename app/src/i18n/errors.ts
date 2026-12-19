@@ -55,7 +55,7 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "settings/background_busy", exact: true, zh: "后台子任务还在运行，结束后自动切换", en: "Background subtasks are still running. It will switch once they finish" },
   { m: "terminal/chat_session_live", exact: true, zh: "这条会话正在对话中运行，没有另外打开终端。要在终端里使用，请点「在终端中继续」", en: "This session is running in chat, so no terminal was opened. To use it in a terminal, choose Continue in terminal" },
   { m: "terminal/restart_stuck", exact: true, zh: "当前会话没能结束，没有切换。稍后再试", en: "The current session didn't stop, so nothing was switched. Try again in a moment" },
-  { m: "terminal/resume_unconfirmed", exact: true, zh: "还没确认会话是否启动，已保留原设置。请先查看终端", en: "Session startup couldn't be confirmed. Your settings were kept. Check the terminal before retrying" },
+  { m: "terminal/resume_unconfirmed", exact: true, zh: "暂时无法确认会话是否已启动，已保留原设置", en: "Session startup couldn't be confirmed. Your settings were kept" },
   { m: "lead/opencode_choice_reverted", exact: true, zh: "OpenCode 没选中这个模型，已切回原来的", en: "OpenCode didn't pick that model, so it was switched back" },
   { m: "lead/opencode_choice_mismatch", exact: true, zh: "OpenCode 没选中这个模型，也没能切回原来的", en: "OpenCode didn't pick that model and couldn't switch back" },
   { m: "settings/model_unknown", exact: true, zh: "清单里没有这个模型，请重新打开菜单", en: "That model isn't in the list. Reopen the menu" },
