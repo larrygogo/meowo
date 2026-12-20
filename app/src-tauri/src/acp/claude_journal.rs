@@ -124,6 +124,12 @@ fn resumed_agent(msg: &Value) -> Option<&str> {
 }
 
 impl ClaudeJournal {
+    /// 自动投递只开回合。回显的 UUID 不进入用户插话队列，取消时也不回填到草稿。
+    pub(crate) fn begin_delivery(&mut self, uuid: &str, at: i64) -> Vec<Out> {
+        self.opener = Some(uuid.to_owned());
+        self.ensure_turn(at)
+    }
+
     /// 用户发了一句（`uuid` 是写给 CLI 的那条消息的 uuid）。空闲时开一个回合，这句就是回合的开头；
     /// 回合进行中（插话）先记在当前回合下面，等回显再定它属于哪个回合。
     pub(crate) fn begin_prompt(&mut self, text: &str, uuid: &str, at: i64) -> Vec<Out> {
@@ -558,6 +564,21 @@ mod tests {
 
     fn replay(uuid: &str) -> Value {
         json!({"type":"user","isReplay":true,"uuid":uuid,"parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"text","text":"x"}]}})
+    }
+
+    #[test]
+    fn delegation_host_claude_echo_does_not_write_a_user_row_or_hide_interruptions() {
+        let mut journal = ClaudeJournal::default();
+        let out = journal.begin_delivery("auto", 1);
+        assert_eq!(out.len(), 1);
+        assert!(matches!(out[0].body, JournalBody::Turn { .. }));
+        assert!(journal.on(&replay("auto"), 2).is_empty());
+        let user = journal.begin_prompt("x", "manual", 3);
+        assert!(matches!(&user[0].body, JournalBody::Message { role: JournalRole::User, text, .. } if text == "x"));
+        assert!(journal.on(&replay("manual"), 4).iter().all(|row| row.id == user[0].id));
+        assert!(journal.unechoed.is_empty());
+        journal.on(&json!({"type":"result","subtype":"success","user_message_uuids":["auto","manual"]}), 5);
+        assert!(journal.asm.is_idle());
     }
 
     /// 插话被并进当前回合（2.1.335 实测之一）：回显时回合还开着，留在当前回合；回合只收一次。

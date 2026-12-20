@@ -2,6 +2,34 @@ import { describe, it, expect } from "vitest";
 import { formatBackendError } from "./errors";
 
 describe("formatBackendError", () => {
+  it.each([
+    ["active", /委派.*结束/, /delegat.*finish/i],
+    ["readonly", /只读/, /read-only/i],
+    ["denied", /未获.*批准/, /not approved/i],
+    ["context_limit", /目标.*补充.*修改要求.*63 KiB.*未发送.*缩短.*停止/, /goal.*updates.*changes.*63 KiB.*not sent.*shorten.*stop/i],
+    ["resume_failed", /未能恢复.*工作目录.*重试/, /resume.*working directory.*try again/i],
+    ["model", /模型.*重试/, /model.*try again/i],
+    ["provider", /Agent.*任务/, /agent.*task/i],
+    ["busy", /主会话.*结束/, /main session.*finish/i],
+    ["profile", /切回原账号后重试/, /original account and try again/i],
+  ] as const)("委派操作受阻时提示原因和下一步（%s）", (code, zh, en) => {
+    expect(formatBackendError("delegation/" + code, "zh-CN")).toMatch(zh);
+    expect(formatBackendError("delegation/" + code, "en-US")).toMatch(en);
+  });
+  it("委派回合未交付或失败时给出双语说明", () => {
+    expect(formatBackendError("delegation/no_submission", "zh-CN")).toContain("尚未提交成果");
+    expect(formatBackendError("delegation/no_submission", "en-US")).toContain("without submitting a result");
+    expect(formatBackendError("delegation/turn_failed", "zh-CN")).toContain("本轮执行失败");
+    expect(formatBackendError("delegation/turn_failed", "en-US")).toContain("This turn failed");
+  });
+  it("委派权限不符时提示核对沙箱后重试", () => {
+    expect(formatBackendError("delegation/sandbox", "zh-CN")).toMatch(/权限.*沙箱.*重试/);
+    expect(formatBackendError("delegation/sandbox", "en-US")).toMatch(/permissions.*sandbox.*try again/i);
+  });
+  it("委派不支持当前配置时提示检查账号和模型", () => {
+    expect(formatBackendError("delegation/config", "zh-CN")).toMatch(/委派.*账号和模型/);
+    expect(formatBackendError("delegation/config", "en-US")).toMatch(/delegat.*account and model/);
+  });
   it("Lead 发布错误有双语映射且不冒称答复已保存", () => {
     const codes = ["gate_unreadable", "publication_unreadable", "publication_invalid", "publication_history_missing", "publication_too_large", "publication_write_failed", "publication_busy", "gate_unpublished", "answer_too_large", "gate_id_reused", "decision_unconsumed", "command_invalid", "task_missing"];
     for (const code of codes) {

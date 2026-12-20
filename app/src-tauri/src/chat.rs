@@ -238,6 +238,7 @@ fn load_chat_history(
     let caps = crate::acp::adapter::capabilities(&header.provider);
     let selections = crate::session_settings::stored_selections(&store, session_id);
     let chat_session = selections.get(crate::terminal::CHAT_SESSION_MARKER).is_some_and(|ui| ui == "chat");
+    let coordinator = crate::delegation::coordinator::marked(&selections);
     let chat_mid_turn_delivery = caps.and_then(|c| c.mid_turn_delivery);
     let chat_undo_scope = caps.and_then(|c| c.undo_scope);
     let mut history = ChatHistory {
@@ -315,7 +316,11 @@ fn load_chat_history(
             store.launched_by_meowo(session_id).unwrap_or(false),
         ),
         acp: crate::acp::is_active(session_id),
-        acp_fixed_modes: if crate::acp::is_active(session_id) {
+        coordinator: coordinator.then_some(true),
+        coordinator_write: crate::delegation::coordinator::writable(&selections).then_some(true),
+        acp_fixed_modes: if coordinator {
+            Some(vec!["permission".into(), "work".into()])
+        } else if crate::acp::is_active(session_id) {
             Some(crate::acp::fixed_modes(&header.provider)).filter(|modes| !modes.is_empty())
         } else {
             None
@@ -323,14 +328,14 @@ fn load_chat_history(
         acp_failure: crate::acp::failure::current(session_id),
         acp_commands: crate::acp::commands(session_id),
         acp_options: crate::acp::chat_options(session_id, &selections),
-        acp_fork: crate::acp::can_fork(session_id, chat_session, &header.provider, &header.cc_session_id),
+        acp_fork: !coordinator && crate::acp::can_fork(session_id, chat_session, &header.provider, &header.cc_session_id),
         chat_mid_turn_input: chat_mid_turn_delivery.is_some(),
         chat_mid_turn_delivery,
         chat_queue_dispatch: chat_session.then_some(true),
         chat_undo: chat_undo_scope.is_some(),
         chat_undo_scope,
         chat_continue: caps.is_some_and(|c| c.continue_turn),
-        chat_takeover: caps.is_some_and(|c| c.takeover),
+        chat_takeover: !coordinator && caps.is_some_and(|c| c.takeover),
         cleared_context: selections.contains_key(crate::terminal::CHAT_CLEARED_MARKER),
         chat_session,
         journal: false,
@@ -353,7 +358,7 @@ fn load_chat_history(
             let recorded = store.session_origin_root(session_id).ok().flatten();
             history.origin_root = crate::wtnew::origin::origin_for_missing(recorded.as_deref(), cwd);
             history.origin_continue =
-                history.origin_root.is_some() && crate::terminal::can_resume_elsewhere(&header.provider);
+                !coordinator && history.origin_root.is_some() && crate::terminal::can_resume_elsewhere(&header.provider);
         }
     }
     history.retired_managed = retired_marker(

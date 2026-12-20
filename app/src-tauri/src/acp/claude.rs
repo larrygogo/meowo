@@ -27,6 +27,13 @@ use std::time::Duration;
 use meowo_protocol::broker::{ApprovalDecision, ApprovalRequest};
 use serde_json::{json, Value};
 
+mod coordinator;
+mod files;
+mod guard;
+mod worker;
+
+pub(crate) use guard::{approve_write, effective_model, reserve_dispatch, valid_upgrade, worker_matches};
+
 /// 握手的等待上限：claude 冷启动要跑 SessionStart hook、连 MCP，实测数秒。
 const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
 /// 权限卡等人作答的上限，与 hook 审批同一口径。
@@ -62,6 +69,7 @@ const OWNED_FLAGS: &[&str] = &[
 ];
 
 struct ClaudeSession {
+    coordinator: Option<coordinator::Channel>,
     stdin: Mutex<ChildStdin>,
     child: Mutex<Child>,
     /// Claude 自己的会话 id（`--session-id`），也是 transcript 文件名。
@@ -341,9 +349,10 @@ pub(crate) fn start(
     cwd: &str,
     env: &[(String, String)],
     tier: Option<meowo_agent::acp::AcpTier>,
+    selections: &HashMap<String, String>,
 ) -> Result<i64, String> {
     let claude_id = new_uuid()?;
-    spawn(app, broker, argv, cwd, env, tier, &claude_id, Reopen::No)
+    spawn(app, broker, argv, cwd, env, tier, &claude_id, Reopen::No, selections)
 }
 
 /// 重新打开已结束的对话会话（恢复回到对话）：沿用原会话行与会话 id。transcript 在就 `--resume`，
@@ -359,13 +368,30 @@ pub(crate) fn reopen(
     cwd: &str,
     env: &[(String, String)],
     tier: Option<meowo_agent::acp::AcpTier>,
+    selections: &HashMap<String, String>,
 ) -> Result<(), String> {
+    let worker = selections.contains_key("meowo.worker");
     let saved = meowo_agent::by_id("claude")
-        .and_then(|agent| agent.telemetry())
-        .and_then(|telemetry| telemetry.transcript())
-        .and_then(|spec| spec.resolve_transcript_path(None, Some(cwd), claude_id))
+        .and_then(|agent| {
+            let spec = agent.telemetry()?.transcript()?;
+            if !worker {
+                return spec.resolve_transcript_path(None, Some(cwd), claude_id);
+            }
+            // 执行者的全局回退可能找到另一个账号的旧副本。只认实际启动目录下的记录。
+            let mut installation = match super::session::profile_in_env(env) {
+                Some(id) => crate::profile::installation_of(agent.id(), id)?,
+                None => agent.resolve()?,
+            };
+            if let Some((_, dir)) = env.iter().rev().find(|(k, _)| k.eq_ignore_ascii_case("CLAUDE_CONFIG_DIR")) {
+                installation.data_dir = dir.into();
+            }
+            spec.resolve_transcript_for_installation(&installation, Some(cwd), claude_id)
+        })
         .is_some();
-    spawn(app, broker, argv, cwd, env, tier, claude_id, Reopen::Row { sid, saved }).map(|_| ())
+    if worker && !saved {
+        return Err("delegation/resume_failed".into());
+    }
+    spawn(app, broker, argv, cwd, env, tier, claude_id, Reopen::Row { sid, saved }, selections).map(|_| ())
 }
 
 /// 对话里 `/fork`：`--resume <原会话> --fork-session --session-id <新 id>` 起一个新的对话进程，
@@ -380,7 +406,7 @@ pub(crate) fn fork(
     from_claude_id: &str,
 ) -> Result<i64, String> {
     let claude_id = new_uuid()?;
-    spawn(app, broker, argv, cwd, env, tier, &claude_id, Reopen::Fork { from: from_claude_id })
+    spawn(app, broker, argv, cwd, env, tier, &claude_id, Reopen::Fork { from: from_claude_id }, &HashMap::new())
 }
 
 #[derive(Clone, Copy)]
@@ -400,10 +426,19 @@ fn spawn(
     tier: Option<meowo_agent::acp::AcpTier>,
     claude_id: &str,
     reopen: Reopen<'_>,
+    selections: &HashMap<String, String>,
 ) -> Result<i64, String> {
     let exe = argv.first().ok_or("找不到启动命令")?;
     let claude_id = claude_id.to_string();
-    let mut args = launch_args(&argv[1..], tier, &claude_id);
+    let worker = worker::Worker::from_options(cwd, selections)?;
+    let restricted = worker.is_some() || crate::delegation::coordinator::marked(selections);
+    let mut args = if restricted {
+        let args = coordinator::args(&argv[1..], &claude_id, worker.as_ref());
+        coordinator::check_account(cwd, &args, env)?;
+        args
+    } else {
+        launch_args(&argv[1..], tier, &claude_id)
+    };
     match reopen {
         // 末尾是 `--session-id <id>`：有 transcript 时换成 `--resume <id>` 接着原会话。
         Reopen::Row { saved: true, .. } => {
@@ -425,7 +460,7 @@ fn spawn(
         Reopen::Row { sid, .. } => sid,
         _ => i64::MIN / 2 - i64::from(std::process::id()) - (crate::now_ms() & 0xFFFF_FFFF),
     };
-    let mcp_token = crate::redact::issue_chat_token(&broker, placeholder);
+    let mcp_token = if restricted { None } else { crate::redact::issue_chat_token(&broker, placeholder) };
     if let Some((endpoint, token)) = &mcp_token {
         args.extend(crate::browser_agent::launch_args(
             "claude",
@@ -438,10 +473,12 @@ fn spawn(
     }
     // 虚拟工作区的实体目录（任务 20261205-virtual-workspace）：与托管终端同一套 --add-dir 与环境变量。
     let mut grant_env = Vec::new();
-    args.extend(crate::lead_runtime::workspace_grant("claude", env, Some(cwd), &mut grant_env));
-    // 统一记忆：单仓库工作区读写所属仓库的自动记忆，与托管终端同一个判定（memory_scope）。
-    let memory = crate::memory_scope::launch_args("claude", env, Some(cwd), &args);
-    args.extend(memory);
+    if !restricted {
+        args.extend(crate::lead_runtime::workspace_grant("claude", env, Some(cwd), &mut grant_env));
+        let memory = crate::memory_scope::launch_args("claude", env, Some(cwd), &args);
+        args.extend(memory);
+        if cfg!(windows) { guard::append(&mut args); }
+    }
     let mut cmd = Command::new(exe);
     cmd.args(args)
         .current_dir(cwd)
@@ -453,12 +490,16 @@ fn spawn(
     for (k, v) in env.iter().chain(grant_env.iter()) {
         cmd.env(k, v);
     }
+    if restricted {
+        cmd.env("ENABLE_TOOL_SEARCH", "false");
+    }
     // 托管终端的通道不给它：没有终端可认领，状态由这里直接写。
     cmd.env_remove(meowo_reporter::hook_http::ENV_PORT)
         .env_remove(meowo_reporter::hook_http::ENV_TOKEN)
         .env_remove("MEOWO_PTY_LAUNCH")
         .env_remove("MEOWO_PTY_DB")
-        .env(meowo_agent::acp::CHAT_HOST_ENV, "1");
+        .env(meowo_agent::acp::CHAT_HOST_ENV, "1")
+        .env(meowo_reporter::dispatch::PROMPT_OWNER, &claude_id);
     if let Some((endpoint, token)) = &mcp_token {
         cmd.env("MEOWO_PTY_ENDPOINT", endpoint)
             .env("MEOWO_PTY_TOKEN", token)
@@ -512,9 +553,26 @@ fn spawn(
     if let Some((_, token)) = &mcp_token {
         broker.rebind_chat_token(token, sid);
     }
+    let coordinator = if let Some(worker) = worker {
+        Some(coordinator::Channel::new(None, Some(worker), true))
+    } else if restricted || cfg!(windows) {
+        let scope = crate::delegation::coordinator::Scope::bind(
+            sid, pid, cwd, super::session::profile_in_env(env), selections, matches!(reopen, Reopen::No),
+        ).inspect_err(|_| {
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Ok(store) = crate::open_store(&crate::db_path()) {
+                let _ = store.end_session(sid, crate::now_ms());
+            }
+        })?;
+        Some(coordinator::Channel::new(Some(scope), None, restricted))
+    } else {
+        None
+    };
     // 恢复、分叉出来的会话可能早就有标题（终端里起的、上次对话里起的、分叉时随内容带过来的），有就不再起。
     let titled = !matches!(reopen, Reopen::No) && transcript_has_title(cwd, &claude_id);
     let session = Arc::new(ClaudeSession {
+        coordinator,
         stdin: Mutex::new(stdin),
         child: Mutex::new(child),
         claude_session_id: claude_id,
@@ -523,7 +581,7 @@ fn spawn(
         open_requests: Default::default(),
         broker: broker.clone(),
         stderr_tail,
-        full_access: std::sync::atomic::AtomicBool::new(tier == Some(meowo_agent::acp::AcpTier::FullAccess)),
+        full_access: std::sync::atomic::AtomicBool::new(!restricted && tier == Some(meowo_agent::acp::AcpTier::FullAccess)),
         stopping: Default::default(),
         interrupted: Default::default(),
         applied: Mutex::new(launched_model(argv)),
@@ -546,14 +604,33 @@ fn spawn(
         .map_err(|_| "对话界面会话表锁失效")?
         .insert(sid, session.clone());
     super::adapter::bind(sid, super::adapter::Kind::Claude);
+    // 让首次派发也和普通输入共用同一会话的队列锁。
+    if session.coordinator.is_some() {
+        crate::delegation::track(sid);
+    }
     spawn_reader(app.clone(), sid, session.clone(), Box::new(stdout));
 
     // 握手：确认 CLI 起来了、认得这套协议。失败时进程退出由读线程收尾会话行。
     // 回复里带这次会话能用的命令目录（含用户自己的命令和技能），不花一个回合就有。
     super::commands::forget(sid);
     super::options::forget(sid);
-    match session.control(json!({"subtype": "initialize", "hooks": null}), Some(SETUP_TIMEOUT)) {
+    let mut initialize = json!({"subtype": "initialize", "hooks": null});
+    if session.coordinator.is_some() {
+        initialize["sdkMcpServers"] = json!(["lead"]);
+        if !restricted { initialize["hooks"] = guard::initialize(); }
+    }
+    match session.control(initialize, Some(SETUP_TIMEOUT)) {
         Ok(response) => {
+            if restricted && response["current_permission_mode"] != "dontAsk" {
+                let _ = stop(sid);
+                return Err("delegation/unsupported".into());
+            }
+            if let Some(channel) = &session.coordinator {
+                if let Err(error) = guard::ready(sid, &session, channel, &response) {
+                    let _ = stop(sid);
+                    return Err(error);
+                }
+            }
             let atomic = response["capabilities"]
                 .as_array()
                 .is_some_and(|c| c.iter().any(|v| v == "interrupt_cancel_queued_v1"));
@@ -654,6 +731,31 @@ fn spawn_reader(
 }
 
 fn on_message(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>, msg: Value) {
+    if let Some(channel) = &session.coordinator {
+        if msg["type"] == "control_request" {
+            let request = &msg["request"];
+            if !channel.restricted && request["subtype"] == "hook_callback" {
+                guard::hook(session, channel, &msg);
+                return;
+            }
+            if channel.blocks_execution() || request["subtype"] == "mcp_message" {
+                coordinator::handle(sid, session, channel, &msg);
+                return;
+            }
+        }
+        if !channel.observe(sid, session, &msg) {
+            channel.cancel();
+            if let Ok(mut child) = session.child.lock() {
+                let _ = child.kill();
+            }
+            return;
+        }
+    }
+    if msg["type"] == "result"
+        && (msg["session_id"] != session.claude_session_id || !get(sid).is_some_and(|s| Arc::ptr_eq(&s, session)))
+    {
+        return;
+    }
     let outs = session.journal.lock().map(|mut j| j.on(&msg, crate::now_ms())).unwrap_or_default();
     crate::journal::write_outs(app, sid, outs);
     // 后台任务的结局通知：上一个进程派出、被打断后续上的子任务，结局挂在续跑那次调用下，适配器内存里对不上原委派。
@@ -718,6 +820,11 @@ fn on_message(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>, ms
                 let _ = store.finish_turn(sid, text, crate::now_ms());
             }
             crate::watch::emit_board_changed(app, "chat-claude-turn-done");
+            if let Some(channel) = session.coordinator.as_ref().filter(|c| c.worker.is_some()) {
+                channel.completed(app, sid, interrupted || result_error(&msg).is_some());
+            } else {
+                crate::delegation::turn_done(app, sid, &msg["user_message_uuids"]);
+            }
         }
         // 第一回合开始时的 init 与之后的 commands_changed：命令目录以它为准（分得清命令和技能）。
         "system" => {
@@ -768,32 +875,48 @@ fn on_closed(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>) {
         let _ = store.end_session(sid, crate::now_ms());
     }
     super::adapter::unbind(sid, super::adapter::Kind::Claude);
+    crate::delegation::closed(app, sid);
     crate::watch::emit_board_changed(app, "chat-claude-closed");
 }
 
 /// 发一句话：写进 stdin 就返回，回合结束由 `result` 消息收。支持原生图片多模态附件。
 pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapter::PromptInput) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
-    let display_text = input.to_plain_text();
-    if let Ok(store) = crate::open_store(&crate::db_path()) {
-        let now = crate::now_ms();
-        let _ = store.on_user_prompt(session_id, &display_text, now);
-        let _ = store.set_last_user_text(session_id, &display_text, now);
-        let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Running, now);
-    }
-    crate::watch::emit_board_changed(&app, "chat-claude-prompt");
     // 老会话（改动前开的、恢复的、分叉的）先从 transcript 导入一次，免得新回合先占了日志、旧内容再也导不进来。
     crate::chat::ensure_journal_for(session_id);
-    apply_selections(&session, session_id);
+    let worker = session.coordinator.as_ref().is_some_and(|c| c.worker.is_some());
+    if worker {
+        if !input.is_delegation() || !crate::delegation::can_deliver(session_id, &session.claude_session_id) {
+            return Err("delegation/locked".into());
+        }
+    } else if session.coordinator.as_ref().map(|channel| channel.can_configure(session_id)).transpose()?.unwrap_or(true) {
+        apply_selections(&session, session_id);
+    }
     let uuid = new_uuid()?;
     let mut journal = session.journal.lock().map_err(|error| error.to_string())?;
+    if let Some(channel) = &session.coordinator {
+        channel.begin(session_id, &session, &uuid, &input)?;
+    }
+    if let Ok(store) = crate::open_store(&crate::db_path()) {
+        input.record_start(&store, session_id, crate::now_ms());
+    }
+    crate::watch::emit_board_changed(&app, "chat-claude-prompt");
     session.interrupted.store(false, std::sync::atomic::Ordering::Relaxed);
+    if input.is_delegation() && !worker {
+        crate::delegation::track_receipt(session_id, &uuid);
+    }
     session.write(&user_message_input(&session.claude_session_id, &uuid, &input))?;
     // 写进去了才记：写失败（进程刚退出）这句由调用方退回排队，日志里不留一句没发出的话。
-    let outs = journal.begin_prompt(&display_text, &uuid, crate::now_ms());
+    let outs = if input.is_delegation() {
+        journal.begin_delivery(&uuid, crate::now_ms())
+    } else {
+        journal.begin_prompt(&input.to_plain_text(), &uuid, crate::now_ms())
+    };
     drop(journal);
     crate::journal::write_outs(&app, session_id, outs);
-    request_title(&app, session_id, &session, &display_text);
+    if !input.is_delegation() && !session.coordinator.as_ref().is_some_and(coordinator::Channel::blocks_execution) {
+        request_title(&app, session_id, &session, &input.to_plain_text());
+    }
     Ok(())
 }
 
@@ -846,9 +969,11 @@ fn transcript_has_title(cwd: &str, claude_id: &str) -> bool {
 
 /// 启动参数里的 `--model`：进程起来时就是这个模型，存档里选的相同就不必再写。
 fn launched_model(argv: &[String]) -> HashMap<String, String> {
-    argv.windows(2)
-        .find(|pair| pair[0] == "--model")
-        .map(|pair| HashMap::from([("model".to_string(), pair[1].clone())]))
+    argv.iter().enumerate().rev().find_map(|(i, arg)| {
+        if arg == "--model" { argv.get(i+1).map(String::as_str) } else { arg.strip_prefix("--model=") }
+    })
+        .filter(|model| !model.is_empty() && !model.starts_with('-'))
+        .map(|model| HashMap::from([("model".to_string(), model.into())]))
         .unwrap_or_default()
 }
 
@@ -941,10 +1066,10 @@ mod option_tests {
         let msg = user_message_input(
             "sess-1",
             "u-1",
-            &crate::acp::adapter::PromptInput {
-                text: "describe this".into(),
-                attachments: vec![png.to_string_lossy().into_owned(), txt.to_string_lossy().into_owned()],
-            },
+            &crate::acp::adapter::PromptInput::user(
+                "describe this".into(),
+                vec![png.to_string_lossy().into_owned(), txt.to_string_lossy().into_owned()],
+            ),
         );
         let content = msg["message"]["content"].as_array().unwrap();
         assert_eq!(content.len(), 2);
@@ -1060,6 +1185,9 @@ pub(crate) fn user_message_input(
 /// 停止后先不发，用户可以改了再发）。等回执要时间，放到后台线程，停止按钮立即返回。
 pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
+    if let Some(channel) = &session.coordinator {
+        channel.cancel();
+    }
     session.interrupted.store(true, std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut j) = session.journal.lock() {
         j.on_cancel();
@@ -1118,6 +1246,11 @@ pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
 /// 对话里切档。等 CLI 应答，失败报错。
 pub(crate) fn set_permission_mode(session_id: i64, mode: &str) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
+    if let Some(channel) = &session.coordinator {
+        if !channel.can_configure(session_id)? {
+            return Err("delegation/locked".into());
+        }
+    }
     session.control(
         json!({"subtype": "set_permission_mode", "mode": mode}),
         Some(Duration::from_secs(10)),

@@ -1,0 +1,308 @@
+//! 子会话必须能按原账号、原目录和原线程恢复。普通会话的自动换号、空线程替换、
+//! 终端降级和再次分叉对已绑定的执行者都不安全。
+
+use super::*;
+use meowo_protocol::delegation::DelegationState as State;
+use serde_json::Value;
+use std::collections::HashMap;
+use tauri::Manager;
+
+fn ensure_profile(d: &Delegation) -> Result<(), String> {
+    let provider = d.provider.as_str();
+    if crate::profile::active_id(provider) != d.profile_id
+        || d.profile_id
+            .as_deref()
+            .is_some_and(|id| !crate::profile::exists(provider, id))
+    {
+        return Err("delegation/profile".into());
+    }
+    Ok(())
+}
+
+fn selections(write: bool) -> HashMap<String, String> {
+    HashMap::from([
+        (crate::terminal::CHAT_SESSION_MARKER.into(), "chat".into()),
+        (
+            "approval".into(),
+            if write { "ask" } else { "readOnly" }.into(),
+        ),
+    ])
+}
+
+pub(super) fn policy(write: bool) -> Result<Value, String> {
+    let agent = meowo_agent::registry::by_id(meowo_agent::id::CODEX.as_str())
+        .ok_or("delegation/unsupported")?;
+    let mut p =
+        meowo_agent::acp::codex_permission_policy(agent.launch_options(), &selections(write))
+            .ok_or("delegation/unsupported")?;
+    p["dynamicTools"] = worker::tools();
+    // 0.179 默认另带原生 multi_agent_v1，必须从执行者的工具集合移除，禁止继续分派。
+    p["config"] = serde_json::json!({"features.multi_agent":false,"features.multi_agent_v2":false});
+    Ok(p)
+}
+
+pub(crate) fn worker_policy(sid: i64) -> Result<Option<Value>, String> {
+    let Some(d) = status(sid)?.filter(|d| d.child_id == Some(sid)) else {
+        return Ok(None);
+    };
+    ensure_profile(&d)?;
+    pinned_policy(&d).map(Some)
+}
+
+fn pinned_policy(d: &Delegation) -> Result<Value, String> {
+    let mut policy = policy(d.workspace_write)?;
+    policy["model"] = Value::String(d.model.clone().ok_or("delegation/model")?);
+    Ok(policy)
+}
+
+pub(super) fn start(app: &AppHandle, d: &Delegation) -> Result<i64, String> {
+    let agent = meowo_agent::registry::by_id(&d.provider).ok_or("delegation/unsupported")?;
+    if !meowo_agent::acp::chat_version_ok(
+        agent.chat_protocol().and_then(|p| p.min_version()),
+        crate::acp::chat_cli_version(agent).as_deref(),
+    ) {
+        return Err("delegation/unsupported".into());
+    }
+    ensure_profile(d)?;
+    crate::agent_launch::check_command(agent).map_err(|_| "delegation/unavailable")?;
+    let mut choices = selections(d.workspace_write);
+    choices.insert("model".into(), d.model.clone().ok_or("delegation/model")?);
+    choices.insert("meowo.worker".into(), "1".into());
+    choices.insert(
+        "meowo.workerWrite".into(),
+        u8::from(d.workspace_write).to_string(),
+    );
+    let args = serde_json::to_string(&choices).map_err(|_| "delegation/failed")?;
+    let profile = d.profile_id.as_deref();
+    let env = crate::terminal::launch_env_for_exact_profile(agent, profile);
+    let mut argv = crate::agent_launch::chat_session_argv(agent, &choices);
+    argv.extend(crate::session_settings::args_for_selections(
+        agent,
+        &choices,
+        &crate::profile::env_of(agent.id(), profile),
+        Some(std::path::Path::new(&d.cwd)),
+        false,
+    ));
+    let argv = crate::profile::argv_of(agent.id(), profile, argv);
+    let broker = app.state::<crate::AppState>().ptys.clone();
+    let db = store()?;
+    ensure_profile(d)?;
+    identity::validate(&db, d)?;
+    let sid = if d.provider == meowo_agent::id::CODEX.as_str() {
+        crate::acp::codex::start(
+            app.clone(),
+            broker,
+            &argv,
+            &d.cwd,
+            &env,
+            Some(pinned_policy(d)?),
+        )
+    } else if d.provider == meowo_agent::id::CLAUDE.as_str() {
+        crate::acp::start(
+            app.clone(),
+            broker,
+            &d.provider,
+            &argv,
+            &d.cwd,
+            &env,
+            &choices,
+        )
+    } else {
+        return Err("delegation/unsupported".into());
+    }
+    .map_err(|err| match err.split_whitespace().next().unwrap_or("") {
+        "delegation/sandbox" => "delegation/sandbox",
+        "delegation/model" => "delegation/model",
+        "delegation/config" => "delegation/config",
+        "delegation/profile" => "delegation/profile",
+        "delegation/locked" => "delegation/locked",
+        _ => "delegation/unavailable",
+    })?;
+    if db.set_session_launch_args(sid, &args).is_err() || !crate::acp::is_active(sid) {
+        let _ = crate::acp::stop(sid);
+        return Err("delegation/locked".into());
+    }
+    Ok(sid)
+}
+
+pub(crate) fn reject_worker(db: &Store, sid: i64) -> Result<(), String> {
+    if db
+        .delegate_get(sid)
+        .map_err(reason)?
+        .is_some_and(|d| d.child_id == Some(sid))
+    {
+        return Err("delegation/locked".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn reject_replacement(db: &Store, sid: i64) -> Result<(), String> {
+    reject_worker(db, sid)?;
+    db.delegate_check_replacement(sid).map_err(reason)
+}
+
+// 两个桌面实例可能同时从同一份库恢复子会话。进程锁直到协议握手、登记 PID 后才释放；
+// 进程异常退出时操作系统自动释放锁，不按超时猜测旧执行者已经退出。
+pub(super) fn resume_lock(path: &std::path::Path, sid: i64) -> Result<std::fs::File, String> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension(format!("delegation-{sid}.lock")))
+        .map_err(|_| "delegation/resume_failed")?;
+    file.try_lock().map_err(|_| "delegation/locked")?;
+    Ok(file)
+}
+
+pub(crate) fn before_reopen(
+    db: &Store,
+    sid: i64,
+    intent: Option<&Delegation>,
+) -> Result<Option<std::fs::File>, String> {
+    let Some(d) = db
+        .delegate_get(sid)
+        .map_err(reason)?
+        .filter(|d| d.child_id == Some(sid))
+    else {
+        return if intent.is_none() {
+            Ok(None)
+        } else {
+            Err("delegation/conflict".into())
+        };
+    };
+    if !(matches!(
+        d.state,
+        State::Running | State::Waiting | State::Idle | State::Submitted
+    ) || (intent.is_some() && d.state == State::Paused))
+    {
+        return Err("delegation/locked".into());
+    }
+    let guard = resume_lock(&crate::db_path(), sid)?;
+    let expected = intent.unwrap_or(&d);
+    let current = db
+        .delegate_get(d.parent_id)
+        .map_err(reason)?
+        .ok_or("delegation/conflict")?;
+    if expected.dispatch_id != current.dispatch_id
+        || expected.version != current.version
+        || expected.state != current.state
+        || current.child_id != Some(sid)
+        || d.dispatch_id != current.dispatch_id
+        || d.child_native_id != current.child_native_id
+    {
+        return Err("delegation/conflict".into());
+    }
+    if !offline(db, sid)? {
+        return Err("delegation/locked".into());
+    }
+    let header = db.session_header(sid).map_err(reason)?;
+    if header.provider != d.provider
+        || header.superseded_by.is_some()
+        || header.cwd.as_deref() != Some(d.cwd.as_str())
+        || header.profile != d.profile_id
+        || d.child_native_id.as_deref() != Some(header.cc_session_id.as_str())
+    {
+        return Err("delegation/conflict".into());
+    }
+    ensure_profile(&d)?;
+    Ok(Some(guard))
+}
+
+pub(super) fn resume(app: &AppHandle, current: &Delegation) -> Result<(), String> {
+    let child = current.child_id.ok_or("delegation/conflict")?;
+    let broker = app.state::<crate::AppState>().ptys.clone();
+    crate::terminal::reopen_checked_chat(app.clone(), broker, child, false, Some(current)).map_err(
+        |err| {
+            if err.starts_with("delegation/") {
+                err
+            } else {
+                "delegation/resume_failed".into()
+            }
+        },
+    )
+}
+
+// 另一台本机客户端也可能持有会话。仅仅「本实例没有进程」不能证明写入方已经退出。
+// 上次崩溃时保留了 PID，快照取不到时也不能把没有证据当作已退出。
+pub(super) fn offline(db: &Store, sid: i64) -> Result<bool, String> {
+    if crate::acp::owns_session(sid) {
+        return Ok(false);
+    }
+    if let Some(_pid) = db.session_pid(sid).map_err(reason)? {
+        #[cfg(windows)]
+        if let Ok(pid) = u32::try_from(_pid) {
+            let processes = crate::proc::snapshot_processes();
+            return Ok(processes.contains_key(&std::process::id()) && !processes.contains_key(&pid));
+        }
+        return Ok(false);
+    }
+    Ok(db.get_session(sid).map_err(reason)?.status == meowo_store::SessionStatus::Ended.as_str())
+}
+
+pub(super) fn finish_writer(db: &Store, d: &Delegation) -> Result<(), String> {
+    let sid = d.child_id.ok_or("delegation/unavailable")?;
+    if crate::acp::is_active(sid) {
+        // turn/interrupt 的应答只说明请求已收到。结束执行进程 并等待它实际退出，
+        // 确保后台命令也随进程树收掉；继续时再接上原 thread。
+        let _ = crate::acp::cancel(sid);
+        let _ = crate::acp::stop(sid);
+        for _ in 0..150 {
+            if !crate::acp::owns_session(sid) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    if !offline(db, sid)? {
+        return Err("delegation/locked".into());
+    }
+    Ok(())
+}
+
+pub(super) fn request_stop(app: &AppHandle, d: &Delegation) {
+    let app = app.clone();
+    let before = d.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(sid) = before.child_id else { return };
+        let lane = delivery::track(sid);
+        let Ok(_guard) = lane.gate.lock() else { return };
+        let Ok(db) = store() else { return };
+        let Ok(Some(now)) = db.delegate_get(sid) else {
+            return;
+        };
+        if now.dispatch_id != before.dispatch_id
+            || now.version != before.version
+            || now.state != before.state
+        {
+            return;
+        }
+        if finish_writer(&db, &now).is_ok() {
+            let _ = reconcile(&app, &now);
+        }
+    });
+}
+
+pub(super) fn reconcile(app: &AppHandle, d: &Delegation) -> Result<(), String> {
+    let Some(sid) = d.child_id else { return Ok(()) };
+    let db = store()?;
+    if !offline(&db, sid)? {
+        return Ok(());
+    }
+    if matches!(d.state, State::Pausing | State::Stopping) {
+        if let Ok(updated) = db.delegate_terminated(d.parent_id, &d.dispatch_id, sid, d.version) {
+            changed(app, &updated);
+        }
+    } else if d.state == State::Running
+        && !d.events.iter().any(|e| {
+            e.target_id == Some(sid)
+                && matches!(
+                    e.delivery,
+                    DelegationDelivery::Claimed | DelegationDelivery::Pending
+                )
+        })
+    {
+        worker::idle(app, sid, d, false);
+    }
+    Ok(())
+}

@@ -1,4 +1,5 @@
 pub mod checkpoint;
+pub mod delegation;
 pub mod error;
 pub mod host;
 pub mod journal;

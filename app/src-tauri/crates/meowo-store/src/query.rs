@@ -2,7 +2,7 @@ use crate::error::StoreError;
 use crate::models::{Session, Todo};
 use crate::store::Store;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// 贴纸各分类总数（与前端 tab 一一对应，避免靠已加载数据估算导致闪烁）。
 #[derive(Debug, Clone, Serialize)]
@@ -160,6 +160,7 @@ const LIVE_SELECT: &str = "SELECT s.id, s.project_id, s.cc_session_id, s.status,
 /// `by_created`:按创建时间(started_at)倒序分页,游标的时间位也换成 started_at。对话侧栏
 /// 默认按创建时间排,只在已加载的一页里重排的话,新建但一直没动的会话可能根本不在
 /// 第一页(用户反馈列表顺序不对)。waiting tab 不受影响,它的语义就是等最久优先。
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn build_live_sessions_sql(
     filter: Option<&str>,
@@ -172,6 +173,35 @@ fn build_live_sessions_sql(
     // 只看在 Meowo 里建的会话（设置「显示外部会话」关着，见 Store::hiding_external）。
     meowo_only: bool,
 ) -> (String, Vec<rusqlite::types::Value>) {
+    build_live_sessions_sql_with_delegation(
+        filter,
+        search,
+        cwd,
+        before_last_event_at,
+        before_id,
+        order,
+        limit,
+        meowo_only,
+        "1=1",
+    )
+}
+
+/// [`build_live_sessions_sql`] 的运行时形态，额外接收已确认 child 的排除谓词。
+///
+/// 纯函数测试使用上面的兼容包装器，生产调用方在拼接 `LIMIT` 之前传入动态谓词。
+/// 这样 child 不会先占据分页槽位再被 app 层过滤，游标也不会跳过独立会话。
+#[allow(clippy::too_many_arguments)]
+fn build_live_sessions_sql_with_delegation(
+    filter: Option<&str>,
+    search: Option<&str>,
+    cwd: Option<&str>,
+    before_last_event_at: Option<i64>,
+    before_id: Option<i64>,
+    order: ListOrder,
+    limit: usize,
+    meowo_only: bool,
+    delegation_children: &str,
+) -> (String, Vec<rusqlite::types::Value>) {
     use rusqlite::types::Value;
 
     let mut conditions: Vec<String> = Vec::new();
@@ -179,6 +209,7 @@ fn build_live_sessions_sql(
     if meowo_only {
         conditions.push(crate::store::MEOWO_ONLY_SQL.into());
     }
+    conditions.push(delegation_children.to_string());
 
     // superseded_by IS NULL：被跨 provider 切换接替的旧段从所有 tab 折叠隐藏
     // （链尾代表整条链；回看走 get_chat_history 按 id 直取，不受影响）。
@@ -269,6 +300,24 @@ fn build_live_sessions_sql(
 }
 
 impl Store {
+    /// 普通计数不把已经确认绑定到委派任务的 child 算成另一条同级会话。
+    ///
+    /// 旧库可能还没有 delegation 表，查询必须保持可读。只有 child marker 和仍存在的
+    /// parent 同时成立才是正常 child。孤立记录即使保留 child_id，也要留在普通列表和计数里。
+    fn delegation_child_filter(&self) -> Result<String, StoreError> {
+        if self.has_delegations()? {
+            Ok("NOT EXISTS (
+                SELECT 1
+                FROM delegation_dispatches child_link
+                JOIN delegation_runs child_run USING(task_id)
+                JOIN sessions parent_session ON parent_session.id = child_run.parent_id
+                WHERE child_link.child_id = s.id
+            )".into())
+        } else {
+            Ok("1=1".into())
+        }
+    }
+
     /// 批量取多个 task 的 todos，按 task_id 分组——替代逐 task 调 `list_todos` 的 N+1。
     /// 按固定块大小分批拼 `IN (...)`：单条 `IN` 的占位符数不能超过 SQLite 绑定参数上限
     /// （旧版默认 999），单项目任务很多时一次性塞进去会 `too many SQL variables`。
@@ -347,9 +396,52 @@ impl Store {
         order: ListOrder,
         limit: usize,
     ) -> Result<Vec<LiveSession>, StoreError> {
+        let delegation_children = self.delegation_child_filter()?;
         let (sql, params) =
-            build_live_sessions_sql(filter, search, cwd, before_key, before_id, order, limit, self.hide_external);
+            build_live_sessions_sql_with_delegation(
+                filter,
+                search,
+                cwd,
+                before_key,
+                before_id,
+                order,
+                limit,
+                self.hide_external,
+                &delegation_children,
+            );
         self.run_live_query(&sql, &params)
+    }
+
+    /// 按会话 id 批量取卡片原料，不应用普通看板的 child 过滤。
+    ///
+    /// 看板页先用 [`Self::live_sessions_scan`] 分页，随后根据父会话下已确认 child 的
+    /// id 补齐嵌套卡片。child 不参与普通页的 `LIMIT`、游标和总数，但仍复用这里的
+    /// [`Self::run_live_query`] 映射，避免前后端各自拼一套 LiveSession 语义。分块查询
+    /// 保持 SQLite 旧版本的绑定变量上限安全，重复 id 只返回一张卡。
+    pub fn live_sessions_by_ids(&self, ids: &[i64]) -> Result<Vec<LiveSession>, StoreError> {
+        const CHUNK: usize = 900;
+        let mut unique = Vec::with_capacity(ids.len());
+        let mut seen = HashSet::with_capacity(ids.len());
+        for &id in ids {
+            if seen.insert(id) {
+                unique.push(id);
+            }
+        }
+
+        let mut out = Vec::with_capacity(unique.len());
+        for chunk in unique.chunks(CHUNK) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let sql = format!(
+                "{LIVE_SELECT} WHERE s.id IN ({placeholders}) ORDER BY s.last_event_at DESC, s.id DESC"
+            );
+            let params = chunk
+                .iter()
+                .copied()
+                .map(rusqlite::types::Value::Integer)
+                .collect::<Vec<_>>();
+            out.extend(self.run_live_query(&sql, &params)?);
+        }
+        Ok(out)
     }
 
     /// 会话管理页（对照 Kimi Code 的会话管理）：按工作区（多选）、状态、最后更新时间筛选，
@@ -360,6 +452,7 @@ impl Store {
         let mut conditions: Vec<String> = vec![
             "s.superseded_by IS NULL".into(),
             self.meowo_only_sql().into(),
+            self.delegation_child_filter()?,
             "NOT (COALESCE(TRIM(t.title), '') IN ('', '(未命名会话)') AND COALESCE(TRIM(s.last_user_text), '') = '')".into(),
             "LOWER(COALESCE(t.title, '')) != 'ping'".into(),
         ];
@@ -623,12 +716,14 @@ impl Store {
         const SQL: &str = "SELECT COUNT(*), COALESCE(SUM(s.archived = 1), 0)
              FROM sessions s
              LEFT JOIN tasks t ON t.id = (SELECT MAX(t2.id) FROM tasks t2 WHERE t2.session_id = s.id)
-             WHERE s.superseded_by IS NULL AND {meowo_only} AND NOT (
+             WHERE s.superseded_by IS NULL AND {meowo_only} AND {delegation_children} AND NOT (
                  LOWER(TRIM(COALESCE(t.title, ''))) = 'ping'
                  OR (s.status = 'ended'
                      AND TRIM(COALESCE(t.title, '')) IN ('', '(未命名会话)')
                      AND NOT EXISTS (SELECT 1 FROM todos td WHERE td.task_id = t.id)))";
-        let sql = SQL.replace("{meowo_only}", self.meowo_only_sql());
+        let sql = SQL
+            .replace("{meowo_only}", self.meowo_only_sql())
+            .replace("{delegation_children}", &self.delegation_child_filter()?);
         let (total, archived) = self
             .conn
             .query_row(&sql, [], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -652,12 +747,13 @@ impl Store {
                  FROM sessions s
                  LEFT JOIN tasks t ON t.id = (SELECT MAX(t2.id) FROM tasks t2 WHERE t2.session_id = s.id)
                  WHERE s.cc_session_id IN ({placeholders})
-                   AND s.superseded_by IS NULL AND {meowo_only} AND NOT (
+                   AND s.superseded_by IS NULL AND {meowo_only} AND {delegation_children} AND NOT (
                      LOWER(TRIM(COALESCE(t.title, ''))) = 'ping'
                      OR (s.status = 'ended'
                          AND TRIM(COALESCE(t.title, '')) IN ('', '(未命名会话)')
                          AND NOT EXISTS (SELECT 1 FROM todos td WHERE td.task_id = t.id)))",
-                meowo_only = self.meowo_only_sql()
+                meowo_only = self.meowo_only_sql(),
+                delegation_children = self.delegation_child_filter()?
             );
             let (n, a): (i64, i64) = self.conn.query_row(
                 &sql,
@@ -691,9 +787,11 @@ impl Store {
                     s.cc_session_id, s.provider, s.cwd FROM sessions s
              LEFT JOIN tasks t ON t.id = (SELECT MAX(t2.id) FROM tasks t2 WHERE t2.session_id = s.id)
              WHERE s.archived = 0 AND s.status != 'ended' AND s.superseded_by IS NULL AND {}
+               AND {}
                AND (s.status IN ('running','waiting') OR s.pending_review IS NOT NULL)
                AND LOWER(TRIM(COALESCE(t.title, ''))) != 'ping'",
-            self.meowo_only_sql()
+            self.meowo_only_sql(),
+            self.delegation_child_filter()?
         ))?;
         let rows = st.query_map([], |r| {
             Ok(LiveCandidate {
@@ -861,6 +959,102 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let p = plan(&store, "all", Some("meowo"));
         assert!(!p.contains("TEMP B-TREE"), "搜索态退回临时 B 树排序: {p}");
+    }
+
+    /// 已确认绑定的 child 不应占普通列表分页槽位。解除 child marker 后，同一会话必须
+    /// 作为孤立记录重新可见，避免历史数据被静默丢弃。
+    #[test]
+    fn live_sessions_hide_confirmed_children_but_keep_orphans() {
+        let store = Store::open_in_memory().unwrap();
+        let project = store.upsert_project_by_root("/work", "work", 1).unwrap();
+        let (parent, _) = store.start_session(project, "parent", 2).unwrap();
+        store.set_session_cwd(parent, "/work", 3).unwrap();
+        store.set_session_provider(parent, "codex").unwrap();
+        let (child, _) = store.start_session(project, "child", 4).unwrap();
+        store.set_session_cwd(child, "/work", 5).unwrap();
+        store.set_session_provider(child, "codex").unwrap();
+        let (task, permit) = store
+            .delegate_reserve_bound(
+                parent,
+                "request-1",
+                "goal",
+                "/work",
+                None,
+                None,
+                false,
+                "codex",
+                "fixture-model",
+            )
+            .unwrap();
+        store
+            .delegate_bind(parent, &task.dispatch_id, child, &permit.unwrap())
+            .unwrap();
+
+        let first_page = store
+            .live_sessions_scan(Some("all"), None, None, None, None, super::ListOrder::Activity, 1)
+            .unwrap();
+        assert_eq!(first_page.len(), 1);
+        assert_eq!(first_page[0].session.id, parent);
+        let second_page = store
+            .live_sessions_scan(
+                Some("all"),
+                None,
+                None,
+                Some(first_page[0].session.last_event_at),
+                Some(first_page[0].session.id),
+                super::ListOrder::Activity,
+                1,
+            )
+            .unwrap();
+        assert!(second_page.is_empty(), "confirmed child leaked into page two");
+
+        let rows = store
+            .live_sessions_scan(Some("all"), None, None, None, None, super::ListOrder::Activity, 50)
+            .unwrap();
+        assert!(rows.iter().any(|row| row.session.id == parent));
+        assert!(!rows.iter().any(|row| row.session.id == child));
+
+        store
+            .conn
+            .execute("UPDATE delegation_dispatches SET child_id=NULL WHERE child_id=?1", [child])
+            .unwrap();
+        let orphan_rows = store
+            .live_sessions_scan(Some("all"), None, None, None, None, super::ListOrder::Activity, 50)
+            .unwrap();
+        assert!(orphan_rows.iter().any(|row| row.session.id == child));
+    }
+
+    /// 子会话由父页补齐时必须能绕过普通列表的 child 过滤，并复用同一套 LiveSession 映射。
+    #[test]
+    fn live_sessions_by_ids_returns_confirmed_child_rows() {
+        let store = Store::open_in_memory().unwrap();
+        let project = store.upsert_project_by_root("/work", "work", 1).unwrap();
+        let (parent, _) = store.start_session(project, "parent", 2).unwrap();
+        store.set_session_cwd(parent, "/work", 3).unwrap();
+        store.set_session_provider(parent, "codex").unwrap();
+        let (child, _) = store.start_session(project, "child", 4).unwrap();
+        store.set_session_cwd(child, "/work", 5).unwrap();
+        store.set_session_provider(child, "codex").unwrap();
+        let (task, permit) = store
+            .delegate_reserve_bound(
+                parent,
+                "request-1",
+                "goal",
+                "/work",
+                None,
+                None,
+                false,
+                "codex",
+                "fixture-model",
+            )
+            .unwrap();
+        store
+            .delegate_bind(parent, &task.dispatch_id, child, &permit.unwrap())
+            .unwrap();
+
+        let rows = store.live_sessions_by_ids(&[child]).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].session.id, child);
     }
 
     /// 反证:把索引删掉,上面三条必须红。

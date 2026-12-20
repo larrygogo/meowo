@@ -198,6 +198,22 @@ describe("待办与子任务的工具行", () => {
 /** 2026-11-18 手机实拍的 Kimi 会话：未归类工具的行上是整包 JSON。挑一个说明性的参数显示，认不出也不摊 JSON。 */
 describe("未归类工具的摘要", () => {
   const other = (name: string, summary: string): ToolUseItem => ({ type: "tool_use", id: name, timestamp: null, name, kind: "other", summary });
+  it.each([
+    ["mcp__lead__dispatch", '{"goal":"整理日期","needsWrite":false}', "安排子任务", "整理日期"],
+    ["meowo_dispatch", '{"goal":"核对表格","needsWrite":true}', "安排子任务", "核对表格"],
+    ["mcp__lead__reply", '{"action":"complete","body":"已核对总数"}', "核对成果", "已核对总数"],
+    ["meowo_reply", '{"action":"revise","body":"补齐日期"}', "退回修改", "补齐日期"],
+  ])("同会话的子任务工具只在展开后显示原参数（%s）", (name, args, label, value) => {
+    const item = other(name, args);
+    render(<ToolActivity item={item} result={{ ...done, tool_use_id: name }} />);
+    const summary = document.querySelector("details.chat-tool summary");
+    expect(summary?.textContent).toContain(label);
+    expect(summary?.textContent).toContain(value);
+    expect(summary?.textContent).not.toMatch(/true|false|complete|reply|dispatch/);
+    expect(toolSummary(item, null)).toBe(value);
+    expect(document.querySelector("details.chat-tool")?.textContent).toContain(args);
+    expect(toolSummary(other("mcp__other__reply", args), null)).not.toBe("核对成果");
+  });
   it("后台任务、技能、浏览器各取最有用的那个参数", () => {
     expect(toolSummary(other("WaitFor", '{"task_id":"bash-h6nni6nr","timeout":90}'), null)).toBe("bash-h6nni6nr");
     expect(toolSummary(other("Skill", '{"args":"设计方案","skill":"lead"}'), null)).toBe("lead");

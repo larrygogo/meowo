@@ -917,6 +917,12 @@ fn apply_blocking(
     }
     let store = crate::open_store(db)?;
     let header = store.session_header(session_id).map_err(|e| e.to_string())?;
+    if model.is_some() || !modes.is_empty() {
+        crate::delegation::check_session_change(&store, session_id)?;
+    }
+    if !modes.is_empty() {
+        crate::delegation::coordinator::reject(&store, session_id)?;
+    }
     let plugin = meowo_agent::resolve(Some(&header.provider)).ok_or("settings/unsupported")?;
     // 对话界面会话：没有终端可按键，也不走会话服务。能当场切的当场切（acp::apply_selection_change），
     // 切成了才写进存档；切不了当场的（模型、完全访问）写进存档，下次打开会话时生效，照实说。
@@ -1240,6 +1246,10 @@ pub(crate) async fn record_session_settings(
         }
         let store = crate::open_store(&db)?;
         let header = store.session_header(session_id).map_err(|e| e.to_string())?;
+        if crate::delegation::check_session_change(&store, session_id).is_err()
+            || crate::delegation::coordinator::marked(&crate::delegation::coordinator::selections(&store, session_id)?) {
+            return Ok(());
+        }
         let plugin = meowo_agent::resolve(Some(&header.provider)).ok_or("settings/unsupported")?;
         let modes: HashMap<String, String> = modes
             .unwrap_or_default()
@@ -2195,12 +2205,7 @@ fn persist(
     modes: &HashMap<String, String>,
     model: Option<&str>,
 ) {
-    let mut selections: HashMap<String, String> = store
-        .session_launch_args(session_id)
-        .ok()
-        .flatten()
-        .and_then(|json| serde_json::from_str(&json).ok())
-        .unwrap_or_default();
+    let Ok(mut selections) = crate::delegation::coordinator::selections(store, session_id) else { return };
     selections.extend(modes.clone());
     if let Some(model) = model {
         selections.insert("model".into(), model.into());

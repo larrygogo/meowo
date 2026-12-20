@@ -11,6 +11,8 @@
 ///
 /// 错误一律是 `relocate/<代码>`，前端经 errors.ts 映射成双语文案。
 pub(crate) fn relocate_to_origin(store: &meowo_store::Store, sid: i64, now_ms: i64) -> Result<String, String> {
+    crate::delegation::coordinator::reject(store, sid)?;
+    crate::delegation::reject_replacement(store, sid)?;
     let header = store.session_header(sid).map_err(|e| e.to_string())?;
     let cwd = header.cwd.as_deref().ok_or("relocate/not_missing")?;
     // 目录还在（或别处已经搬过）就不该走这里：照常恢复即可，不改它的目录。

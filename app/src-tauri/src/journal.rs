@@ -298,7 +298,10 @@ pub(crate) fn snapshot(sid: i64) -> Result<JournalBatch, String> {
     let store = h.store()?;
     let cursor = store.cursor(sid).map_err(|e| e.to_string())?;
     let rows = store.all(sid).map_err(|e| e.to_string())?;
-    Ok(JournalBatch { session_id: sid, cursor, from: 0, items: rows.iter().filter_map(to_item).collect(), turns: Vec::new(), reset: true, has_more: false })
+    drop(h);
+    let mut items: Vec<_> = rows.iter().filter_map(to_item).collect();
+    crate::delegation::handover::recover(sid, &mut items);
+    Ok(JournalBatch { session_id: sid, cursor, from: 0, items, turns: Vec::new(), reset: true, has_more: false })
 }
 
 /// 长会话首开只取尾部这么多条，往上翻每次再取这么多（取自 Orca 的分页读取；条数同终端会话首读的
@@ -381,7 +384,10 @@ pub(crate) fn page(sid: i64, before: Option<i64>) -> Result<JournalBatch, String
     flush();
     let Ok(mut h) = host().lock() else { return Err("日志库被锁住".into()) };
     let store = h.store()?;
-    page_in(store, sid, before, PAGE_ITEMS)
+    let mut batch = page_in(store, sid, before, PAGE_ITEMS)?;
+    drop(h);
+    crate::delegation::handover::recover(sid, &mut batch.items);
+    Ok(batch)
 }
 
 /// 从 `floor`（含）起的整份（界面已往上翻到这里，整份重发时不把翻出来的旧内容丢掉）。
@@ -391,8 +397,10 @@ pub(crate) fn from_ord(sid: i64, floor: i64) -> Result<JournalBatch, String> {
     let store = h.store()?;
     let cursor = store.cursor(sid).map_err(|e| e.to_string())?;
     let (rows, has_more) = store.from_ord(sid, floor).map_err(|e| e.to_string())?;
-    let items: Vec<JournalItem> = rows.iter().filter_map(to_item).collect();
+    let mut items: Vec<JournalItem> = rows.iter().filter_map(to_item).collect();
     let turns = missing_turns(store, sid, &items, has_more, true)?;
+    drop(h);
+    crate::delegation::handover::recover(sid, &mut items);
     Ok(JournalBatch { session_id: sid, cursor, from: 0, items, turns, reset: true, has_more })
 }
 
@@ -410,7 +418,10 @@ pub(crate) fn since(sid: i64, cursor: i64) -> Result<JournalBatch, String> {
     let store = h.store()?;
     let now = store.cursor(sid).map_err(|e| e.to_string())?;
     let rows = store.since(sid, cursor).map_err(|e| e.to_string())?;
-    Ok(JournalBatch { session_id: sid, cursor: now, from: cursor, items: rows.iter().filter_map(to_item).collect(), turns: Vec::new(), reset: false, has_more: false })
+    drop(h);
+    let mut items: Vec<_> = rows.iter().filter_map(to_item).collect();
+    crate::delegation::handover::recover(sid, &mut items);
+    Ok(JournalBatch { session_id: sid, cursor: now, from: cursor, items, turns: Vec::new(), reset: false, has_more: false })
 }
 
 /// 这条会话的日志是否已经定了来源：从 CLI 会话文件导入过，或是对话模式新开的（[`mark_native`]）。
@@ -812,7 +823,7 @@ pub(crate) fn from_chat_items(items: &[ChatItem], fallback_at: i64) -> Vec<Impor
             ChatItem::Meta { id, timestamp, kind, .. } => {
                 let presentation = match kind.as_str() {
                     "compact" => "compaction",
-                    "interrupted" => "interrupted",
+                    "interrupted" | "delegated" | "reassigned" | "delegationFailed" | "delegationUnconfirmed" => kind.as_str(),
                     _ => continue,
                 };
                 out.push((
@@ -990,7 +1001,8 @@ pub(crate) fn to_chat_items(items: &[JournalItem]) -> Vec<ChatItem> {
             }
             JournalBody::Status { presentation, text, label } => match presentation.as_str() {
                 "compaction" => out.push(ChatItem::Meta { id, timestamp, kind: "compact".into(), compaction: None }),
-                "interrupted" => out.push(ChatItem::Meta { id, timestamp, kind: "interrupted".into(), compaction: None }),
+                "interrupted" | "delegated" | "reassigned" | "delegationFailed" | "delegationUnconfirmed" =>
+                    out.push(ChatItem::Meta { id, timestamp, kind: presentation.clone(), compaction: None }),
                 "error" => out.push(ChatItem::TurnError { id, timestamp, label: label.clone().unwrap_or_default(), text: text.clone() }),
                 // 计划：做成带计划正文的工具卡，底栏「计划」面板和 Claude/Kimi 的计划走同一个入口（latestPlan）。
                 "plan" => tool_items_with_plan(
@@ -1239,6 +1251,18 @@ mod tests {
         .map(|i| match i { ChatItem::Meta { kind, .. } => kind, other => panic!("{other:?}") })
         .collect();
         assert_eq!(kinds, ["context-cleared", "notice:已切到只读", "notice:新来的提示"]);
+    }
+
+    #[test]
+    fn delegation_handover_and_user_interrupt_survive_history_conversion() {
+        for kind in ["delegated", "reassigned", "delegationFailed", "delegationUnconfirmed", "interrupted"] {
+            let status = JournalItem {
+                id: "status".into(), ord: 2, seq: 3, created_at: 1, updated_at: 2, turn_id: Some("t".into()),
+                body: JournalBody::Status { text: String::new(), label: None, presentation: kind.into() },
+            };
+            let items = to_chat_items(&[status]);
+            assert!(matches!(items.as_slice(), [ChatItem::Meta { kind: shown, .. }] if shown == kind), "{kind}: {items:?}");
+        }
     }
 
     #[test]

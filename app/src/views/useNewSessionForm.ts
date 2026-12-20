@@ -415,6 +415,10 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
       // 设置还没读回来、用户也没改选时不替用户做主：不传，交给后端按设置定（redteam-1：全局选了 CLI 的人
       // 在设置回来之前点启动，会拿到对话会话）。
       if (surfaceSettings || surfacePick?.provider === provider) sent[CHAT_SESSION_MARKER] = surface;
+      // 旧版保存的角色不能替普通会话授权或改变它的启动方式。
+      delete sent["meowo.coordinator"];
+      delete sent["meowo.coordinatorWrite"];
+      delete sent["meowo.coordinatorCodex"];
       // 模型钉死时界面写的是账号的模型，存着的旧选择不能跟着发出去。
       if (selected) {
         sent.model = selected.model;

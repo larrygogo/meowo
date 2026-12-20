@@ -6,6 +6,11 @@ import type { JournalToolState } from "../generated/contracts/JournalToolState";
 import type { SubagentLocator } from "../generated/contracts/SubagentLocator";
 import type { ToolDetail } from "../generated/contracts/ToolDetail";
 import type { ToolKind } from "../generated/contracts/ToolKind";
+import type { Dict } from "../i18n/zh";
+
+export function isHandover(kind: string): kind is keyof Dict["delegation"]["handover"] {
+  return kind === "delegated" || kind === "reassigned" || kind === "delegationFailed" || kind === "delegationUnconfirmed";
+}
 
 function liveBackground(item: JournalItem) {
   return item.body.kind === "tool_call" && item.body.background && item.body.state === "running";
@@ -296,7 +301,7 @@ export function journalToChatItems(items: JournalItem[]): ChatItem[] {
       }
       case "status":
         if (body.presentation === "compaction") out.push({ type: "meta", id, timestamp, kind: "compact" });
-        else if (body.presentation === "interrupted") out.push({ type: "meta", id, timestamp, kind: "interrupted" });
+        else if (body.presentation === "interrupted" || isHandover(body.presentation)) out.push({ type: "meta", id, timestamp, kind: body.presentation });
         else if (body.presentation === "error") out.push({ type: "turn_error", id, timestamp, label: body.label ?? "", text: body.text });
         // 计划：带计划正文的工具卡，底栏「计划」面板照常读到（latestPlan）。
         else if (body.presentation === "plan") pushTool(out, item, { name: "update_plan", kind: "other", summary: planTitle(body.text), plan: body.text }, { text: "", state: "completed" });

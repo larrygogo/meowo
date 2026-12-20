@@ -1656,3 +1656,11 @@ mod tests {
         }
     }
 }
+
+#[test]
+fn delegation_native_settings_ignore_the_old_switch() {
+    for raw in ["{}", r#"{"delegation_enabled":false}"#, r#"{"delegation_enabled":true}"#] {
+        let settings: Settings = serde_json::from_str(raw).unwrap();
+        assert!(serde_json::to_value(settings).unwrap().get("delegation_enabled").is_none());
+    }
+}

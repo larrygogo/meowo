@@ -7,7 +7,7 @@ import { WorkspaceDirectory } from "./chat/WorkspaceDirectory";
 import { refreshWorkspaces, useWorkspaces, workspaceOf } from "../workspaces";
 import { useTablist } from "./useTablist";
 import { tipWithKeys } from "./chat/WindowModals";
-import { confirmStopSession, takeoverManagedTerminal, getLiveSessionsPage, getSessionAdminPage, getSettings, moveSessionRank, setWorkspaceOrder as saveWorkspaceOrder, openNewSessionWindow, openProjectDir, recentCwds, renameSession, searchChatTranscripts, setArchived, type CardMenuMode, type LiveSession, type SessionTone, type TranscriptSearchHit, liveSessionTone } from "../api";
+import { confirmStopSession, takeoverManagedTerminal, getLiveSessionsPage, getSessionAdminPage, getSettings, delegationSessionLinks, moveSessionRank, setWorkspaceOrder as saveWorkspaceOrder, openNewSessionWindow, openProjectDir, recentCwds, renameSession, searchChatTranscripts, setArchived, type CardMenuMode, type LiveSession, type SessionTone, type TranscriptSearchHit, liveSessionTone } from "../api";
 import { noteSessionMeta } from "./chat/historyCache";
 import { attentionTone } from "./chat/nextAttention";
 import { remoteUi } from "../remoteMode";
@@ -34,12 +34,14 @@ import { isMac } from "../platform";
 import { RemoteSettings } from "../mobile/RemoteSettings";
 import { reconcileRows, sameRefs, type RowCache } from "../rowCache";
 import type { Dict } from "../i18n/zh";
+import type { DelegationSessionLink } from "../generated/contracts/DelegationSessionLink";
 import { ArchivedWorktreePrompt, WorktreeRemoveButton, type RemovalOutcome } from "../worktreeCleanup";
 import { Icon, type Glyph } from "../icons/Icon";
 import { icChevronsDownUp, icChevronsUpDown, icClock, icFilter, icGrip, icMinus, icPlusCircle, icSidebarLeft, icSliders } from "../icons/glyphs.chat";
 import { icCheck, icChevronDown, icFolder, icFolderOpen, icFolders, icFoldersOpen, icMore, icSearch, icSettings } from "../icons/glyphs";
 import { canContinueHere, confirmContinueHere } from "../externalSessions";
 import { FALLBACK_GRID } from "./chat/terminalGrid";
+import "../features/delegation/delegation.css";
 
 /** 每翻一页新增的会话数。滚到底自动加载下一页，直到后端带回 next_cursor = null 为止。 */
 const PAGE_LIMIT = 60;
@@ -292,6 +294,25 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
   useEffect(() => () => window.clearTimeout(prefetchTimerRef.current), []);
   // null = 首次加载尚未完成：与「真空」区分，避免首帧误闪「暂无会话」。
   const [sessions, setSessions] = useState<LiveSession[] | null>(null);
+  // 子会话归属由一次侧栏层级索引补齐。不要逐行读取 delegation_get，避免长列表把
+  // IPC 放大成 N+1。旧后端没有该命令时回退为空索引，所有会话仍保留为可进入的普通行。
+  const [delegationLinks, setDelegationLinks] = useState<DelegationSessionLink[]>([]);
+  const delegationLinkReadSeq = useRef(0);
+  useEffect(() => {
+    if (!sessions || remoteUi()) {
+      setDelegationLinks([]);
+      return;
+    }
+    const seq = ++delegationLinkReadSeq.current;
+    let active = true;
+    void delegationSessionLinks().then((rows) => {
+      if (!active || seq !== delegationLinkReadSeq.current) return;
+      setDelegationLinks(Array.isArray(rows) ? rows : []);
+    }).catch(() => {
+      if (active && seq === delegationLinkReadSeq.current) setDelegationLinks([]);
+    });
+    return () => { active = false; };
+  }, [sessions]);
   // 首载失败（sessions 仍是 null）不是「暂无会话」：记失败态渲染可重试的错误行，
   // 否则后端故障会被读成「会话全没了」。已有列表时的刷新失败不进此态（保留现状，
   // 下一轮 board-changed 再试）。
@@ -438,7 +459,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     const q = searchRef.current.trim() || null;
     const arch = archivedViewRef.current;
     const order = sortModeRef.current === "manual" ? "manual" : "activity";
-    return getLiveSessionsPage(arch ? "archived" : "all", q, null, lim, dir, false, false, order)
+    return getLiveSessionsPage(arch ? "archived" : "all", q, null, lim, dir, false, false, order, false, true)
       .then((page) => {
         if (!mountedRef.current) return;
         // 排序切换期间发出的旧请求：装的是另一种顺序的首页，丢弃。
@@ -728,6 +749,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     || markDoneEndsWork(liveSessionTone(item));
   // 用户眼前的行序（折叠组里没画出来的不算）：连选、标记完成后的焦点去向都按它。
   const visibleIds = () => (renderedGroups ? renderedGroups.flatMap((entry) => entry.shown) : (ordered ?? []))
+    .flatMap((item) => [item, ...(childrenByParent.get(item.session.id) ?? [])])
     .map((item) => item.session.id);
   // 批量标记完成:Ctrl/Cmd+点击(或右键菜单)进入多选,多选态下点整行即增删,
   // 底部「取消」或 Esc 清空退出。选中集按 id,刷新/翻页不受影响。
@@ -894,7 +916,43 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
   }, [sessions, starred, sortMode, agentFilter]);
   // 外部会话（不是在 Meowo 里建的）由后端按设置「显示外部会话」过滤：关着时根本不在这一页里，
   // 开着时和其他会话同一套排序、分组，不单独成组（2026-12-06 用户：勾上后按正常逻辑展示）。
-  const ordered = orderedAll;
+  const hierarchy = useMemo(() => {
+    const byParent = new Map<number, number[]>();
+    const childParent = new Map<number, number>();
+    for (const link of delegationLinks) {
+      // orphanChild 是明确的孤立入口，必须保留在普通列表中。只有后端确认
+      // delegatedChild 且给出父会话时才缩进，并且父会话未加载时也不吞掉它。
+      if (link.kind !== "delegatedChild" || link.parentId == null) continue;
+      const list = byParent.get(link.parentId) ?? [];
+      if (!list.includes(link.sessionId)) list.push(link.sessionId);
+      byParent.set(link.parentId, list);
+      childParent.set(link.sessionId, link.parentId);
+    }
+    // delegatedChild 永远不回到普通顶层。父会话未出现在当前搜索/分页页时，暂不
+    // 渲染这条子项，任务栏仍可进入它。这样翻页或只命中 child 的搜索不会把它伪装成
+    // 独立会话。orphanChild 不会写入 childParent，仍保留普通入口。
+    const topLevel = (orderedAll ?? []).filter((item) => {
+      const parent = childParent.get(item.session.id);
+      return parent == null;
+    });
+    return { byParent, childParent, topLevel };
+  }, [orderedAll, delegationLinks]);
+  const ordered = hierarchy.topLevel;
+  const childrenByParent = useMemo(() => {
+    const rows = new Map<number, LiveSession[]>();
+    const byId = new Map((sessions ?? []).map((item) => [item.session.id, item]));
+    for (const [parentId, childIds] of hierarchy.byParent) {
+      const children = childIds
+        .map((childId) => byId.get(childId))
+        .filter((item): item is LiveSession => !!item);
+      if (children.length > 0) rows.set(parentId, [...new Map(children.map((item) => [item.session.id, item])).values()]);
+    }
+    return rows;
+  }, [hierarchy.byParent, sessions]);
+  const visibleDeepHits = useMemo(
+    () => deepHits?.filter((hit) => !hierarchy.childParent.has(hit.sessionId)) ?? null,
+    [deepHits, hierarchy.childParent],
+  );
   // 「继续」：与对话页门卡同一个接管（结束外部进程、在 Meowo 的终端里恢复），同一个确认框。
   // 成功后后端把它当托管会话，下一次刷新它就回到正常列表、恢复提醒；随即打开它。
   const [continuingId, setContinuingId] = useState<number | null>(null);
@@ -1116,15 +1174,16 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
   // C-17：侧栏列表 roving tabindex——上百条会话只占一个 Tab 停靠点，↑↓/Home/End 在
   // 条目间搬 DOM 焦点。可停靠条目取当前选中的那条（没被渲染出来时退回首条渲染项）。
   const tabbableId = useMemo(() => {
-    const visible = renderedGroups
+    const visible = (renderedGroups
       ? renderedGroups.flatMap((entry) => entry.shown)
-      : (ordered ?? []);
+      : (ordered ?? [])).flatMap((item) => [item, ...(childrenByParent.get(item.session.id) ?? [])]);
     if (visible.length === 0) return null;
     return visible.some((item) => item.session.id === activeId) ? activeId : visible[0].session.id;
-  }, [renderedGroups, ordered, activeId]);
+  }, [renderedGroups, ordered, activeId, childrenByParent]);
 
   const selectRange = (id: number) => {
     const visible = (renderedGroups ? renderedGroups.flatMap((entry) => entry.shown) : (ordered ?? []))
+      .flatMap((item) => [item, ...(childrenByParent.get(item.session.id) ?? [])])
       .map((item) => item.session.id);
     const to = visible.indexOf(id);
     const from = visible.indexOf(selectAnchorRef.current ?? activeId ?? id);
@@ -1181,7 +1240,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
 
   // 平铺与分组共用同一份条目渲染:两套 JSX 会各自漂移(状态点口径、标题回退文案),
   // 那正是「贴纸报错、侧栏亮绿点」那类不一致的来源。
-  const renderItem = (item: LiveSession) => {
+  const renderItem = (item: LiveSession, child = false) => {
     const dir = folderName(item.cwd);
     // 与对话窗标题栏同一套口径(sessionTone,含 errored——贴纸的错误优先级由此
     // 对齐,不再出现「贴纸报错、侧栏亮绿点」)。offline/ended 不加点——图标置灰
@@ -1235,7 +1294,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
         role="button"
         tabIndex={item.session.id === tabbableId ? 0 : -1}
         data-session-id={item.session.id}
-        className={"chat-sidebar-item" + (item.session.id === activeId ? " is-active" : "") + (selectedIds.has(item.session.id) ? " is-checked" : "")
+        className={"chat-sidebar-item" + (child ? " chat-sidebar-child-item" : "") + (item.session.id === activeId ? " is-active" : "") + (selectedIds.has(item.session.id) ? " is-checked" : "")
           + (drag.dragId === item.session.id ? " is-dragging" : "")
           + (drag.dropAt?.id === item.session.id && drag.dragId !== item.session.id ? (drag.dropAt.after ? " is-drop-after" : " is-drop-before") : "")}
         aria-current={item.session.id === activeId ? "true" : undefined}
@@ -1251,7 +1310,7 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
         onPointerDown={(event) => {
           if (selectedIds.size === 0 && !editing) onPrefetch?.(item.session.id);
           // 手动排序下按住拖动即调位置（行内按钮、编辑框不起拖）。
-          if (!editing && !(event.target as HTMLElement).closest("button, input, textarea, .chat-sidebar-item-menu, .chat-sidebar-check-btn")) drag.onPointerDown(event, item.session.id);
+          if (!child && !editing && !(event.target as HTMLElement).closest("button, input, textarea, .chat-sidebar-item-menu, .chat-sidebar-check-btn")) drag.onPointerDown(event, item.session.id);
         }}
         onPointerEnter={(event) => {
           if (event.pointerType !== "mouse" || !onPrefetch) return;
@@ -1797,7 +1856,18 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
                   {/* 组内的行包一层：手机列表里它是一张分组卡（一组一张、行间细线），
                       别处 display: contents，布局与不包时逐像素一样。 */}
                   <div className="chat-sidebar-group-card">
-                  {shown.map(renderItem)}
+                  {shown.map((item) => {
+                    const children = childrenByParent.get(item.session.id) ?? [];
+                    if (children.length === 0) return renderItem(item);
+                    return (
+                      <div key={`hierarchy:${item.session.id}`} className="chat-sidebar-hierarchy" data-parent-session-id={item.session.id}>
+                        {renderItem(item)}
+                        <div className="chat-sidebar-child-list" aria-label={item.task_title || t.sticker.waitingFirstInput}>
+                          {children.map((child) => renderItem(child, true))}
+                        </div>
+                      </div>
+                    );
+                  })}
                   </div>
                 </div>
                 )}
@@ -1805,7 +1875,18 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
               );
             })
           // 不分组时整份列表也是一张卡（同分组卡），不再一行一卡。
-          : <div className="chat-sidebar-group-card">{(ordered ?? []).map(renderItem)}</div>}
+          : <div className="chat-sidebar-group-card">{(ordered ?? []).map((item) => {
+            const children = childrenByParent.get(item.session.id) ?? [];
+            if (children.length === 0) return renderItem(item);
+            return (
+              <div key={`hierarchy:${item.session.id}`} className="chat-sidebar-hierarchy" data-parent-session-id={item.session.id}>
+                {renderItem(item)}
+                <div className="chat-sidebar-child-list" aria-label={item.task_title || t.sticker.waitingFirstInput}>
+                  {children.map((child) => renderItem(child, true))}
+                </div>
+              </div>
+            );
+          })}</div>}
         {/* 下一页在路上。挂在真实在途状态上：翻页失败会清掉它，不会留下一个永远
             转不完的 loading 行。 */}
         {sessions !== null && sessions.length > 0 && growing && (
@@ -1821,11 +1902,11 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
               </button>
             )}
             {deepSearching && <div className="chat-sidebar-empty">{t.chat.searchTranscriptsRunning}</div>}
-            {deepHits !== null && !deepSearching && (deepHits.length === 0
+            {visibleDeepHits !== null && !deepSearching && (visibleDeepHits.length === 0
               ? <div className="chat-sidebar-empty">{t.chat.searchTranscriptsEmpty}</div>
               : <>
                   <div className="chat-sidebar-deep-head">{t.chat.searchTranscriptsHits}</div>
-                  {deepHits.map((hit) => (
+                  {visibleDeepHits.map((hit) => (
                     <button
                       type="button"
                       key={hit.sessionId}

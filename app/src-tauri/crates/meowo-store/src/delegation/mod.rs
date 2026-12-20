@@ -1,0 +1,360 @@
+//! 单项委派只在首次派发时建表。旧版启动路径和只读聚合均不需要迁移。
+
+mod actions;
+mod inbox;
+mod read;
+mod upgrade;
+
+use crate::{now_ms, store::ImmediateTx, Store, StoreError};
+use meowo_protocol::delegation::{
+    Delegation, DelegationAction, DelegationKind as Kind, DelegationState as State,
+};
+use rusqlite::{params, OptionalExtension};
+
+/// 只有完成占位的宿主拿到本次许可，重读数据库或重放请求不能重建它。
+pub struct LaunchPermit(String);
+
+fn invalid(code: &str) -> StoreError {
+    StoreError::InvalidInput(format!("delegation/{code}"))
+}
+
+fn require(ok: bool, code: &str) -> Result<(), StoreError> {
+    ok.then_some(()).ok_or_else(|| invalid(code))
+}
+
+fn text(s: &str, max: usize) -> Result<(), StoreError> {
+    require(
+        !s.trim().is_empty() && !s.contains('\0') && s.chars().count() <= max,
+        "invalid_input",
+    )
+}
+
+// 每次重派也必须装得下完整要求。按 JSON 转义后的 UTF-8 字节计，64 KiB 中预留
+// 1 KiB 给角色说明、字段名、来源、最大版本号和代次变化；不删减已受理的用户内容。
+fn check_context(
+    goal: &str,
+    task: Option<&Delegation>,
+    extra: Option<&str>,
+) -> Result<(), StoreError> {
+    let history = task
+        .into_iter()
+        .flat_map(Delegation::instructions)
+        .map(|e| e.body.as_str());
+    let all: Vec<_> = std::iter::once(goal).chain(history).chain(extra).collect();
+    let bytes = serde_json::to_vec(&all).map_err(|_| invalid("invalid_input"))?;
+    require(bytes.len() <= 63 * 1024, "context_limit")
+}
+
+impl Store {
+    fn next_id(&self) -> Result<String, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?)
+    }
+
+    // 事务只包本地操作，不持写锁等模型启动或网络回执。
+    #[allow(clippy::too_many_arguments)]
+    pub fn delegate_reserve_bound(
+        &self,
+        parent: i64,
+        request_id: &str,
+        goal: &str,
+        cwd: &str,
+        profile_id: Option<&str>,
+        retry_of: Option<&str>,
+        workspace_write: bool,
+        provider: &str,
+        model: &str,
+    ) -> Result<(Delegation, Option<LaunchPermit>), StoreError> {
+        require(matches!(provider, "claude" | "codex"), "provider")?;
+        require(
+            !model.is_empty()
+                && model.trim() == model
+                && model.len() <= 1024
+                && !model.chars().any(char::is_control),
+            "model",
+        )?;
+        text(request_id, 256)?;
+        text(goal, 16384)?;
+        text(cwd, 32768)?;
+        if let Some(id) = profile_id {
+            text(id, 256)?;
+        }
+        let tx = ImmediateTx::begin(&self.conn)?;
+        self.conn.execute_batch(include_str!("schema.sql"))?;
+        let header = self.session_header(parent)?;
+        require(
+            parent > 0 && header.cwd.as_deref() == Some(cwd) && header.superseded_by.is_none(),
+            "wrong_session",
+        )?;
+        require(header.provider == provider, "provider")?;
+        require(header.profile.as_deref() == profile_id, "profile")?;
+        let is_child: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM delegation_dispatches WHERE child_id=?1)",
+            [parent],
+            |r| r.get(0),
+        )?;
+        require(!is_child, "wrong_session")?;
+
+        let check_identity = |task: &Delegation| {
+            require(task.provider == provider, "provider")?;
+            require(task.model.as_deref() == Some(model), "model")?;
+            require(task.profile_id.as_deref() == profile_id, "profile")
+        };
+        let same_input = |task: &Delegation| {
+            task.goal == goal && task.cwd == cwd && task.workspace_write == workspace_write
+        };
+        let repeat:Option<(String,Option<String>)>=self.conn.query_row(
+            "SELECT q.dispatch_id,d.retry_of FROM delegation_requests q
+             JOIN delegation_dispatches d USING(dispatch_id) WHERE q.parent_id=?1 AND q.request_id=?2",
+            params![parent,request_id],|r|Ok((r.get(0)?,r.get(1)?)),
+        ).optional()?;
+        if let Some((id, prior)) = repeat {
+            let task = self.snapshot(&id)?;
+            check_identity(&task)?;
+            require(
+                same_input(&task) && retry_of == prior.as_deref(),
+                "conflict",
+            )?;
+            tx.commit()?;
+            return Ok((task, None));
+        }
+
+        let previous = self
+            .latest(parent)?
+            .map(|id| self.snapshot(&id))
+            .transpose()?;
+        let previous_dispatch = previous.as_ref().map(|old| old.dispatch_id.clone());
+        let (task_id, generation, version) = match previous {
+            // 核实停止后，用户明确更改权限要另建任务。重派仍锁定原任务的模型、账号和权限。
+            Some(old)
+                if old.state != State::Accepted
+                    && !(old.can_reassign
+                        && retry_of.is_none()
+                        && (old.goal != goal || old.workspace_write != workspace_write)) =>
+            {
+                check_identity(&old)?;
+                require(same_input(&old), "conflict")?;
+                let prior: Option<String> = self.conn.query_row(
+                    "SELECT retry_of FROM delegation_dispatches WHERE dispatch_id=?1",
+                    [&old.dispatch_id],
+                    |r| r.get(0),
+                )?;
+                if prior.as_deref() == retry_of {
+                    self.remember_request(parent, request_id, &old.dispatch_id)?;
+                    tx.commit()?;
+                    return Ok((old, None));
+                }
+                require(retry_of == Some(&old.dispatch_id), "stale")?;
+                require(old.can_reassign, "unverified")?;
+                // 已确认未启动的失败没有绑定过子会话，仍允许重试。
+                if old.child_id.is_some() {
+                    self.verify_child(&old)?;
+                }
+                check_context(goal, Some(&old), None)?;
+                self.invalidate(&old.dispatch_id)?;
+                (old.task_id, old.generation + 1, old.version)
+            }
+            prior => {
+                require(retry_of.is_none(), "stale")?;
+                check_context(goal, None, None)?;
+                if let Some(old) = prior.filter(|d| d.can_reassign) {
+                    self.conn.execute(
+                        "UPDATE delegation_runs SET retired_at=?1 WHERE task_id=?2",
+                        params![now_ms(), old.task_id],
+                    )?;
+                }
+                let task_id = self.next_id()?;
+                self.conn.execute(
+                    "INSERT INTO delegation_runs(run_id,protocol,parent_id,task_id,goal,cwd,profile_id,workspace_write)
+                     VALUES(?1,1,?2,?3,?4,?5,?6,?7)",
+                    params![self.next_id()?,parent,task_id,goal,cwd,profile_id,workspace_write],
+                )?;
+                self.conn.execute(
+                    "INSERT INTO delegation_models(task_id,provider,model) VALUES(?1,?2,?3)",
+                    params![task_id, provider, model],
+                )?;
+                (task_id, 1, 1)
+            }
+        };
+
+        // 只有新任务或新代次才作废上一次的回执。同一派发的请求重试已在上面返回。
+        if let Some(previous) = previous_dispatch {
+            self.clear_late_claims(&previous)?;
+        }
+        let id = self.insert_dispatch(&task_id, generation, retry_of, version, workspace_write)?;
+        self.remember_request(parent, request_id, &id)?;
+        let task = self.snapshot(&id)?;
+        tx.commit()?;
+        Ok((task, Some(LaunchPermit(id))))
+    }
+
+    fn clear_late_claims(&self, previous: &str) -> Result<(), StoreError> {
+        self.ensure_late_claims()?;
+        self.conn.execute(
+            "DELETE FROM delegation_late_claims WHERE event_seq IN (
+                   SELECT seq FROM delegation_events WHERE dispatch_id=?1)",
+            [previous],
+        )?;
+        Ok(())
+    }
+
+    fn insert_dispatch(
+        &self,
+        task_id: &str,
+        generation: u32,
+        retry_of: Option<&str>,
+        version: u32,
+        workspace_write: bool,
+    ) -> Result<String, StoreError> {
+        let id = self.next_id()?;
+        self.conn.execute(
+            "INSERT INTO delegation_dispatches(dispatch_id,task_id,generation,retry_of,version,state,created_at)
+             VALUES(?1,?2,?3,?4,?5,'reserved',?6)",
+            params![id,task_id,generation,retry_of,version,now_ms()],
+        )?;
+        self.conn.execute(
+            "INSERT INTO delegation_grants(dispatch_id,workspace_write) VALUES(?1,?2)",
+            params![id, workspace_write],
+        )?;
+        Ok(id)
+    }
+
+    // 启动进程期间、继续前，主会话可能已切换身份。旧任务允许停止，不能投递或启动。
+    fn verify_parent(&self, task: &Delegation) -> Result<(), StoreError> {
+        let parent = self.session_header(task.parent_id)?;
+        require(parent.provider == task.provider, "provider")?;
+        require(task.model.is_some(), "model")?;
+        require(parent.profile == task.profile_id, "profile")?;
+        require(
+            parent.cwd.as_ref() == Some(&task.cwd) && parent.superseded_by.is_none(),
+            "wrong_session",
+        )
+    }
+
+    // 重派和写入升级会继承旧成果。执行者身份对不上时，只能保留历史和停止旧任务。
+    fn verify_child(&self, task: &Delegation) -> Result<(), StoreError> {
+        let child = task.child_id.ok_or_else(|| invalid("unverified"))?;
+        let session = self.session_header(child)?;
+        require(session.provider == task.provider, "provider")?;
+        require(session.profile == task.profile_id, "profile")?;
+        require(
+            task.child_native_id.as_ref() == Some(&session.cc_session_id)
+                && session.cwd.as_ref() == Some(&task.cwd)
+                && session.superseded_by.is_none(),
+            "wrong_session",
+        )
+    }
+
+    fn remember_request(
+        &self,
+        parent: i64,
+        request: &str,
+        dispatch: &str,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO delegation_requests(parent_id,request_id,dispatch_id) VALUES(?1,?2,?3)",
+            params![parent, request, dispatch],
+        )?;
+        Ok(())
+    }
+
+    fn launch(
+        &self,
+        parent: i64,
+        dispatch: &str,
+        permit: &LaunchPermit,
+    ) -> Result<Delegation, StoreError> {
+        require(permit.0 == dispatch, "wrong_session")?;
+        let task = self.current(dispatch)?;
+        require(
+            task.parent_id == parent && task.state == State::Reserved,
+            "stale",
+        )?;
+        Ok(task)
+    }
+
+    pub fn delegate_bind(
+        &self,
+        parent: i64,
+        dispatch_id: &str,
+        child: i64,
+        permit: &LaunchPermit,
+    ) -> Result<Delegation, StoreError> {
+        let tx = ImmediateTx::begin(&self.conn)?;
+        let task = self.launch(parent, dispatch_id, permit)?;
+        self.verify_parent(&task)?;
+        let header = self.session_header(child)?;
+        text(&header.cc_session_id, 1024)?;
+        let occupied:bool=self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM delegation_runs WHERE parent_id=?1)
+              OR EXISTS(SELECT 1 FROM delegation_dispatches WHERE child_id=?1 OR child_native_id=?2)",
+            params![child,header.cc_session_id],|r|r.get(0),
+        )?;
+        require(
+            child > 0
+                && !occupied
+                && header.provider == task.provider
+                && header.profile == task.profile_id
+                && header.cwd.as_deref() == Some(&task.cwd)
+                && header.superseded_by.is_none(),
+            "wrong_session",
+        )?;
+        self.conn.execute(
+            "UPDATE delegation_dispatches SET child_id=?1, child_native_id=?2,state='running' WHERE dispatch_id=?3",
+            params![child,header.cc_session_id,dispatch_id],
+        )?;
+        // 绑定时命名一次，重开、补充和返工都不覆盖用户的改名。
+        let title = task.goal.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.adopt_agent_title(child, &title, now_ms())?;
+        self.append(
+            parent,
+            Some(child),
+            task.version,
+            &DelegationAction {
+                id: self.next_id()?,
+                dispatch_id: dispatch_id.into(),
+                version: task.version,
+                kind: Kind::Request,
+                body: task.goal,
+                evidence: None,
+            },
+        )?;
+        let result = self.snapshot(dispatch_id)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    /// 仅限宿主能确认从未启动的情况。归属未知时保留 reserved，重开也没有第二张许可。
+    pub fn delegate_launch_failed(
+        &self,
+        parent: i64,
+        dispatch_id: &str,
+        reason: &str,
+        permit: &LaunchPermit,
+    ) -> Result<Delegation, StoreError> {
+        text(reason, 16384)?;
+        let tx = ImmediateTx::begin(&self.conn)?;
+        let task = self.launch(parent, dispatch_id, permit)?;
+        self.conn.execute(
+            "UPDATE delegation_dispatches SET state='failed',terminated_at=?1 WHERE dispatch_id=?2",
+            params![now_ms(), dispatch_id],
+        )?;
+        self.append(
+            parent,
+            None,
+            task.version,
+            &DelegationAction {
+                id: self.next_id()?,
+                dispatch_id: dispatch_id.into(),
+                version: task.version,
+                kind: Kind::Failure,
+                body: reason.into(),
+                evidence: None,
+            },
+        )?;
+        let result = self.snapshot(dispatch_id)?;
+        tx.commit()?;
+        Ok(result)
+    }
+}
