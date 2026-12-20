@@ -185,6 +185,9 @@ let restored = false;
 export const restoringDirect = () => restored;
 let close: (() => void) | undefined;
 let drop: ((why?: unknown) => void) | undefined;
+let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+let reconnectAttempt = 0;
+let connectedOnce = false;
 let controlWire: WireHandle | undefined;
 let bulkWire: WireHandle | undefined;
 let bulkOpen = false;
@@ -202,6 +205,16 @@ const bulkQueue: (() => void)[] = [];
 let nextId = 0;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+
+function timeoutSignal(ms: number): AbortSignal {
+  try {
+    return AbortSignal.timeout(ms);
+  } catch {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), ms);
+    return controller.signal;
+  }
+}
 
 export const directCanBinaryUpload = () => Boolean(capabilities.upload && controlWire?.isV2());
 
@@ -242,6 +255,10 @@ function isBulkPayload(request: unknown): boolean {
 
 export function disconnectDirect() {
   close?.();
+  clearTimeout(reconnectTimer);
+  reconnectTimer = undefined;
+  reconnectAttempt = 0;
+  connectedOnce = false;
   activeKey = "";
   restored = false;
   report("empty");
@@ -256,8 +273,23 @@ function rejectAll(reason: unknown) {
   bulkQueue.length = 0;
 }
 
+const RECONNECT_DELAYS_MS = [500, 1_000, 2_000, 4_000, 8_000, 15_000] as const;
+
+function scheduleReconnect(key: string) {
+  if (!key || reconnectTimer || activeKey !== key || document.hidden) return;
+  const delay = RECONNECT_DELAYS_MS[Math.min(reconnectAttempt, RECONNECT_DELAYS_MS.length - 1)];
+  reconnectAttempt += 1;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = undefined;
+    if (activeKey !== key || status === "connected" || document.hidden) return;
+    connectDirect(key, true);
+  }, delay);
+}
+
 export function connectDirect(key = activeKey, retry = true) {
   close?.();
+  clearTimeout(reconnectTimer);
+  reconnectTimer = undefined;
   activeKey = key;
   if (!key) return report("empty");
   report("connecting");
@@ -302,10 +334,10 @@ export function connectDirect(key = activeKey, retry = true) {
     sendMetric(dropped
       ? { kind: "drop", ok: false, stage: cause || "unknown", via: signalVia, route, steps, up: performance.now() - openedAt }
       : { kind: "connect", ok: false, stage, via: signalVia, route: "", steps });
-    const reconnect = status === "connected" && retry;
+    const reconnect = retry && (status === "connected" || connectedOnce || restored);
     dispose();
-    if (reconnect) connectDirect(key, false);
-    else report("failed");
+    report("failed");
+    if (reconnect) scheduleReconnect(key);
   };
   close = dispose;
   drop = failed;
@@ -449,7 +481,8 @@ export function connectDirect(key = activeKey, retry = true) {
       lastSteps = steps.join(" → ");
       const wire = responseWire(dc);
       controlWire = wire;
-      retry = true;
+      connectedOnce = true;
+      reconnectAttempt = 0;
       report("connected");
       void probeCapabilities(peer, wire);
       void connectionRoute(peer).then(found => {
@@ -608,7 +641,7 @@ async function sendPayload(
 }
 
 // 只有等待建连的请求可继续发送。已交给通道的写操作在断线时明确失败。
-export async function directRequest(request: unknown, signal: AbortSignal = AbortSignal.timeout(60000)) {
+export async function directRequest(request: unknown, signal: AbortSignal = timeoutSignal(60000)) {
   const payload = encoder.encode(JSON.stringify(request));
   return sendPayload(payload, isBulkPayload(request), signal);
 }
@@ -617,7 +650,7 @@ export async function directRequest(request: unknown, signal: AbortSignal = Abor
 export async function directUpload(
   fileName: string,
   data: Uint8Array,
-  signal: AbortSignal = AbortSignal.timeout(90000),
+  signal: AbortSignal = timeoutSignal(90000),
 ): Promise<Response> {
   const payload = encodeBinaryUpload(fileName, data);
   const res = await sendPayload(payload, true, signal);
@@ -729,11 +762,13 @@ export async function probeDirect() {
   probing = true;
   const key = activeKey;
   const fail = drop;
-  const signal = AbortSignal.timeout(PROBE_TIMEOUT_MS);
+  const signal = timeoutSignal(PROBE_TIMEOUT_MS);
   try {
     await directRequest({ kind: "ping" }, signal);
   } catch {
-    if (signal.aborted && key === activeKey && fail === drop && status === "connected") fail?.("probe timeout");
+    if (key === activeKey && fail === drop && status === "connected") {
+      fail?.(signal.aborted ? "probe timeout" : "probe failed");
+    }
   } finally {
     probing = false;
   }
@@ -754,8 +789,8 @@ export function bootDirect() {
   if ("serviceWorker" in navigator) void enableFiles().catch(() => {});
   connectDirect(key ?? "");
   const resume = () => {
-    if (document.hidden) return;
-    if (status === "failed") connectDirect();
+    if (document.hidden || !activeKey) return;
+    if (status !== "connected") connectDirect();
     else void probeDirect();
   };
   setInterval(() => { if (!document.hidden) void probeDirect(); }, PROBE_EVERY_MS);
