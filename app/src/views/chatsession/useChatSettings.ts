@@ -10,7 +10,7 @@ import {
 import { useT } from "../../i18n";
 import { chatModeStates } from "../chat/chatModeStates";
 import { effortLabel } from "../../features/modelMode/EffortChoices";
-import { currentPresetId } from "../chat/modelLabels";
+import { currentPresetId, modelDisplayLabel } from "../chat/modelLabels";
 import { useModelPresets } from "../chat/useModelPresets";
 import { useSessionSettings } from "../chat/useSessionSettings";
 
@@ -30,10 +30,9 @@ type Options = {
 
 export function useChatSettings({ sessionId, history, setHistory, tone, chatUi, provider, cwd, agents, setSendError, moveTo }: Options) {
   const t = useT();
-  const { modelPresets, modelCatalog } = useModelPresets(provider, chatUi, sessionId);
+  const { modelPresets, modelCatalog, catalogEntries } = useModelPresets(provider, chatUi, sessionId);
   const acpOptions = history?.acp ? history.acpOptions : undefined;
   const acpModels = useMemo(() => acpOptions?.models ?? [], [acpOptions?.models]);
-  const acpCurrentModel = acpModels.find((model) => model.id === acpOptions?.model) ?? null;
   const descriptor = provider ? agents?.find((agent) => agent.id === provider) ?? null : null;
   const modeControls = useMemo(() => chatUi?.mode_controls ?? [], [chatUi?.mode_controls]);
 
@@ -60,7 +59,7 @@ export function useChatSettings({ sessionId, history, setHistory, tone, chatUi, 
     firstTurnPending: false,
     fallbackModel: () => {},
     fallbackMode: () => false,
-    modelLabel: (id) => modelCatalog.find((entry) => entry.id === id)?.label ?? id,
+    modelLabel: (id) => modelDisplayLabel(id, modelCatalog.find((entry) => entry.id === id)?.label ?? modelPresets.find((entry) => entry.id === id)?.label),
   });
   useEffect(() => {
     setStoredSelections({});
@@ -99,15 +98,31 @@ export function useChatSettings({ sessionId, history, setHistory, tone, chatUi, 
   // 对话里切不了的栏（ACP 家的计划开关）不显示：点了也只会报错。
   const fixed = new Set(history?.acpFixedModes ?? []);
 
-  // 思考档：当前模型报的，没有就用会话级的；Agent 没报（Codex 的清单走 model/list）用清单里当前模型自带的。
+  // 进程关闭后历史通常只有模型 id。显示名和档位都按同一模型查，不能把菜单的模糊别名匹配当成显示名。
+  const current = acpOptions?.model || history?.model || storedSelections.model || null;
+  const acpCurrentModel = acpModels.find((model) => model.id === current);
+  const catalogModel = modelCatalog.find((entry) => entry.id === current);
+  const modelLabel = modelDisplayLabel(current, acpCurrentModel?.label || catalogModel?.label
+    || modelPresets.find((entry) => entry.id === current)?.label);
+  const currentModelId = acpModels.length > 0
+    ? current
+    : currentPresetId(modelPresets.length > 0 ? modelPresets : modelCatalog, current, history?.contextWindow)
+      ?? (history?.model ? null : current);
+
+  // 思考档：当前模型报的，没有就用会话级的；Agent 没报时用清单里当前模型自带的。
   const acpEffortLevels = acpCurrentModel?.efforts.length ? acpCurrentModel.efforts : acpOptions?.efforts ?? [];
-  const catalogModel = modelCatalog.find((entry) => entry.id === currentPresetId(modelCatalog, history?.model)) ?? null;
+  // 预设只保留了 id 和名称。没有实时清单时按准确 id 找回档位，不能用相似名称借用别的型号的档位。
+  const effortModel = catalogModel ?? modelCatalog.find((entry) => entry.id === currentModelId)
+    ?? (acpModels.length === 0 ? catalogEntries.find((entry) => entry.id === current) : undefined);
   const effortMenu = acpEffortLevels.length > 0
-    ? { levels: acpEffortLevels, model: { id: acpCurrentModel?.id ?? "", label: acpCurrentModel?.label ?? history?.model ?? "" } }
-    : catalogModel && catalogModel.efforts.length > 1
-      ? { levels: catalogModel.efforts, model: { id: catalogModel.id, label: catalogModel.label } }
+    ? { levels: acpEffortLevels, model: { id: acpCurrentModel?.id ?? "", label: modelLabel ?? "" } }
+    : effortModel && effortModel.efforts.length > 1
+      ? { levels: effortModel.efforts, model: { id: effortModel.id, label: modelDisplayLabel(effortModel.id, effortModel.label) } }
       : null;
-  const shownEffort = acpOptions?.effort ?? history?.effort ?? null;
+  const storedEffort = (!storedSelections.model || storedSelections.model === currentModelId || storedSelections.model === current)
+    && effortMenu?.levels.includes(storedSelections.effort) ? storedSelections.effort : null;
+  const shownEffort = acpOptions?.effort ?? storedEffort
+    ?? (acpOptions?.model && acpOptions.model !== history?.model ? null : history?.effort) ?? null;
   const pickEffort = (level: string) => {
     if (effortMenu) settings.request({ model: { ...effortMenu.model, effort: level }, label: effortLabel(level) });
   };
@@ -116,26 +131,21 @@ export function useChatSettings({ sessionId, history, setHistory, tone, chatUi, 
     const entry = acpModels.find((model) => model.id === id)
       ?? modelPresets.find((model) => model.id === id)
       ?? modelCatalog.find((model) => model.id === id);
-    if (entry) settings.request({ model: { id: entry.id, label: entry.label }, label: entry.label });
+    if (entry) {
+      const label = modelDisplayLabel(entry.id, entry.label);
+      settings.request({ model: { id: entry.id, label }, label });
+    }
   };
   // 清单先用 Agent 报的；对话进程还没开（Agent 没报）时退回插件内置的预设（Claude），再退回配置目录里的清单。
   const models = acpModels.length > 0
-    ? acpModels.map((model) => ({ id: model.id, label: model.label }))
+    ? acpModels.map((model) => ({ id: model.id, label: modelDisplayLabel(model.id, model.label) }))
     : modelPresets.length > 0
-      ? modelPresets.map((preset) => ({ id: preset.id, label: preset.label, desc: t.chat.modelDesc[preset.id] ?? undefined }))
-      : modelCatalog.map((entry) => ({ id: entry.id, label: entry.label, group: entry.group, desc: entry.uncertain ? t.modes.uncertain : undefined }));
-  // 进程没开着时 Agent 没报、会话记录里也没有模型：退回存档里用户选的（redteam-10 F1：选了 Sonnet 按钮仍写「模型」）。
-  const storedModel = storedSelections.model || null;
-  const currentModelId = acpModels.length > 0
-    ? acpOptions?.model ?? null
-    : currentPresetId(modelPresets.length > 0 ? modelPresets : modelCatalog, history?.model, history?.contextWindow)
-      ?? (history?.model ? null : storedModel);
-  const modelLabel = acpCurrentModel?.label || history?.model
-    || (storedModel ? models.find((model) => model.id === storedModel)?.label ?? storedModel : null);
+      ? modelPresets.map((preset) => ({ id: preset.id, label: modelDisplayLabel(preset.id, preset.label), desc: t.chat.modelDesc[preset.id] ?? undefined }))
+      : modelCatalog.map((entry) => ({ id: entry.id, label: modelDisplayLabel(entry.id, entry.label), group: entry.group, desc: entry.uncertain ? t.modes.uncertain : undefined }));
 
   return {
     settings, storedSelections, dynamicModeChoices, permissionOption, switchable, states, modeControls,
-    dimensions: dimensions.filter((dimension) => !fixed.has(dimension)),
+    dimensions: history?.coordinator ? [] : dimensions.filter((dimension) => !fixed.has(dimension)),
     models, currentModelId, modelLabel, pickModel,
     effortMenu, shownEffort, pickEffort,
     descriptor,

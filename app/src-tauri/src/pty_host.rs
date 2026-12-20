@@ -101,6 +101,9 @@ impl PtyHost for AppPtyHost {
     fn notify_unexpected_exit(&self, app: &tauri::AppHandle, session_id: i64, code: u32) {
         crate::exit_report::notify_unexpected_exit(app, session_id, code);
     }
+    fn cancel_resume(&self, token: &str) {
+        meowo_reporter::resume::cancel(token);
+    }
     fn board_changed(&self, app: &tauri::AppHandle, reason: &'static str) {
         crate::watch::emit_board_changed(app, reason);
     }

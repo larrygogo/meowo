@@ -148,12 +148,12 @@ pub(crate) async fn set_session_launch_selection(
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let store = super::open_store(&super::db_path()).map_err(|e| e.to_string())?;
-        let mut selections: std::collections::HashMap<String, String> = store
-            .session_launch_args(session_id)
-            .ok()
-            .flatten()
-            .and_then(|json| serde_json::from_str(&json).ok())
-            .unwrap_or_default();
+        use crate::delegation::coordinator;
+        let mut selections = coordinator::selections(&store, session_id)?;
+        if coordinator::reserved(&option) || coordinator::marked(&selections) {
+            return Err("delegation/locked".into());
+        }
+        check_launch_key(&store, session_id, &option)?;
         selections.insert(option, choice);
         let json = serde_json::to_string(&selections).map_err(|e| e.to_string())?;
         store
@@ -162,6 +162,17 @@ pub(crate) async fn set_session_launch_selection(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+pub(crate) fn check_launch_key(store: &meowo_store::Store, sid: i64, option: &str) -> Result<(), String> {
+    // 通道标记用于恢复时选择原生对话，不能从普通启动选项改掉委派的收件入口。
+    if option == crate::terminal::CHAT_SESSION_MARKER {
+        return crate::delegation::reject_replacement(store, sid);
+    }
+    if option != "effort" {
+        crate::delegation::check_session_change(store, sid)?;
+    }
+    Ok(())
 }
 
 /// 对话窗权限下拉的回显：读会话存的启动选项（sessions.launch_args，新建/接管改选时落库，

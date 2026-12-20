@@ -23,6 +23,8 @@ Download it from **[meowo.io](https://meowo.io/en)**, which offers the installer
 | **Windows 10 / 11** | `Meowo_x.y.z_x64-setup.exe` | Double-click to install |
 | **macOS 14+** | `_aarch64.dmg` for Apple silicon, `_x64.dmg` for Intel | Signed and notarized. Not sure which chip? Apple menu → About This Mac |
 
+On Windows, a fresh install opens the chat window automatically. On macOS, the chat window opens the first time you launch Meowo. You can open the guide from the system tray, menu bar or Settings.
+
 You can install the AI coding CLIs after Meowo, from its Settings, and sign in there. Meowo sets up the hooks it needs. New versions can be checked for and installed inside the app.
 
 > **Windows says "Windows protected your PC"**: the Windows installer isn't code-signed yet. Choose "More info" → "Run anyway".
@@ -48,6 +50,7 @@ You can install the AI coding CLIs after Meowo, from its Settings, and sign in t
 - The island sits at the top of the screen. Collapsed, it shows a quota ring and one icon per session: running sessions have a green arc, and sessions waiting for you have a yellow dot.
 - When a session needs approval, asks a question, hits an error or finishes, the island expands for a few seconds. Click an icon to open that session.
 - Open the panel to see the sessions that most need attention and each agent's quota, or to start a new session.
+- To hide the island, turn off **Show Island** in **Settings → Appearance**. Desktop notifications keep their settings. Click the Meowo icon in the system tray or menu bar to open chat.
 - On Windows you can drag the island left or right, or switch to minimal mode, which leaves a thin strip. On a Mac with a notch, the island sits around the notch; without a notch, it lives in the menu bar.
 
 ### Phone access

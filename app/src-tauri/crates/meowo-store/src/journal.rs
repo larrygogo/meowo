@@ -174,7 +174,8 @@ impl JournalStore {
         Ok(())
     }
 
-    fn row(&self, session_id: i64, item_id: &str) -> Result<JournalRow, StoreError> {
+    /// 按会话内的条目主键取一条，供分页时补回越过窗口的活动任务。
+    pub fn row(&self, session_id: i64, item_id: &str) -> Result<JournalRow, StoreError> {
         Ok(self.conn.query_row(
             "SELECT item_id, ord, seq, kind, turn_id, body, created_at, updated_at
              FROM journal_items WHERE session_id = ?1 AND item_id = ?2",

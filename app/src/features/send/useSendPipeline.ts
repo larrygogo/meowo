@@ -550,14 +550,14 @@ export function useSendPipeline({
     // sendPrompt 发往当前页的会话：不是这一会话的排队消息绝不能认领（会串到别的会话里发出去）。
     if (queueBusy || item.sessionId !== sessionId || !isCurrentOperation()) return;
     setQueueBusy(true);
-    let claimed = false;
+    let claimed: QueuedPromptDto | null = null;
     let handedOff = false;
     try {
       // 停止时扣下的（paused）：点发送钮 = 接着来，先放回等待再领。
       if (item.state === "paused") await promptQueueRelease(item.sessionId);
       const current = await promptQueueClaim(item.sessionId, item.id);
       if (!current) return;
-      claimed = true;
+      claimed = current;
       await sendPrompt({
         prompt: current.draft.prompt,
         attachments: queueAttachments(current.draft),
@@ -566,7 +566,7 @@ export function useSendPipeline({
       if (isCurrentOperation()) setSendError(formatBackendError(error, t.locale));
     } finally {
       if (claimed) {
-        await settleDelivery(item.sessionId, item.id, handedOff).catch(error => {
+        await settleDelivery(item.sessionId, item.id, handedOff, claimed.updatedAt).catch(error => {
           if (isCurrentOperation()) setSendError(formatBackendError(error, t.locale));
         });
       }

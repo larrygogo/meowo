@@ -113,6 +113,24 @@ describe("后台任务", () => {
     expect(rows[0].startedAt).toBe(Date.parse("2026-11-18T06:49:31.226Z"));
   });
 
+  it.each(["task1", "acp:child|task:1"])("子任务 %s 原样探测，迟到的旧用量不能覆盖新结果", async (id) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const tasks: BackgroundTask[] = [{ id, name: "同步样本", meta: null, state: "run", durationMs: null, sortKey: "1" }];
+      let reply!: (value: Record<string, { tokens: number }>) => void;
+      const slow = new Promise<Record<string, { tokens: number }>>((resolve) => { reply = resolve; });
+      const probe = vi.fn().mockReturnValueOnce(slow).mockResolvedValue({ [id]: { tokens: 540812 } });
+      render(<TasksDockPanel title="子代理" icon={<span />} tasks={tasks} onClose={() => {}} probe={probe} />);
+      await act(async () => { vi.advanceTimersByTime(5000); });
+      expect(probe).toHaveBeenCalledWith([id]);
+      expect(screen.getByText(/540.8k tokens/)).toBeTruthy();
+      await act(async () => reply({ [id]: { tokens: 26548 } }));
+      expect(screen.getByText(/540.8k tokens/)).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // 用户要求（2026-11-18）：运行中的子代理行实时显示已运行时间与已用 token（照终端
   // 「2m 3s · ↓ 387.8k tokens」），完成的行也显示总 token；面板关着或没有运行中的任务时不起定时器。
   it("子代理面板：运行中的行每秒走表并显示 token，完成的行显示总时长与总 token", async () => {

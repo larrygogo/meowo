@@ -9,16 +9,70 @@ use axum::{
 };
 use std::{io, process::Command};
 
+use meowo_agent::plugins::antigravity::{split_variant, LEVELS};
+
+/// 网关把每档列成一个模型。只有同一型号确有多个档且没有独立的基础型号时才折叠。
+pub(super) fn group_variants(options: &mut meowo_protocol::ipc::ChatOptionsDto) {
+    let old = std::mem::take(&mut options.models);
+    let ids: std::collections::HashSet<_> = old.iter().map(|m| m.id.as_str()).collect();
+    let current = options.model.clone();
+    for row in &old {
+        let Some((base, _)) = split_variant(&row.id).filter(|(base, _)| !ids.contains(base)) else {
+            options.models.push(row.clone());
+            continue;
+        };
+        if options.models.iter().any(|m| m.id == base) {
+            continue;
+        }
+        let efforts: Vec<String> = LEVELS.iter()
+            .filter(|level| ids.contains(format!("{base}-{level}").as_str()))
+            .map(|level| level.to_string()).collect();
+        if efforts.len() < 2 {
+            options.models.push(row.clone());
+            continue;
+        }
+        let mut model = row.clone();
+        model.id = base.to_owned();
+        model.label = base.to_owned();
+        model.efforts = efforts;
+        model.default_effort = split_variant(&row.id).map(|(_, level)| level.to_owned());
+        if let Some((_, level)) = current.as_deref().and_then(split_variant).filter(|(id, _)| *id == base) {
+            options.model = Some(base.to_owned());
+            options.effort = Some(level.to_owned());
+        }
+        options.models.push(model);
+    }
+}
+
+/// 旧存档保留了完整型号，展示时还原为菜单的两项选择。
+pub(super) fn legacy_variant<'a>(options: &meowo_protocol::ipc::ChatOptionsDto, id: &'a str) -> Option<(&'a str, &'a str)> {
+    let (base, level) = split_variant(id)?;
+    if options.models.iter().any(|m| m.id == id) {
+        return None;
+    }
+    options.models.iter().any(|m| m.id == base && m.efforts.iter().any(|e| e == level)).then_some((base, level))
+}
+
+/// ACP 只接受 availableModels 列出的完整型号。模型菜单单独切换时优先延用当前档。
+pub(super) fn selected_variant(state: &Value, picks: &std::collections::HashMap<String, String>) -> Option<String> {
+    let id = picks.get("model")?;
+    let options = super::options::acp_options(&[], state, true)?;
+    let entry = options.models.iter().find(|m| &m.id == id && !m.efforts.is_empty())?;
+    let wanted = picks.get("effort").or(options.effort.as_ref());
+    let level = wanted.filter(|s| entry.efforts.contains(s)).or(entry.default_effort.as_ref())?;
+    Some(format!("{id}-{level}"))
+}
+
 fn restore_model(body: &mut Value, catalog: &str) {
     let (Some(model), Some(effort)) = (body["model"].as_str(), body["reasoning_effort"].as_str())
     else {
         return;
     };
-    if !model.starts_with("gemini-") || !matches!(effort, "low" | "medium" | "high" | "xhigh") {
+    if !LEVELS.contains(&effort) {
         return;
     }
     let variant = format!("{model}-{effort}");
-    if catalog.split(',').any(|id| id == variant) {
+    if split_variant(&variant).is_some() && catalog.split(',').any(|id| id == variant) {
         body["model"] = Value::String(variant);
     }
 }
@@ -44,12 +98,7 @@ fn gateway_endpoint(env: &[(String, String)], enabled: bool) -> io::Result<Optio
     if !enabled
         || get("AGY_LLM_GATEWAY_WIRE_PROTOCOL") != "openai"
         || base.is_empty()
-        || !catalog.split(',').any(|id| {
-            id.starts_with("gemini-")
-                && ["-high", "-medium", "-low", "-xhigh"]
-                    .iter()
-                    .any(|suffix| id.ends_with(suffix))
-        })
+        || !catalog.split(',').any(|id| split_variant(id).is_some())
     {
         return Ok(None);
     }

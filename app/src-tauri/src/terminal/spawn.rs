@@ -511,6 +511,79 @@ pub(crate) fn spawn_in_terminal(
     terminal: &str,
     env: &[(String, String)],
 ) -> bool {
+    spawn_windows(argv, cwd, terminal, env, None)
+}
+
+/// 外部终端通常由另一个进程开标签。只收到终端的启动回执还不知道命令有没有执行。
+/// 在独立临时目录中只写状态，不放参数或环境。观察结束后目录自动清理。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(crate) fn spawn_resume_in_terminal(
+    argv: &[String],
+    cwd: Option<&str>,
+    terminal: &str,
+    env: &[(String, String)],
+    attempt: &meowo_reporter::resume::Attempt,
+) -> bool {
+    use std::time::{Duration, Instant};
+    let Ok(dir) = tempfile::tempdir() else { return false };
+    let receipt = dir.path().join("startup");
+    #[cfg(target_os = "windows")]
+    let spawned = spawn_windows(argv, cwd, terminal, env, Some(&receipt));
+    #[cfg(target_os = "macos")]
+    let spawned = {
+        let mut wrapped = vec![
+            "/bin/sh".to_string(), "-c".into(),
+            r#"r=$1; shift; printf 'started:%s' "$$" > "$r" || exit 1; "$@"; rc=$?; if [ -f "$r" ]; then if [ "$rc" = 0 ]; then printf finished > "$r"; else printf failed > "$r"; fi; fi; exit "$rc""#.into(),
+            "meowo-resume".into(), receipt.to_string_lossy().into_owned(),
+        ];
+        wrapped.extend_from_slice(argv);
+        spawn_in_terminal(&wrapped, cwd, terminal, env)
+    };
+    if !spawned { return false; }
+    attempt.spawned();
+    let start = Instant::now();
+    let mut running = None;
+    loop {
+        match std::fs::read_to_string(&receipt).as_deref() {
+            Ok("failed") => return false,
+            Ok("finished") => return true,
+            Ok(value) if value.starts_with("started:") => {
+                let elapsed = running.get_or_insert_with(Instant::now).elapsed();
+                if elapsed >= Duration::from_secs(3)
+                    || (elapsed >= Duration::from_secs(1) && attempt.connected())
+                {
+                    // 外壳被中断就再也写不出失败结果。核对写启动回执的进程，不能只看遗留文件。
+                    let Some(pid) = value[8..].parse::<u32>().ok().filter(|p| *p > 0) else { return false };
+                    #[cfg(target_os = "windows")]
+                    let alive = crate::proc::snapshot_processes().contains_key(&pid);
+                    #[cfg(target_os = "macos")]
+                    let alive = i32::try_from(pid).is_ok_and(|pid| {
+                        // SAFETY: 信号 0 只检查当前用户启动的外壳是否仍存在。
+                        unsafe { libc::kill(pid, 0) == 0 }
+                    });
+                    // 探活时命令可能正好结束，再读一次以终态为准。
+                    match std::fs::read_to_string(&receipt).as_deref() {
+                        Ok("finished") => return true,
+                        Ok(latest) if latest == value => return alive,
+                        _ => continue,
+                    }
+                }
+            }
+            _ if start.elapsed() >= Duration::from_secs(10) => return false,
+            _ => {}
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_windows(
+    argv: &[String],
+    cwd: Option<&str>,
+    terminal: &str,
+    env: &[(String, String)],
+    receipt: Option<&std::path::Path>,
+) -> bool {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
     const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
@@ -541,7 +614,7 @@ pub(crate) fn spawn_in_terminal(
     let spawned: std::io::Result<()> = match eff {
         "powershell" => {
             // env 直接进子进程环境,不拼进 -Command:密钥不上命令行。
-            let cmd = wrap_with_terminal_restore(&shell_join_for_windows(argv, true));
+            let cmd = external_windows_command(argv, receipt);
             let mut c = Command::new("powershell");
             c.args(["-NoExit", "-Command", &cmd]);
             apply_env_to_child(&mut c, env);
@@ -554,7 +627,7 @@ pub(crate) fn spawn_in_terminal(
             // cmd 没有能覆盖 %, !, ^, 嵌套引号等全部情况的字面 argv 语法。把真实 argv 放进
             // PowerShell EncodedCommand，cmd 只看到固定开关与 base64，避免用户路径/中转模型变成语法。
             // env 同样走子进程环境(cmd 是我们的子进程,内层 powershell 继承它)。
-            let wrapped = wrap_with_env_windows(argv, "");
+            let wrapped = encoded_windows_command(argv, "", receipt);
             let cmd = shell_join_for_windows(&wrapped, false);
             let mut c = Command::new("cmd");
             c.raw_arg("/k").raw_arg(cmd);
@@ -569,7 +642,7 @@ pub(crate) fn spawn_in_terminal(
         // 无代理时保持原样（直接跑 agent），把行为变更严格限制在用了代理的用户身上。
         "wezterm" => wezterm::resume(
             dir.as_deref(),
-            &wrap_with_env_windows(argv, &outsourced_prefix),
+            &encoded_windows_command(argv, &outsourced_prefix, receipt),
         ),
         _ => {
             let mut args: Vec<String> = vec!["-w".into(), "0".into(), "nt".into()];
@@ -581,7 +654,7 @@ pub(crate) fn spawn_in_terminal(
                 args.push("-d".into());
                 args.push(d.clone());
             }
-            args.extend(wrap_with_env_windows(argv, &outsourced_prefix));
+            args.extend(encoded_windows_command(argv, &outsourced_prefix, receipt));
             Command::new("wt").args(&args).spawn().map(|_| ())
         }
     };
@@ -599,14 +672,27 @@ pub(crate) fn spawn_in_terminal(
 ///
 /// 必须使用 `-EncodedCommand`：Windows Terminal 会把普通 `-Command` 参数里的 `;` 重新解释成
 /// 自己的多命令分隔符，于是八条清理环境变量语句会各开一个 tab，并把末尾 agent 路径的引号拆坏。
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub(crate) fn wrap_with_env_windows(argv: &[String], env_prefix: &str) -> Vec<String> {
+#[cfg(any(test, target_os = "windows"))]
+fn external_windows_command(argv: &[String], receipt: Option<&std::path::Path>) -> String {
+    let command = shell_join_for_windows(argv, true);
+    let Some(path) = receipt else { return wrap_with_terminal_restore(&command) };
+    let path = path.to_string_lossy().replace('\'', "''");
+    // 只在恢复观察期回报错误。长会话日后退出时不得重建已清理的回执。
+    let failure = format!("if ([IO.File]::Exists('{path}')) {{ [IO.File]::WriteAllText('{path}','failed') }}");
+    let success = format!("if ([IO.File]::Exists('{path}')) {{ [IO.File]::WriteAllText('{path}','finished') }}");
+    wrap_with_terminal_restore(&format!(
+        "[IO.File]::WriteAllText('{path}', ('started:' + $PID)); try {{ {command}; if ($?) {{ {success} }} else {{ {failure} }} }} catch {{ {failure}; throw }}"
+    ))
+}
+
+#[cfg(any(test, target_os = "windows"))]
+fn encoded_windows_command(argv: &[String], env_prefix: &str, receipt: Option<&std::path::Path>) -> Vec<String> {
     use base64::Engine;
 
     // 环境变量赋值留在 try 外：它们要对 agent 退出后用户在同一窗口手敲的命令继续生效。
     let cmd = format!(
         "{env_prefix}{}",
-        wrap_with_terminal_restore(&shell_join_for_windows(argv, true))
+        external_windows_command(argv, receipt)
     );
     let utf16le: Vec<u8> = cmd.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let encoded = base64::engine::general_purpose::STANDARD.encode(utf16le);
@@ -806,7 +892,7 @@ mod proxy_env_tests {
             "--resume".to_string(),
             "abc".to_string(),
         ];
-        let wrapped = wrap_with_env_windows(&argv, &env_source_prefix_windows(&[]).unwrap());
+        let wrapped = encoded_windows_command(&argv, &env_source_prefix_windows(&[]).unwrap(), None);
         assert_eq!(wrapped[0], "powershell");
         assert_eq!(wrapped[2], "-EncodedCommand");
         assert!(
@@ -893,7 +979,7 @@ mod proxy_env_tests {
             "sid".to_string(),
         ];
         let prefix = env_source_prefix_windows(&env("http://127.0.0.1:7890")).unwrap();
-        let w = wrap_with_env_windows(&argv, &prefix);
+        let w = encoded_windows_command(&argv, &prefix, None);
         assert_eq!(w[0], "powershell");
         assert_eq!(w[1], "-NoExit");
         assert_eq!(w[2], "-EncodedCommand");
@@ -935,6 +1021,11 @@ mod proxy_env_tests {
             "CLAUDE_CODE_ENTRYPOINT",
             "CODEX_HOME",
             "MEOWO_PROFILE",
+            "AGY_LLM_GATEWAY_URL",
+            "AGY_LLM_GATEWAY_API_KEY",
+            "AGY_LLM_GATEWAY_MODELS",
+            "AGY_LLM_GATEWAY_HEADERS",
+            "AGY_LLM_GATEWAY_WIRE_PROTOCOL",
         ] {
             assert!(
                 win_bare.contains(&format!("$env:{key}=$null; ")),

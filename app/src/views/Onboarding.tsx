@@ -188,9 +188,7 @@ type Step = {
 };
 
 /**
- * 使用引导窗口（label "onboarding"）。首次启动由 Rust 侧 setup 自动弹出，之后可从托盘/菜单栏
- * 图标或设置页手动打开。任一方式关闭（完成 / 跳过 / 关闭按钮）都会把 onboarding_seen 落盘，
- * 保证首次弹出只弹一次。既介绍核心用法（每步配迷你界面示意图），也在最后让用户顺手做基础配置。
+ * 使用引导窗口（label "onboarding"）。首次启动直接进入对话，引导可从托盘、菜单栏或设置页打开。
  */
 export function Onboarding() {
   const t = useT();

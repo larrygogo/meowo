@@ -10,6 +10,7 @@
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { viewSrc } from "../../assetSrc";
+import { directMode, directStatus, directViewHtml, subscribeDirect } from "../../direct/client";
 import { Icon } from "../../icons/Icon";
 import { icClose, icRefresh } from "../../icons/glyphs";
 import { icCollapse, icExpand } from "../../icons/glyphs.chat";
@@ -117,7 +118,39 @@ export function ViewFrame({ id, title, fixedHeight, maxHeight, onMissing, onEsca
   const frame = useRef<HTMLIFrameElement>(null);
   const [reported, setReported] = useState<number | null>(null);
   // 地址只按首次的主题定：之后换主题发消息过去，不重载页面（重载会丢掉用户在页面里点出来的状态）。
-  const [src] = useState(() => viewSrc(id, theme));
+  const [src] = useState(() => (directMode ? null : viewSrc(id, theme)));
+  const [directDoc, setDirectDoc] = useState<{ html: string | null; failed: boolean }>({ html: null, failed: false });
+  const [directAttempt, setDirectAttempt] = useState(0);
+  const initialTheme = useRef(theme);
+  initialTheme.current = theme;
+  useEffect(() => {
+    if (!directMode) return;
+    let active = true;
+    const controller = new AbortController();
+    setDirectDoc(prev => (prev.html ? prev : { html: null, failed: false }));
+    void directViewHtml(id, initialTheme.current, controller.signal)
+      .then(html => {
+        if (active) setDirectDoc({ html, failed: false });
+      })
+      .catch(() => {
+        if (active && !controller.signal.aborted) setDirectDoc({ html: null, failed: true });
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [id, directAttempt]);
+  // 直连失败（如碰上断线重连）后，连接恢复时自动重试拉取视图 HTML。
+  useEffect(() => {
+    if (!directMode || !directDoc.failed) return;
+    if (directStatus() === "connected") {
+      setDirectAttempt(n => n + 1);
+      return;
+    }
+    return subscribeDirect(() => {
+      if (directStatus() === "connected") setDirectAttempt(n => n + 1);
+    });
+  }, [directDoc.failed]);
   const fillPrompt = actions?.fillPrompt;
   const missing = useRef(onMissing);
   missing.current = onMissing;
@@ -182,14 +215,27 @@ export function ViewFrame({ id, title, fixedHeight, maxHeight, onMissing, onEsca
     frame.current?.contentWindow?.postMessage({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { theme } }, "*");
   }, [theme]);
 
-  if (!src) return null;
+  if (!directMode && !src) return null;
   const natural = reported ?? INITIAL_HEIGHT;
   const height = fixedHeight ?? Math.max(MIN_HEIGHT, maxHeight ? Math.min(natural, maxHeight) : natural);
+  if (directMode && directDoc.html === null) {
+    return (
+      <div
+        className={className}
+        style={{ height: fill ? "100%" : height, display: "flex", alignItems: "center", justifyContent: "center" }}
+      >
+        {directDoc.failed
+          ? <button type="button" className="chat-view-btn" onClick={() => setDirectAttempt(n => n + 1)}>{t.chat.viewReload}</button>
+          : <span className="chat-model-spinner" aria-hidden="true" />}
+      </div>
+    );
+  }
   return (
     <iframe
       ref={frame}
       className={className}
-      src={src}
+      src={directMode ? undefined : src ?? undefined}
+      srcDoc={directMode ? directDoc.html ?? undefined : undefined}
       title={title}
       // 只给脚本：不给 allow-same-origin（否则页面与 Meowo 同源级别可触达接口）、不给弹窗 / 顶层跳转 / 表单。
       sandbox="allow-scripts"
@@ -197,6 +243,11 @@ export function ViewFrame({ id, title, fixedHeight, maxHeight, onMissing, onEsca
       loading="lazy"
       tabIndex={interactive ? undefined : -1}
       aria-hidden={interactive ? undefined : true}
+      onLoad={() => {
+        if (directMode) {
+          frame.current?.contentWindow?.postMessage({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { theme } }, "*");
+        }
+      }}
       // 页面的 prefers-color-scheme 跟着 iframe 元素的 color-scheme 走。
       style={{ height: fill ? "100%" : height, colorScheme: theme, pointerEvents: interactive ? undefined : "none" }}
     />

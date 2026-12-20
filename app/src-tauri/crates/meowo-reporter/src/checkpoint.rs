@@ -357,9 +357,11 @@ mod tests {
         text(&out.stdout)
     }
 
-    fn fixture() -> (PathBuf, Store) {
-        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("meowo-checkpoint-{}-{unique}", std::process::id()));
+    fn fixture() -> (tempfile::TempDir, PathBuf, Store) {
+        // macOS 并行测试曾在同一时间刻度同时 git init，两个仓库争写 info/exclude。
+        // 原子分配父目录，让仓库与相邻 worktree 都随本次测试回收。
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
         std::fs::create_dir_all(&root).unwrap();
         git(&root, &["init", "-q"]);
         git(&root, &["config", "user.name", "Test"]);
@@ -370,12 +372,12 @@ mod tests {
         std::fs::write(root.join(".gitignore"), "ignored.txt\n").unwrap();
         git(&root, &["add", "."]);
         git(&root, &["commit", "-qm", "base"]);
-        (root, Store::open_in_memory().unwrap())
+        (dir, root, Store::open_in_memory().unwrap())
     }
 
     #[test]
     fn snapshots_cover_worktree_without_touching_head_or_real_index() {
-        let (repo, store) = fixture();
+        let (_dir, repo, store) = fixture();
         let head = git(&repo, &["rev-parse", "HEAD"]);
         let index = std::fs::read(repo.join(".git/index")).unwrap();
         start_turn(&store, 7, 1, &repo, 100);
@@ -404,7 +406,7 @@ mod tests {
     /// 改过、暂存过、删掉、新建、被忽略的文件各一份，真实 index 原样不动。
     #[test]
     fn seeded_snapshot_matches_snapshot_rebuilt_from_head() {
-        let (repo, _store) = fixture();
+        let (_dir, repo, _store) = fixture();
         std::fs::write(repo.join("tracked.txt"), "changed\n").unwrap();
         std::fs::write(repo.join("staged.txt"), "staged\n").unwrap();
         git(&repo, &["add", "staged.txt"]);
@@ -447,7 +449,7 @@ mod tests {
 
     #[test]
     fn restore_start_preserves_later_safety_snapshot_and_ignored_files() {
-        let (repo, store) = fixture();
+        let (_dir, repo, store) = fixture();
         start_turn(&store, 7, 1, &repo, 100);
         std::fs::write(repo.join("tracked.txt"), "agent\n").unwrap();
         std::fs::write(repo.join("new.txt"), "agent new\n").unwrap();
@@ -469,7 +471,7 @@ mod tests {
 
     #[test]
     fn linked_worktree_uses_its_own_files_and_shared_hidden_refs() {
-        let (repo, store) = fixture();
+        let (_dir, repo, store) = fixture();
         let worktree = repo.with_extension("wt");
         git(&repo, &["worktree", "add", "-qb", "checkpoint-test", worktree.to_str().unwrap()]);
         start_turn(&store, 8, 1, &worktree, 100);

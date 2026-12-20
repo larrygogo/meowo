@@ -846,6 +846,49 @@ fn verbatim_prefix_is_stripped() {
 }
 
 #[test]
+fn session_panel_keeps_the_gate_with_its_own_task_until_consumed() {
+    let e = env();
+    let root = e.d.join("p");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    let old = make_with(&root, "design", &[json!(false)], SLUG);
+    fs::write(old.join(".owner"), "me").unwrap();
+    write_gate(&old, "B-old", "B", "pending");
+    let new = root.join(".lead/20261110-new");
+    fs::create_dir_all(&new).unwrap();
+    fs::write(new.join(".owner"), "me").unwrap();
+    fs::write(new.join("progress.md"), "phase: implement").unwrap();
+    fs::OpenOptions::new().write(true).open(old.join("progress.md")).unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+    fs::write(root.join(".lead/active"), "20261110-new").unwrap();
+    let cwd = root.to_str().unwrap();
+    let panel = || snapshot_for(cwd, Some("me")).unwrap();
+    let pending = panel();
+    assert_eq!(pending.gate.unwrap().id, "B-old");
+    assert_eq!(pending.slug, SLUG, "不能用新任务的标题和验收项解释旧关卡");
+    assert_eq!(pending.checks.len(), 1);
+    assert!(snapshot_for(cwd, Some("else")).is_none());
+    assert!(snapshot_for(cwd, None).is_none());
+    answer_gate(&old, "B-old", &ans("1", "")).unwrap();
+    let answered = panel();
+    assert_eq!(answered.slug, SLUG);
+    assert_eq!(answered.gate.unwrap().status, "answered");
+    let start = json!({"session_id": "me", "cwd": root, "hook_event_name": "SessionStart"});
+    let ctx = call(&e, "session", start.clone()).unwrap();
+    let text = ctx["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    assert!(text.contains(SLUG) && text.contains("选择 1"), "重启必须回到已答关卡的归属任务");
+    let wake = |event: &str| wait(
+        &json!({"session_id":"me", "cwd":root, "hook_event_name":event}), &e.reg,
+        std::time::Duration::from_millis(10), std::time::Duration::from_secs(1),
+    );
+    assert_eq!(wake("SessionStart").exit, 2);
+    assert_eq!(wake("Stop").exit, 0, "同一轮答复不能反复唤醒");
+    assert_eq!(panel().gate.unwrap().status, "answered", "送达与业务接手分开");
+    write_gate(&old, "B-old", "B", "consumed");
+    assert_eq!(panel().slug, "20261110-new");
+    assert!(panel().gate.is_none());
+}
+
+#[test]
 fn gates_of_all_tasks_are_visible() {
     // 做空审查 M4：新开任务改写 active 后，旧任务挂着的关卡不能隐身
     let e = env();
@@ -865,6 +908,9 @@ fn gates_of_all_tasks_are_visible() {
     let cwd = root.to_string_lossy().into_owned();
     let snap = snapshot(&cwd).unwrap();
     assert_eq!(snap.slug, "20261110-new");
+    let panel = snapshot_for(&cwd, None).unwrap();
+    assert_eq!(panel.slug, SLUG);
+    assert_eq!(panel.gate.unwrap().id, "B-old");
     assert_eq!(
         snap.gate.unwrap().id,
         "B-old",
@@ -2116,6 +2162,62 @@ fn outputs_are_read_and_a_broken_file_is_an_issue_not_a_failure() {
         assert!(task.issues.unwrap_or_default().contains(&"lead/outputs_invalid".to_owned()), "{broken}");
         assert_eq!(task.checks.len(), 1);
     }
+}
+
+#[test]
+fn standalone_review_needs_a_conclusion_with_content_and_a_valid_result() {
+    let e = env();
+    let task = make_with(&e.d, "verify", &[json!(false)], SLUG);
+    let report = task.join("agents/redteam-7.md");
+    fs::create_dir_all(task.join("agents/snapshots")).unwrap();
+    let issues = || snapshot_inner(e.d.to_str().unwrap(), None, true).unwrap().issues.unwrap_or_default();
+    for partial in [
+        "## 总结论\n", "示例 ## 总结论\nok", "```md\n## 总结论\nok\n```", "## 总结论\nok\n## 待写",
+        "<!--\n## 总结论\n失败 0 项\n-->", "## 总结论\n<!-- 这里填审查摘要 -->",
+        "## 总结论\n---", "## 总结论\n###", "## 总结论\n* [ ]", "## 总结论\n1. ",
+        "## 总结论\n- <!-- 待填 -->", "## 总结论\n### 未填的标题\n***",
+        "## 总结论\n1. [ ]", "## 总结论\n2) [x]", "## 总结论\n<hr />",
+        "## 总结论\n<br>", "## 总结论\n<span class=\"blank\"></span>",
+    ] {
+        fs::write(&report, partial).unwrap();
+        assert_eq!(issues(), ["lead/review_report_incomplete: agents/redteam-7.md"]);
+    }
+    fs::write(&report, [0xff]).unwrap();
+    assert_eq!(issues(), ["lead/review_report_unreadable: agents/redteam-7.md"]);
+    for visible in ["完成", "<!-- 注意 --> 审查通过 1 项。", "<!-- 记录\n--> 失败 1 项", "1. [x] 完成"] {
+        fs::write(&report, format!("## 总结论\r\n{visible}")).unwrap();
+        assert!(issues().is_empty(), "{visible}");
+    }
+    let result = task.join("agents/snapshots/redteam-7-result.json");
+    for invalid in ["{", r#"{"status":"failed"}"#, r#"{"status":"unknown"}"#] {
+        fs::write(&result, invalid).unwrap();
+        assert_eq!(issues(), ["lead/review_result_invalid: agents/redteam-7.md"]);
+    }
+}
+
+#[test]
+fn missing_or_incomplete_redteam_report_is_exposed_by_task_snapshot() {
+    let e = env();
+    let task = make_with(&e.d, "verify", &[json!(false)], SLUG);
+    let work = task.join("agents/redteam-1-work");
+    fs::create_dir_all(&work).unwrap();
+
+    let missing = snapshot_inner(e.d.to_str().unwrap(), None, true).unwrap();
+    assert_eq!(
+        missing.issues.unwrap(),
+        vec!["lead/review_report_missing: agents/redteam-1.md"]
+    );
+
+    fs::write(task.join("agents/redteam-1.md"), "审查进行中").unwrap();
+    let incomplete = snapshot_inner(e.d.to_str().unwrap(), None, true).unwrap();
+    assert_eq!(
+        incomplete.issues.unwrap(),
+        vec!["lead/review_report_incomplete: agents/redteam-1.md"]
+    );
+
+    fs::write(task.join("agents/redteam-1.md"), "## 总结论\n审查完成").unwrap();
+    let complete = snapshot_inner(e.d.to_str().unwrap(), None, true).unwrap();
+    assert!(complete.issues.is_none());
 }
 
 #[test]

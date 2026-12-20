@@ -1,3 +1,4 @@
+import { delegationTool, taskToolSummary } from "../../features/delegation/toolLabel";
 import { createContext, memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useT } from "../../i18n";
 import type { DiffHunk } from "../../generated/contracts/DiffHunk";
@@ -233,6 +234,7 @@ export function toolSummary(item: import("./toolSteps").ToolCall, cwd: string | 
   if (detail?.kind === "patch") return detail.files.map((file) => relativize(file.move_to ?? file.path, cwd).replace(/\\/g, "/")).join(", ");
   if (detail?.kind === "web") return detail.url ?? detail.query ?? "";
   const raw = item.summary.trim();
+  if (item.kind === "other" && delegationTool(item.name)) return taskToolSummary(raw);
   if (item.kind === "todo") {
     const todo = todoSummary(raw);
     if (todo) return todo.text;

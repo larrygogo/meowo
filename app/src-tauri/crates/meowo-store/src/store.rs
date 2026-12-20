@@ -1475,6 +1475,16 @@ impl Store {
         Ok(())
     }
 
+    /// 账号切换成功后只清理本次跳过的旧模型，保留重启期间另选的模型和其他设置。
+    pub fn clear_launch_model_if(&self, session_id: i64, model: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE sessions SET launch_args = json_remove(launch_args, '$.model')
+             WHERE id = ?1 AND json_valid(launch_args) AND json_extract(launch_args, '$.model') = ?2",
+            rusqlite::params![session_id, model],
+        )?;
+        Ok(())
+    }
+
     /// 读会话的启动选项选择 map（JSON 对象）。NULL/行不存在 → None。
     pub fn session_launch_args(&self, session_id: i64) -> Result<Option<String>, StoreError> {
         use rusqlite::OptionalExtension;
@@ -1499,22 +1509,29 @@ impl Store {
     /// 旧守卫（`last_event_at <= now`）会把整次收尾静默丢掉,而 end 是**唯一没有自愈**的
     /// 转换,丢一次卡片就永远活着。误杀方向有自愈:resume 复活走 revive_for_resume/
     /// revive_if_ended,新活动走 revive_if_ended_running。last_event_at 取 MAX 防时钟倒退。
-    /// 对话界面重新打开时换了新的原生会话 id（原会话没交换过回合、CLI 没存下来，只能新开）：
-    /// 同一行改指新 id，左侧仍是这一行。新 id 已被别的行占用时报错，不并行。
-    pub fn rebind_session_id(&self, session_id: i64, new_cc_session_id: &str) -> Result<(), StoreError> {
-        self.conn.execute(
-            "UPDATE sessions SET cc_session_id=?2 WHERE id=?1",
-            rusqlite::params![session_id, new_cc_session_id],
-        )?;
-        Ok(())
-    }
-
     pub fn end_session(&self, session_id: i64, now_ms: i64) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE sessions SET status = 'ended', pending_review = NULL, pid = NULL, \
                  ended_at = ?1, last_event_at = MAX(last_event_at, ?1) WHERE id = ?2",
             rusqlite::params![now_ms, session_id],
         )?;
+        Ok(())
+    }
+
+    /// 跨服务商分叉与未存盘的空会话重开都可能换原生 id。会话行与按原生 id 查的上下文一起换，
+    /// 否则换完会话仍在，底栏的用量却空了。新 id 已被占用时整笔回滚。
+    pub fn rebind_session_id(&self, session_id: i64, new_cc_session_id: &str) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE session_context SET cc_session_id=?2 WHERE cc_session_id=(
+                 SELECT cc_session_id FROM sessions WHERE id=?1)",
+            rusqlite::params![session_id, new_cc_session_id],
+        )?;
+        tx.execute(
+            "UPDATE sessions SET cc_session_id=?2 WHERE id=?1",
+            rusqlite::params![session_id, new_cc_session_id],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1784,6 +1801,7 @@ impl Store {
 
     /// 接续链成对写入的事务体（调用方持有事务）：set_session_lineage 与 supersede_session 共用。
     fn link_lineage_in_tx(&self, new_sid: i64, old_sid: i64) -> Result<(), StoreError> {
+        self.delegate_check_replacement(old_sid)?;
         let claimed = self.conn.execute(
             "UPDATE sessions SET superseded_by = ?1 \
              WHERE id = ?2 AND superseded_by IS NULL",
@@ -1819,6 +1837,18 @@ impl Store {
         new_sid: i64,
         now_ms: i64,
     ) -> Result<(), StoreError> {
+        self.supersede_session_with_args(old_sid, new_sid, now_ms, None)
+    }
+
+    /// 对话里的 /clear 会起新进程，切账号时启动参数可能已变。把实际生效的存档与接续链
+    /// 一起写入，避免旧账号的模型被复制回来。终端原进程换段仍沿用旧存档。
+    pub fn supersede_session_with_args(
+        &self,
+        old_sid: i64,
+        new_sid: i64,
+        now_ms: i64,
+        launch_args: Option<&str>,
+    ) -> Result<(), StoreError> {
         if new_sid == old_sid {
             return Err(StoreError::InvalidInput(
                 "接续链不允许自环（new_sid == old_sid）".into(),
@@ -1843,7 +1873,9 @@ impl Store {
                 .optional()?
                 .flatten())
         };
-        if let Some(old) = args(old_sid)? {
+        if let Some(launch_args) = launch_args {
+            self.set_session_launch_args(new_sid, launch_args)?;
+        } else if let Some(old) = args(old_sid)? {
             let new_cleared = args(new_sid)?.is_some_and(|json| has_cleared_marker(&json));
             let merged = match serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&old) {
                 Ok(mut map) => {
@@ -1963,6 +1995,17 @@ impl Store {
         now_ms: i64,
     ) -> Result<(), StoreError> {
         let tx = self.conn.unchecked_transaction()?;
+        Self::set_profile_in(&tx, session_id, profile, now_ms)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn set_profile_in(
+        tx: &rusqlite::Transaction<'_>,
+        session_id: i64,
+        profile: Option<&str>,
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
         let row = tx.query_row(
             "SELECT profile, started_at FROM sessions WHERE id = ?1",
             [session_id],
@@ -1985,7 +2028,6 @@ impl Store {
             "UPDATE sessions SET profile = ?1 WHERE id = ?2",
             rusqlite::params![profile, session_id],
         )?;
-        tx.commit()?;
         Ok(())
     }
 
@@ -2900,6 +2942,17 @@ mod profile_rehome_tests {
         assert_eq!(store.rehome_profile_sessions("claude", "account").unwrap(), 0);
         assert!(store.profile_sessions_since("claude", "account", 0).unwrap().is_empty(), "历史里的旧账号改成了默认账号");
         assert_eq!(store.session_profile(b).unwrap().as_deref(), Some("account"), "别家同名账号不动");
+    }
+
+    #[test]
+    fn account_handoff_keeps_context_on_the_same_row() {
+        let store = Store::open_in_memory().unwrap();
+        let project = store.upsert_project_by_root("C:/root", "root", 100).unwrap();
+        let (sid, _) = store.start_session(project, "before", 100).unwrap();
+        store.set_session_context("before", Some(18), Some(1000), Some("demo"), 101).unwrap();
+        store.rebind_session_id(sid, "after").unwrap();
+        assert_eq!(store.session_context("after").unwrap().used_pct, Some(18));
+        assert_eq!(store.find_session_id_pub("after").unwrap(), Some(sid));
     }
 
     /// 按账号统计 token 用的会话清单：只要这一家、这个账号、窗口内有动静的。

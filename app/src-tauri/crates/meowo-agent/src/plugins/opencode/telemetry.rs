@@ -11,12 +11,12 @@ use crate::transcript::ChatItem;
 use crate::{
     caps::{HookContext, StopOutputs, TelemetryCap, TodoSnapshot},
     transcript::{
-        CompactionDetail, ToolDetail, ToolFacts, ToolKind, TranscriptEvent, TranscriptInfo,
+        CompactionDetail, SubagentOutcome, SubagentSpec, ToolDetail, ToolFacts, ToolKind, TranscriptEvent, TranscriptInfo,
         TranscriptParser, TranscriptSpec, TurnError,
     },
 };
 
-use super::store;
+use super::{store, subagents::SUBAGENTS};
 
 pub static TELEMETRY: OpencodeTelemetry = OpencodeTelemetry;
 pub static TRANSCRIPT: OpencodeTranscript = OpencodeTranscript;
@@ -122,6 +122,15 @@ impl TranscriptSpec for OpencodeTranscript {
         store::materialize(session_id)
     }
 
+    fn resolve_transcript_for_installation(
+        &self,
+        installation: &crate::Installation,
+        _cwd: Option<&str>,
+        session_id: &str,
+    ) -> Option<std::path::PathBuf> {
+        store::materialize_for_installation(session_id, installation)
+    }
+
     /// opencode 自己用小模型起的标题（库里 session.title）。2026-11 起采用（用户定：各家都用
     /// agent 自己起的标题，同 Claude 的 ai-title）；还没起好时是「New session - 时间」，不采。
     fn resolve_title(&self, _: Option<&str>, _: Option<&str>, session_id: &str) -> Option<String> {
@@ -134,6 +143,10 @@ impl TranscriptSpec for OpencodeTranscript {
 
     fn supports_chat(&self) -> bool {
         true
+    }
+
+    fn subagents(&self) -> Option<&'static dyn SubagentSpec> {
+        Some(&SUBAGENTS)
     }
 
     fn locates_by_export(&self) -> bool {
@@ -157,14 +170,14 @@ impl TranscriptSpec for OpencodeTranscript {
 }
 
 /// epoch 毫秒 → ISO-8601 UTC（`ChatItem.timestamp` 与 claude 同形）。
-fn iso_from_ms(ms: i64) -> String {
+pub(super) fn iso_from_ms(ms: i64) -> String {
     let secs = crate::codec::unix_to_iso8601(ms.div_euclid(1000));
     let millis = ms.rem_euclid(1000);
     // unix_to_iso8601 输出以 `Z` 结尾，把毫秒插在它前面。
     format!("{}.{millis:03}Z", secs.trim_end_matches('Z'))
 }
 
-fn parse_line(line: &str) -> Vec<TranscriptEvent> {
+pub(super) fn parse_line(line: &str) -> Vec<TranscriptEvent> {
     let Ok(value) = serde_json::from_str::<Value>(line) else {
         return Vec::new();
     };
@@ -179,10 +192,16 @@ fn parse_line(line: &str) -> Vec<TranscriptEvent> {
                 .get("summary")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            match value.get("part") {
-                Some(part) => part_events(key, part, timestamp, summary),
-                None => Vec::new(),
+            let Some(part) = value.get("part") else { return Vec::new() };
+            let start = value.get("start").and_then(Value::as_str);
+            let mut events = part_events(start.unwrap_or(key), part, timestamp, summary);
+            // 预发调用与最终回执各出现一次。没有分段标记的历史记录仍是一行两条事件。
+            if start.is_some() {
+                events.retain(|event| matches!(event, TranscriptEvent::ToolCall { .. }));
+            } else if flag(&value, "result") {
+                events.retain(|event| matches!(event, TranscriptEvent::ToolResult { .. }));
             }
+            events
         }
         Some("error") => error_events(msg, timestamp, value.get("error")),
         _ => Vec::new(),
@@ -316,6 +335,7 @@ fn tool_events(key: &str, part: &Value, timestamp: Option<String>) -> Vec<Transc
     let call_id = part
         .get("callID")
         .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| key.to_string());
     let state = part.get("state");
@@ -330,20 +350,24 @@ fn tool_events(key: &str, part: &Value, timestamp: Option<String>) -> Vec<Transc
         .filter(|t| !t.is_empty());
     let image_call = (name == OPENCODE_SEND_IMAGE)
         .then(|| crate::images::send_image_call(input.unwrap_or(&Value::Null)));
+    let (kind, detail) = native_tool(&name, input.unwrap_or(&Value::Null));
     let (summary, detail) = match image_call {
         Some((_, summary, detail)) => (summary, detail),
-        None => (tool_summary(&name, input, title), tool_detail(&name, input)),
+        None => (tool_summary(&name, input, title), detail),
     };
+    let subagent = SUBAGENTS.detect_call(&name, input);
+    let delegation = subagent.is_some();
     let call = TranscriptEvent::ToolCall {
         id: call_id.clone(),
         timestamp: timestamp.clone(),
-        kind: tool_kind(&name),
+        kind,
         summary,
         detail,
         name: crate::images::canonical_meowo_tool(&name, OPENCODE_MEOWO_PREFIX),
-        subagent: None,
+        subagent,
         plan: None,
     };
+    let exit_code = state.and_then(super::tool_exit_code);
     let (text, is_error, interrupted) = match status {
         "completed" => {
             let mut text = state
@@ -357,7 +381,7 @@ fn tool_events(key: &str, part: &Value, timestamp: Option<String>) -> Vec<Transc
                 }
                 text.push_str(&line);
             }
-            (text, false, false)
+            (text, kind == ToolKind::Run && exit_code.is_some_and(|c| c != 0), false)
         }
         "error" => {
             let error = state
@@ -366,7 +390,7 @@ fn tool_events(key: &str, part: &Value, timestamp: Option<String>) -> Vec<Transc
                 .unwrap_or_default();
             // 用户按 Esc 时，正在跑的工具以 error 收场，文案固定是这一句（本机 3 次中断都是）。
             // 它是被打断，不是失败：不标红，由前端显示「已中断」。
-            if error == "Tool execution aborted" {
+            if super::tool_aborted(error) {
                 (String::new(), false, true)
             } else {
                 (error.to_string(), true, false)
@@ -392,20 +416,35 @@ fn tool_events(key: &str, part: &Value, timestamp: Option<String>) -> Vec<Transc
             tool_call_id: Some(call_id),
             text,
             is_error,
-            subagent: None,
+            subagent: delegation.then_some(SubagentOutcome {
+                running: 0,
+                completed: u32::from(!is_error && !interrupted),
+                failed: u32::from(is_error),
+                background_running: false,
+                task_id: None,
+                interrupted,
+            }),
             patch: None,
             facts: ToolFacts {
                 interrupted,
-                // 命令的退出码（store::slim_part 留下的 `metadata.exit`）：状态 completed 不等于成功，
-                // 非零退出码由前端标出来（回复末尾的检查段据此判「没通过」）。
-                exit_code: state
-                    .and_then(|s| s.pointer("/metadata/exit"))
-                    .and_then(Value::as_i64)
-                    .map(|code| code.clamp(i32::MIN as i64, i32::MAX as i64) as i32),
+                exit_code: exit_code.map(|code| code.clamp(i32::MIN as i64, i32::MAX as i64) as i32),
                 ..ToolFacts::default()
             },
         },
     ]
+}
+
+/// 同一份原生 part 在终端历史、对话事件与旧日志里采用相同的工具类型和详情上限。
+pub fn native_tool(name: &str, input: &Value) -> (ToolKind, Option<ToolDetail>) {
+    let lower = name.to_ascii_lowercase();
+    let canonical = match lower.as_str() {
+        "execute" | "shell" => "bash",
+        "read_file" => "read",
+        "apply_patch" => "patch",
+        "search" => "grep",
+        name => name,
+    };
+    (tool_kind(canonical), tool_detail(canonical, Some(input)))
 }
 
 /// opencode 内置工具 → 语义类别（工具名取自 1.19.x 实测落库的 `part.tool`）。
@@ -748,6 +787,18 @@ mod tests {
         let summary = json!({"kind": "part", "msg": "m", "key": "p", "summary": true,
             "part": {"type": "text", "text": "压缩摘要"}});
         assert!(parse_chat_items(&summary.to_string()).is_empty());
+    }
+
+    #[test]
+    fn command_parity_exit_survives_storage_and_replay() {
+        for key in ["exit", "exitCode"] {
+            let part = super::super::store::slim_part_for_test(json!({"type":"tool","tool":"bash","callID":"c",
+                "state":{"status":"completed","input":{"command":"exit 7"},"output":"failed","metadata":{key:7}}}));
+            let line = json!({"kind":"part","msg":"m","key":"p","time":5,"part":part}).to_string();
+            assert!(matches!(parse_chat_items(&line).as_slice(), [_, ChatItem::ToolResult {
+                exit_code: Some(7), is_error: true, interrupted: false, ..
+            }]));
+        }
     }
 
     #[test]

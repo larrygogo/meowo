@@ -42,4 +42,20 @@ describe("useShowWhenReady", () => {
     expect(vi.mocked(invoke)).not.toHaveBeenCalled();
     expect(showMock).not.toHaveBeenCalled();
   });
+
+  it("重新显示已隐藏的灵动岛时，即使还没有动画帧也能恢复，取消后不再显示", () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("requestAnimationFrame", () => 1);
+      const { rerender } = renderHook((ready) => useShowWhenReady({ focus: false, ready }), { initialProps: true });
+      rerender(false);
+      vi.advanceTimersByTime(500);
+      expect(invoke).not.toHaveBeenCalled();
+      rerender(true);
+      vi.advanceTimersByTime(500);
+      expect(invoke).toHaveBeenCalledExactlyOnceWith("show_sticker");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

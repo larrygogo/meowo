@@ -131,7 +131,7 @@ impl Store {
         slots.sort_unstable();
         for (id, slot) in ids.iter().zip(slots) {
             self.conn.execute(
-                "UPDATE prompt_queue SET position = ?3, updated_at = ?4 WHERE session_id = ?1 AND id = ?2",
+                "UPDATE prompt_queue SET position = ?3, updated_at = MAX(updated_at, ?4) WHERE session_id = ?1 AND id = ?2",
                 rusqlite::params![session_id, id, slot, now_ms],
             )?;
         }
@@ -141,7 +141,7 @@ impl Store {
 
     pub fn edit_queued_prompt(&self, session_id: i64, id: i64, draft_json: &str, now_ms: i64) -> Result<bool, StoreError> {
         let changed = self.conn.execute(
-            "UPDATE prompt_queue SET draft_json = ?3, updated_at = ?4 WHERE session_id = ?1 AND id = ?2 AND state IN ('held', 'paused')",
+            "UPDATE prompt_queue SET draft_json = ?3, updated_at = MAX(updated_at, ?4) WHERE session_id = ?1 AND id = ?2 AND state IN ('held', 'paused')",
             rusqlite::params![session_id, id, draft_json, now_ms],
         )?;
         Ok(changed == 1)
@@ -162,7 +162,7 @@ impl Store {
     /// 看不到 paused 的行，也不会误发。返回改了几条。
     pub fn pause_queued_prompts(&self, session_id: i64, now_ms: i64) -> Result<usize, StoreError> {
         Ok(self.conn.execute(
-            "UPDATE prompt_queue SET state = 'paused', updated_at = ?2 WHERE session_id = ?1 AND state = 'held'",
+            "UPDATE prompt_queue SET state = 'paused', updated_at = MAX(updated_at, ?2) WHERE session_id = ?1 AND state = 'held'",
             rusqlite::params![session_id, now_ms],
         )?)
     }
@@ -170,24 +170,38 @@ impl Store {
     /// 用户要接着发：paused 的放回 held，按原来的先后自动发出。返回改了几条。
     pub fn release_queued_prompts(&self, session_id: i64, now_ms: i64) -> Result<usize, StoreError> {
         Ok(self.conn.execute(
-            "UPDATE prompt_queue SET state = 'held', updated_at = ?2 WHERE session_id = ?1 AND state = 'paused'",
+            "UPDATE prompt_queue SET state = 'held', updated_at = MAX(updated_at, ?2) WHERE session_id = ?1 AND state = 'paused'",
             rusqlite::params![session_id, now_ms],
         )?)
     }
 
     /// 两个客户端可同时看到 held；只有完成这次状态迁移的一方可以写 CLI。paused 的领不走。
+    // 回执用领取时的 updated_at 识别这一轮。同毫秒重试或系统时钟回拨，也要与上次领取区分开。
     pub fn claim_batch(&self, session_id: i64, now_ms: i64) -> Result<Vec<QueuedPrompt>, StoreError> {
+        self.claim_batch_inner(session_id, now_ms, false)
+    }
+
+    /// 只有「中断并处理」可以领走暂停的行。放行和领取不能隔一次手机往返，
+    /// 否则另一端会先自动领走一条，或者整批领取失败后剩余消息无人看管地续发。
+    pub fn claim_after_interrupt(&self, session_id: i64, now_ms: i64) -> Result<Vec<QueuedPrompt>, StoreError> {
+        self.claim_batch_inner(session_id, now_ms, true)
+    }
+
+    fn claim_batch_inner(&self, session_id: i64, now_ms: i64, resume: bool) -> Result<Vec<QueuedPrompt>, StoreError> {
         let tx = crate::store::ImmediateTx::begin(&self.conn)?;
+        if resume {
+            self.release_queued_prompts(session_id, now_ms)?;
+        }
         let mut items = self.queued_prompts(session_id)?;
         if items.iter().any(|item| item.state == "delivering") {
             return Ok(Vec::new());
         }
         items.retain(|item| item.state == "held");
-        self.conn.execute("UPDATE prompt_queue SET state='delivering', updated_at=?2 WHERE session_id=?1 AND state='held'", [session_id, now_ms])?;
+        self.conn.execute("UPDATE prompt_queue SET state='delivering', updated_at=MAX(updated_at + 1, ?2) WHERE session_id=?1 AND state='held'", [session_id, now_ms])?;
         tx.commit()?;
         for item in &mut items {
             item.state = "delivering".into();
-            item.updated_at = now_ms;
+            item.updated_at = now_ms.max(item.updated_at + 1);
         }
         Ok(items)
     }
@@ -196,7 +210,7 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "UPDATE prompt_queue SET state = 'delivering', updated_at = ?3 WHERE session_id = ?1 AND id = ?2 AND state = 'held'
+                "UPDATE prompt_queue SET state = 'delivering', updated_at = MAX(updated_at + 1, ?3) WHERE session_id = ?1 AND id = ?2 AND state = 'held'
                  AND NOT EXISTS (SELECT 1 FROM prompt_queue WHERE session_id=?1 AND state='delivering')
                  RETURNING id, session_id, draft_json, state, created_at, updated_at",
                 rusqlite::params![session_id, id, now_ms],
@@ -205,18 +219,31 @@ impl Store {
             .optional()?)
     }
 
-    pub fn finish_prompt_delivery(&self, session_id: i64, id: i64, delivered: bool, now_ms: i64) -> Result<bool, StoreError> {
+    /// 旧客户端没有传领取时间，仍按消息编号结算。新客户端的迟到回执不能覆盖下一次领取。
+    pub fn finish_prompt_delivery(
+        &self, session_id: i64, id: i64, delivered: bool, claimed_at: Option<i64>, now_ms: i64,
+    ) -> Result<bool, StoreError> {
         let state = if delivered { "delivered" } else { "failed" };
         let changed = self.conn.execute(
-            "UPDATE prompt_queue SET state = ?3, updated_at = ?4 WHERE session_id = ?1 AND id = ?2 AND state = 'delivering'",
-            rusqlite::params![session_id, id, state, now_ms],
+            "UPDATE prompt_queue SET state = ?3, updated_at = MAX(updated_at, ?4) WHERE session_id = ?1 AND id = ?2 AND state = 'delivering'
+             AND (?5 IS NULL OR updated_at = ?5)",
+            rusqlite::params![session_id, id, state, now_ms, claimed_at],
         )?;
         Ok(changed == 1)
     }
 
+    /// 一批草稿合成一次请求，结算也在同一个事务中完成。上游调用期间不持有数据库锁。
+    pub fn finish_claimed_prompts(&self, items: &[QueuedPrompt], delivered: bool, now_ms: i64) -> Result<(), StoreError> {
+        let tx = crate::store::ImmediateTx::begin(&self.conn)?;
+        for item in items {
+            self.finish_prompt_delivery(item.session_id, item.id, delivered, Some(item.updated_at), now_ms)?;
+        }
+        tx.commit()
+    }
+
     pub fn retry_queued_prompt(&self, session_id: i64, id: i64, now_ms: i64) -> Result<bool, StoreError> {
         let changed = self.conn.execute(
-            "UPDATE prompt_queue SET state = 'held', updated_at = ?3 WHERE session_id = ?1 AND id = ?2 AND state = 'failed'",
+            "UPDATE prompt_queue SET state = 'held', updated_at = MAX(updated_at, ?3) WHERE session_id = ?1 AND id = ?2 AND state = 'failed'",
             rusqlite::params![session_id, id, now_ms],
         )?;
         Ok(changed == 1)
@@ -240,6 +267,49 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_batch_claim_keeps_paused_messages_safe_and_ordered() {
+        let store = Store::open_in_memory().unwrap();
+        let first = store.enqueue_prompt(7, "first", 100).unwrap();
+        let second = store.enqueue_prompt(7, "second", 100).unwrap();
+        store.reorder_queued_prompts(7, &[second.id, first.id], 101).unwrap();
+        store.pause_queued_prompts(7, 102).unwrap();
+        assert!(store.claim_batch(7, 103).unwrap().is_empty());
+        let other = store.enqueue_prompt(7, "busy", 103).unwrap();
+        let busy = store.claim_queued_prompt(7, other.id, 104).unwrap().unwrap();
+        assert!(store.claim_after_interrupt(7, 105).unwrap().is_empty());
+        assert_eq!(store.queued_prompt(7, first.id).unwrap().unwrap().state, "paused");
+        store.finish_prompt_delivery(7, busy.id, true, Some(busy.updated_at), 106).unwrap();
+        let tail = store.enqueue_prompt(7, "tail", 107).unwrap();
+        let claimed = store.claim_after_interrupt(7, 100).unwrap();
+        assert_eq!(claimed.iter().map(|i| i.id).collect::<Vec<_>>(), [second.id, first.id, tail.id]);
+        for item in claimed {
+            assert_eq!(item.state, "delivering");
+            assert_eq!(store.queued_prompt(7, item.id).unwrap().unwrap(), item);
+            assert!(store.claim_queued_prompt(7, item.id, 108).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn late_receipt_cannot_settle_a_reclaimed_message() {
+        let store = Store::open_in_memory().unwrap();
+        for batch in [false, true] {
+            let item = store.enqueue_prompt(7, "same", 100).unwrap();
+            let old = store.claim_queued_prompt(7, item.id, 101).unwrap().unwrap();
+            assert!(store.finish_prompt_delivery(7, item.id, false, Some(old.updated_at), 101).unwrap());
+            assert!(store.retry_queued_prompt(7, item.id, 101).unwrap());
+            let current = if batch {
+                store.claim_batch(7, 101).unwrap().remove(0)
+            } else {
+                store.claim_queued_prompt(7, item.id, 102).unwrap().unwrap()
+            };
+            // 手机的第一次回执丢了。电脑重试后，原手机把先前的结算又发了一次。
+            assert_ne!(old.updated_at, current.updated_at);
+            assert!(!store.finish_prompt_delivery(7, old.id, false, Some(old.updated_at), 102).unwrap());
+            assert!(store.finish_prompt_delivery(7, current.id, true, Some(current.updated_at), 103).unwrap());
+        }
+    }
 
     #[test]
     fn held_back_prompts_go_before_queued_ones_in_send_order() {
@@ -331,7 +401,7 @@ mod tests {
         assert!(!store.cancel_queued_prompt(7, first.id, 104).unwrap());
         assert!(store.cancel_queued_prompt(7, second.id, 104).unwrap());
         assert!(store.claim_queued_prompt(7, second.id, 105).unwrap().is_none());
-        assert!(store.finish_prompt_delivery(7, first.id, true, 106).unwrap());
+        assert!(store.finish_prompt_delivery(7, first.id, true, None, 106).unwrap());
         assert!(store.queued_prompts(7).unwrap().is_empty());
     }
 
@@ -340,7 +410,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let item = store.enqueue_prompt(9, "draft", 100).unwrap();
         store.claim_queued_prompt(9, item.id, 101).unwrap();
-        assert!(store.finish_prompt_delivery(9, item.id, false, 102).unwrap());
+        assert!(store.finish_prompt_delivery(9, item.id, false, None, 102).unwrap());
         assert_eq!(store.queued_prompts(9).unwrap()[0].state, "failed");
         assert!(store.retry_queued_prompt(9, item.id, 103).unwrap());
         assert!(store.claim_queued_prompt(9, item.id, 104).unwrap().is_some());
@@ -353,7 +423,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let item = store.enqueue_prompt(10, "draft", 100).unwrap();
         store.claim_queued_prompt(10, item.id, 101).unwrap();
-        store.finish_prompt_delivery(10, item.id, false, 102).unwrap();
+        store.finish_prompt_delivery(10, item.id, false, None, 102).unwrap();
         assert!(store.cancel_queued_prompt(10, item.id, 103).unwrap());
         assert!(store.queued_prompts(10).unwrap().is_empty());
         assert!(!store.retry_queued_prompt(10, item.id, 104).unwrap());
@@ -448,7 +518,7 @@ mod restart_tests {
         assert!(store.claim_queued_prompt(-1, item.id, 2).unwrap().is_none());
         let failed = store.enqueue_prompt(-1, "failed before restart", 3).unwrap();
         store.claim_queued_prompt(-1, failed.id, 4).unwrap();
-        store.finish_prompt_delivery(-1, failed.id, false, 5).unwrap();
+        store.finish_prompt_delivery(-1, failed.id, false, None, 5).unwrap();
         store.recover_prompt_deliveries().unwrap();
         store.move_queued_prompts(-1, 100).unwrap();
         assert!(store.queued_prompt(100, failed.id).unwrap().is_none());

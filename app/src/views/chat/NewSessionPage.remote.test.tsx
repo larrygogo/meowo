@@ -42,10 +42,10 @@ describe("手机新建会话页", () => {
     ]);
     render(<NewSessionPage prefill={{ cwd: "C:/work/web-app" }} onLaunched={vi.fn()} onClose={vi.fn()} />);
     const model = await screen.findByTestId("nsp-option-model");
-    await waitFor(() => expect(model.textContent).toContain("m-a"));
+    await waitFor(() => expect(model.textContent).toContain("M A"));
     fireEvent.click(model.querySelector("button") ?? model);
-    fireEvent.click(await screen.findByRole("menuitem", { name: /m-b/ }));
-    expect(model.textContent).toContain("m-b");
+    fireEvent.click(await screen.findByRole("menuitem", { name: /M B/ }));
+    expect(model.textContent).toContain("M B");
     fireEvent.click(screen.getByTestId("nsp-send"));
     await waitFor(() => expect(api.newSession).toHaveBeenCalledWith(expect.any(String), "claude", expect.objectContaining({ model: "m-b", relay_profile: "acc" })));
   });

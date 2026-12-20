@@ -79,6 +79,7 @@ fn request(db: &Path, payload: &str) -> HookRequest {
         payload: payload.into(),
         db: db.to_string_lossy().into(),
         profile: Some("work".into()),
+        resume_token: None,
         owner_pid: Some(std::process::id()),
     }
 }

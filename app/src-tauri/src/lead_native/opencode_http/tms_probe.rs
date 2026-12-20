@@ -966,28 +966,29 @@ fn tms_probe_opencode() {
             && after_defaults.choices.get("agent").map(String::as_str) == Some("plan"),
         json!({"before": format!("{before_defaults:?}"), "after": format!("{after_defaults:?}")}),
     );
-    // 项目级 opencode.json 覆盖全局（research §7 合并层）。
+    // 项目覆盖全局，但显式 OPENCODE_CONFIG_DIR 的优先级更高（1.19.6 debug config）。
     std::fs::write(cwd.join("opencode.json"), json!({"model": "fake/fake-model-3"}).to_string()).unwrap();
-    let project_defaults = plugin.launch_defaults(&[], Some(&cwd));
+    let project_defaults = plugin.launch_defaults(&[("OPENCODE_CONFIG_DIR".into(), String::new())], Some(&cwd));
     run.check(
         "8_launch_defaults_project_layer",
         project_defaults.model.as_deref() == Some("fake/fake-model-3"),
         json!(format!("{project_defaults:?}")),
     );
-    // 账号环境（profile env_of）给了另一个 OPENCODE_CONFIG_DIR 时，默认值读哪一份（只记录）。
+    // 账号环境覆盖宿主环境和项目模型。
     let other = home.join("other-config");
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join("opencode.json"), json!({"model": "other/profile-model"}).to_string()).unwrap();
-    let _ = std::fs::remove_file(cwd.join("opencode.json"));
     let profile_defaults = plugin.launch_defaults(
         &[("OPENCODE_CONFIG_DIR".into(), other.to_string_lossy().into_owned())],
         Some(&cwd),
     );
-    run.result.insert(
-        "note_profileEnvDefaults".into(),
-        json!({"envConfigDir": "other-config(model=other/profile-model)", "got": format!("{profile_defaults:?}"),
-               "honorsProfileEnv": profile_defaults.model.as_deref() == Some("other/profile-model")}),
+    run.check(
+        "8_launch_defaults_profile_env",
+        profile_defaults.model.as_deref() == Some("other/profile-model")
+            && !profile_defaults.choices.contains_key("agent"),
+        json!(format!("{profile_defaults:?}")),
     );
+    let _ = std::fs::remove_file(cwd.join("opencode.json"));
 
     run.result
         .insert("elapsedMs".into(), json!(started.elapsed().as_millis()));

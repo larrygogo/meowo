@@ -1224,6 +1224,17 @@ mod tests {
         assert!(!det.visible, "审批表单在屏时绝不能给出可见 idle 证据");
     }
 
+    /// 2.1.352 隔离终端 /model 实拍，取消后仍停在原模型。
+    #[test]
+    fn claude_model_picker_save_holds_only_with_menu() {
+        let footer = "  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel";
+        for (title, expected) in [("  Select model", true), ("  Edit settings", false)] {
+            let s = snap(&[title, "  ◐ Medium effort (default) ←/→ to adjust", footer]);
+            assert_eq!(matches!(evaluate("claude", &s),
+                Some(Evaluation::Hold { rule_id: "model_picker_menu" })), expected);
+        }
+    }
+
     /// transcript 覆盖层 → Hold，不改状态。
     #[test]
     fn transcript_viewer_holds_state() {

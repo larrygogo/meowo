@@ -294,7 +294,7 @@ describe("新建会话表单（新建页）", () => {
     await waitFor(() => expect(pill("nsp-option-model").disabled).toBe(true));
     expect(pill("nsp-option-model").getAttribute("data-tip")).toBe(zh.newSession.relayPinnedModel("claude-sonnet-5"));
     // 按钮上写的是实际要跑的模型，不是 CLI 配置里的默认模型。
-    expect(pill("nsp-option-model").textContent).toContain("claude-sonnet-5");
+    expect(pill("nsp-option-model").textContent).toContain("Claude Sonnet 5");
     // 权限档不被 relay 置灰。
     expect(pill("nsp-option-permission").disabled).toBe(false);
     fireEvent.click(screen.getByTestId("nsp-send"));
@@ -312,11 +312,11 @@ describe("新建会话表单（新建页）", () => {
     await screen.findByTestId("nsp-option-model");
     await waitFor(() => expect(pill("nsp-option-model").disabled).toBe(false));
     expect(pill("nsp-option-model").getAttribute("data-tip")).toBe(zh.newSession.relayAccountModel);
-    expect(pill("nsp-option-model").textContent).toContain("m-a");
+    expect(pill("nsp-option-model").textContent).toContain("M A");
     fireEvent.click(pill("nsp-option-model"));
-    fireEvent.click(await screen.findByRole("menuitem", { name: /m-b/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /M B/ }));
     await waitFor(() => expect(api.setApiProfileModel).toHaveBeenCalledWith("claude", "acc", "m-b"));
-    await waitFor(() => expect(pill("nsp-option-model").textContent).toContain("m-b"));
+    await waitFor(() => expect(pill("nsp-option-model").textContent).toContain("M B"));
     fireEvent.click(screen.getByTestId("nsp-send"));
     await waitFor(() => expect(api.newSession).toHaveBeenCalled());
     expect(api.newSession.mock.calls[0][2]).not.toHaveProperty("model");
@@ -330,7 +330,7 @@ describe("新建会话表单（新建页）", () => {
     api.getAccounts.mockResolvedValue([{ provider: "codex", account: {}, api_profile_id: "self", pinned_model: "astra", api_models: ["astra", "other"] }]);
     api.newSession.mockResolvedValue(-7);
     renderPage();
-    await waitFor(() => expect(pill("nsp-option-model").textContent).toContain("astra · XHigh"));
+    await waitFor(() => expect(pill("nsp-option-model").textContent).toContain("Astra · XHigh"));
     fireEvent.click(pill("nsp-option-model"));
     expect(screen.getByRole("radio", { name: "XHigh" }).getAttribute("aria-checked")).toBe("true");
     fireEvent.click(screen.getByRole("radio", { name: "High" }));
@@ -341,6 +341,21 @@ describe("新建会话表单（新建页）", () => {
     expect(localStorage.getItem("meowo-launch-selections")).not.toContain("effort");
   });
 
+  it("中转展示匹配的模型名，旧思考档不适用时按模型默认档启动", async () => {
+    api.listAgents.mockResolvedValue(descriptors(["codex"]));
+    api.getSettings.mockResolvedValue({ default_agent: "codex", agent_launch: { codex: { args: "-c model_reasoning_effort=persistent" } } });
+    api.agentLaunchDefaults.mockResolvedValue({ model: null, choices: {}, reasoning_levels: ["low", "medium", "high", "persistent"] });
+    api.agentModelCatalog.mockResolvedValue([
+      { id: "openai/gpt-5.5", label: "GPT-5.5", relay: true, efforts: ["low", "medium", "high"], default_effort: "medium" },
+    ]);
+    api.getAccounts.mockResolvedValue([{ provider: "codex", account: {}, pinned_model: "openai/gpt-5.5" }]);
+    api.newSession.mockResolvedValue(-7);
+    renderPage();
+    await waitFor(() => expect(pill("nsp-option-model").textContent).toBe("GPT-5.5 · Medium"));
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith(normalizePath(DIR), "codex", expect.objectContaining({ effort: "medium" })));
+  });
+
   it("只提供固定模型时仍可打开菜单，按模型限制档位，沿用默认不写覆盖", async () => {
     api.listAgents.mockResolvedValue(descriptors(["codex"]));
     api.getSettings.mockResolvedValue({ default_agent: "codex" });
@@ -349,12 +364,12 @@ describe("新建会话表单（新建页）", () => {
     api.getAccounts.mockResolvedValue([{ provider: "codex", account: {}, pinned_model: "astra" }]);
     api.newSession.mockResolvedValue(-7);
     renderPage();
-    await waitFor(() => expect(pill("nsp-option-model").textContent).toBe("astra · High"));
+    await waitFor(() => expect(pill("nsp-option-model").textContent).toBe("Astra · High"));
     fireEvent.click(pill("nsp-option-model"));
     expect(screen.getAllByRole("radio")).toHaveLength(2);
     fireEvent.keyDown(screen.getByRole("radio", { name: "High" }), { key: "ArrowLeft" });
     expect(document.activeElement).toBe(screen.getByRole("radio", { name: "Low" }));
-    expect(pill("nsp-option-model").textContent).toBe("astra · Low");
+    expect(pill("nsp-option-model").textContent).toBe("Astra · Low");
     fireEvent.click(screen.getByRole("radio", { name: "High" }));
     fireEvent.click(screen.getByTestId("nsp-send"));
     await waitFor(() => expect(api.newSession).toHaveBeenCalled());

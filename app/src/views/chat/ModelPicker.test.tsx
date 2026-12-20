@@ -60,4 +60,10 @@ describe("ModelPicker 模型市场", () => {
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "Escape" });
     expect(props.onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("模型市场里的原始 ID 也使用统一展示名", () => {
+    renderPicker({ items: [{ id: "gpt-6.3-astra", label: "gpt-6.3-astra", provider: "codex" }], current: "GPT-6.3-Astra", currentProvider: "codex" });
+    expect(screen.getByRole("menuitem", { name: "GPT-6.3-Astra" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "gpt-6.3-astra" })).toBeNull();
+  });
 });

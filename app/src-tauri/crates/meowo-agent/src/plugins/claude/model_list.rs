@@ -75,7 +75,20 @@ pub(super) fn parse(output: &str) -> Vec<crate::ModelCatalogEntry> {
             .map(str::trim)
             .filter(|label| !label.is_empty())
             .unwrap_or(id);
-        entries.push(crate::ModelCatalogEntry::new(id, label));
+        let mut entry = crate::ModelCatalogEntry::new(id, label);
+        // 历史对话没有实时握手。2026-12-19 本机 list_models 与握手一样会给每个型号单独的档位。
+        if model["supportsEffort"] != false {
+            entry.efforts = model["supportedEffortLevels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .filter(|level| !level.is_empty())
+                .take(16)
+                .map(str::to_owned)
+                .collect();
+        }
+        entries.push(entry);
     }
     if let Some(name) = default_label {
         if let Some(entry) = entries.iter_mut().find(|entry| entry.label == name) {
@@ -124,6 +137,19 @@ mod tests {
         let reply = r#"{"type":"control_response","response":{"subtype":"error","error":"Unknown subtype"}}"#;
         assert!(parse(reply).is_empty());
         assert!(parse("not json\n").is_empty());
+    }
+
+    #[test]
+    fn retains_only_supported_effort_levels_for_each_model() {
+        let reply = serde_json::json!({"type":"control_response","response":{"response":{"models":[
+            {"value":"opus","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"]},
+            {"value":"custom","supportsEffort":false,"supportedEffortLevels":["low","high"]},
+            {"value":"other"}
+        ]}}});
+        let entries = parse(&reply.to_string());
+        assert_eq!(entries[0].efforts, ["low", "medium", "high", "xhigh", "max"]);
+        assert!(entries[1].efforts.is_empty());
+        assert!(entries[2].efforts.is_empty());
     }
 
     #[test]

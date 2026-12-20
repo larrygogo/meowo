@@ -263,6 +263,37 @@ describe("有意移除的项：哪个分区都没有，搜也搜不到", () => {
   }
 });
 
+describe("灵动岛显隐", () => {
+  it("搜隐藏灵动岛可以关闭，再打开时保留样式和提醒，系统通知仍可用", async () => {
+    const { unmount } = render(<About />);
+    const input = await screen.findByPlaceholderText(zh.settings.searchPlaceholder);
+    fireEvent.change(input, { target: { value: "隐藏灵动岛" } });
+    const toggle = await screen.findByRole("switch", { name: "显示灵动岛" });
+    expect(shown(toggle)).toBe(true);
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    const alerts = fieldValue("island_alerts");
+    const style = fieldValue("island_compact");
+    await act(async () => { fireEvent.click(toggle); });
+    await waitFor(() => expect(fieldValue("island_visible")).toBe("false"));
+    // demo 不发跨窗广播。关掉设置再打开，确认通知页读到的是保存后的偏好。
+    unmount();
+    render(<About />);
+    navTo("notify");
+    const alertSwitch = (col: string) =>
+      screen.getByRole<HTMLButtonElement>("switch", { name: `${col} · ${k.approval}` });
+    await waitFor(() => expect(alertSwitch(zh.settings.notifyColIsland).disabled).toBe(true));
+    expect(alertSwitch(zh.settings.notifyColSystem).disabled).toBe(false);
+    navTo("appearance");
+    const restore = screen.getByRole("switch", { name: "显示灵动岛" });
+    await waitFor(() => expect(restore.getAttribute("aria-checked")).toBe("false"));
+    expect(rowIn("appearance", zh.settings.islandCompact)).toBeNull();
+    await act(async () => { fireEvent.click(restore); });
+    await waitFor(() => expect(fieldValue("island_visible")).toBe("true"));
+    expect(fieldValue("island_alerts")).toBe(alerts);
+    expect(fieldValue("island_compact")).toBe(style);
+  });
+});
+
 describe("分区结构", () => {
   it("导航 11 项分四组：AI 能力（Agent、AI 提供商账号）→ 初始设置 → 界面 → 其他", async () => {
     render(<About />);

@@ -6,19 +6,20 @@ import type { useMenuPopup } from "../../views/menu";
 
 export type MenuPosition = Pick<ReturnType<typeof useMenuPopup>, "menuRef" | "pos">;
 
-export function ChoiceMenu({ phone, title, onClose, position, quick, label, children }: {
+export function ChoiceMenu({ phone, title, onClose, position, quick, label, phoneFooter, children }: {
   phone: boolean;
   title: string;
   onClose: () => void;
   position?: MenuPosition;
   quick?: boolean;
   label?: string;
+  phoneFooter?: ReactNode;
   children: ReactNode;
 }) {
   // 新建页按可用空间翻转。四边都显式指定，避免对话页的贴底样式把浮层拉高。
   const fixed = phone ? undefined : position;
   return (
-    <SheetOnPhone phone={phone} title={title} onClose={onClose} ownsEscape={false}>
+    <SheetOnPhone phone={phone} title={title} onClose={onClose} ownsEscape={false} footer={phoneFooter}>
       <div
         ref={fixed?.menuRef}
         role="menu"

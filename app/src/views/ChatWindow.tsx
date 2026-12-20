@@ -40,7 +40,7 @@ import { agentDynamicModeChoices, type DynamicModeChoice } from "../api";
 import { useTypingRedirect } from "./chat/typingRedirect";
 import { pullRequestUrlsOfSteps, sessionPullRequestUrls } from "./chat/sessionPrs";
 import { liveToolActivity, runningActivityView, useCliStatusStore } from "./chat/RunningBar";
-import { currentPresetId } from "./chat/modelLabels";
+import { currentPresetId, modelDisplayLabel } from "./chat/modelLabels";
 import { requestRestarts, useSessionSettings, type TerminalAction } from "./chat/useSessionSettings";
 import { launchChoiceName, launchChoiceSub, screenShowsAny } from "./chat/modeChoices";
 import { peekSessionMeta } from "./chat/historyCache";
@@ -104,6 +104,7 @@ import { useTerminalViewTitleItems } from "../features/terminalView/titleBarItem
 import { useSessionView } from "../features/terminalView/useSessionView";
 import { useMainPages } from "./chat/useMainPages";
 import { ConversationView } from "../features/conversation/ConversationView";
+import { DelegationEditors } from "../features/delegation/DelegationEditors";
 import { ChatSidebarToggle, ChatWindowShell } from "../features/chatShell/ChatWindowShell";
 import { resolveChatPanes, useChatShellLayout, useRemoteSessionHistory } from "../features/chatShell/useChatShell";
 import { addMenuComposeItem } from "../features/composer/composeBarItems";
@@ -431,6 +432,9 @@ export function ChatWindow() {
   // 切入设置页前快照对话滚动区与侧栏列表滚动位置，返回主界面时精确还原（display:none 会清空 scrollTop）。
   const savedChatScrollTopRef = useRef<number | null>(null);
   const savedSidebarScrollTopRef = useRef<number | null>(null);
+  // 对话页按会话保留阅读位置。ChatSessionPage 按 sessionId 重建，子会话往返不能依赖
+  // DOM 自己保存 scrollTop，因此由窗口级 ref 记录并传入每个页面实例。
+  const chatSessionScrollPositionsRef = useRef(new Map<number, number>());
   // 窗口级快捷键与它们开合的弹层（区内搜索、命令面板、快捷键速查表）：features/commands/useWindowShortcuts。
   // 两个监听必须排在下方 useTypingRedirect 之前注册（? 先被速查表拦下，不当正文）。
   const {
@@ -781,8 +785,14 @@ export function ChatWindow() {
   // 回合头署名。useMemo 保引用稳定:Transcript 是 memo 组件,每次渲染换新对象会让它白 memo。
   const agentDisplayName = currentAgentDescriptor?.display_name ?? provider ?? null;
   const transcriptAgent = useMemo<TranscriptAgent | null>(
-    () => (provider && agentDisplayName ? { provider, name: agentDisplayName, model: history?.model || null } : null),
-    [provider, agentDisplayName, history?.model],
+    () => (provider && agentDisplayName ? {
+      provider,
+      name: agentDisplayName,
+      model: modelDisplayLabel(history?.model,
+        modelCatalog.find((entry) => entry.id === history?.model)?.label
+          ?? modelPresets.find((preset) => preset.id === history?.model)?.label) || null,
+    } : null),
+    [provider, agentDisplayName, history?.model, modelCatalog, modelPresets],
   );
   const welcomeCommands = (chatUi?.slash_commands ?? []).map((command) => command.name);
   // 往输入框里插东西的入口（「+」菜单、面板「添加到对话」「交给 agent」、引用、建议回复、检查卡、起手句）见 useComposerDraft。
@@ -886,7 +896,9 @@ export function ChatWindow() {
       void cycleToMode(dimension, value, control.cycle_input, control.screen_markers ?? []);
       return true;
     },
-    modelLabel: (id) => modelCatalog.find((entry) => entry.id === id)?.label ?? id,
+    modelLabel: (id) => modelDisplayLabel(id,
+      modelCatalog.find((entry) => entry.id === id)?.label
+        ?? modelPresets.find((preset) => preset.id === id)?.label),
   });
   deferTerminalRef.current = (action, label) => sessionSettings.request({
     label,
@@ -1383,7 +1395,7 @@ export function ChatWindow() {
     ...useTerminalViewTitleItems({
       terminalOn: view === "terminal",
       onToggleTerminal: chatPage || cliView ? undefined : () => { const next = view === "terminal" ? "chat" : "terminal"; rememberViewPref(next); setView(next); },
-      continueInTerminal: chatPage && chatUi?.fork ? { busy: forkingToTerminal, run: () => void forkToTerminal() } : undefined,
+      continueInTerminal: chatPage && !history?.coordinator && chatUi?.fork ? { busy: forkingToTerminal, run: () => void forkToTerminal() } : undefined,
       continueInChat: cliView && supportsChat && sessionId > 0 ? { busy: continuingInChat, run: () => void runContinueInChat() } : undefined,
     }),
     ...usePanelTitleItems({
@@ -1421,7 +1433,9 @@ export function ChatWindow() {
     } : null}
     shortcuts={shortcutsOpen ? { onClose: () => setShortcutsOpen(false) } : null}
     modelMarket={modelMarketOpen ? {
-      items: modelPickerItems, current: history?.model ?? undefined, currentProvider: provider ?? undefined,
+      items: modelPickerItems,
+      current: modelDisplayLabel(history?.model, modelPickerItems.find((item) => item.id === history?.model)?.label) || undefined,
+      currentProvider: provider ?? undefined,
       onSelect: onModelPick, onClose: () => setModelMarketOpen(false),
     } : null}
   >
@@ -1558,6 +1572,7 @@ export function ChatWindow() {
         )}
         items={titleItems}
       />
+      <DelegationEditors>
       <ConversationView
         chatPage={chatPage}
         chatPageProps={{
@@ -1576,8 +1591,10 @@ export function ChatWindow() {
           dirGone: dirGone && history ? <footer className="chat-compose is-dir-gone">{supersededGate ?? dirGoneGate}</footer> : null,
           superseded: dirGone ? null : supersededGate,
           onReset: (id) => resetTo(id),
+          onSelectSession: selectSession,
+          scrollPositions: chatSessionScrollPositionsRef,
           onFork: forkCurrent,
-          onForkToTerminal: () => void forkToTerminal(),
+          onForkToTerminal: history?.coordinator ? undefined : () => void forkToTerminal(),
           onResume: () => { if (provider) requestSidebarAgentFilter({ provider, name: agentDisplayName ?? provider }); focusSidebarSearch(); },
           onUsage: () => { if (provider) openAgentUsage(provider); },
           onNewSession: () => void openNewSessionWindow({ cwd: dirGone ? dirGoneOrigin : cwd, provider }).catch(() => {}),
@@ -1667,6 +1684,7 @@ export function ChatWindow() {
         terminalApproval={{ present: !!approval, timedOut: approvalTimedOut, countdown: approvalCountdown }}
         copyNotice={copyNotice}
       />
+      </DelegationEditors>
       {/* Kimi ChatDock：workbar pill + 向上弹出的面板 + composer，整体作为底部 dock。 */}
       {!chatPage && chatShown && sessionId !== 0 && (
         <div className="chat-dock">

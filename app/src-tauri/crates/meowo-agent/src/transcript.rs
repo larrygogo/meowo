@@ -89,6 +89,8 @@ impl PolledPaths {
 
 /// 一条待读取的子任务侧车流。
 pub struct SubagentStream {
+    /// 多次调用共用一条导出流时，只读本次调用的毫秒区间（导出行的 time 字段）。
+    pub time_window_ms: Option<std::ops::Range<i64>>,
     /// 分支标签（kimi 的 `agent-3`）；单发委派可为 None。
     pub label: Option<String>,
     /// 归一化状态 `running` / `completed` / `failed`；provider 未留下信号时为 None。
@@ -424,11 +426,19 @@ pub struct TurnError {
     pub fingerprint: String,
 }
 
+/// 开始一轮时实际使用的设置。档位缺失时不能沿用前一轮的值。
+#[derive(Debug, Clone, PartialEq)]
+pub struct TurnModel {
+    pub model: String,
+    pub effort: Option<String>,
+}
+
 /// 单次扫 transcript 的产物：标题、错误与上下文已用量。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TranscriptInfo {
     pub title: Option<String>,
     pub last_reply_model: Option<String>,
+    pub turn_model: Option<TurnModel>,
     pub error: Option<TurnError>,
     /// 最近一条带 usage 的 assistant 回合的「上下文已用 token 数」
     /// = input + cache_creation + cache_read + output。无 usage 时为 None。
@@ -747,6 +757,13 @@ impl TranscriptParser for ChatOnlyParser {
     }
 }
 
+/// 父日志明确记录的子线程结局。没有对应记录的线程仍待确认。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadEnd {
+    Completed,
+    Interrupted,
+}
+
 /// 子任务（subagent）能力：agent 支持把工作委派给子 agent，并把子 agent 的过程记在
 /// **主 transcript 之外的侧车流**里时声明它。
 ///
@@ -806,6 +823,16 @@ pub trait SubagentSpec: Sync {
     fn streams_for_threads(&self, _main_transcript: Option<&Path>, _thread_ids: &[String]) -> Vec<SubagentStream> {
         Vec::new()
     }
+
+    /// 部分插件会复用子线程，需用派发调用区分每一次执行的结局。
+    fn streams_for_delegation(&self, main: Option<&Path>, ids: &[String], _call: Option<&str>) -> Vec<SubagentStream> {
+        self.streams_for_threads(main, ids)
+    }
+
+    /// 父日志有按子线程发出的独立结束通知时，按编号确认。没有这种事件的插件仍查调用回执和侧车。
+    fn thread_ends(&self, _text: &str) -> Option<std::collections::HashMap<String, ThreadEnd>> {
+        None
+    }
 }
 
 /// 某 agent 的 transcript 规格：定位文件 + 解析标题 + 产出增量解析器。
@@ -820,6 +847,28 @@ pub trait TranscriptSpec: Sync {
         cwd: Option<&str>,
         session_id: &str,
     ) -> Option<PathBuf>;
+    /// 交接只读会话所属账号。同一个会话可能同时存在于多个账号，不能按全局修改时间选。
+    fn resolve_transcript_for_installation(
+        &self,
+        _installation: &crate::Installation,
+        cwd: Option<&str>,
+        session_id: &str,
+    ) -> Option<PathBuf> {
+        self.resolve_transcript_path(None, cwd, session_id)
+    }
+
+    /// 跨账号恢复需要 CLI 原生文件。空列表表示未在本机找到，已找到但历史不完整则报错。
+    /// 大多数 Agent 只有一份正文，分页历史由插件按依赖顺序列出各段。
+    fn resume_files(
+        &self,
+        _source_dir: Option<&Path>,
+        session_id: &str,
+    ) -> Result<Vec<PathBuf>, String> {
+        Ok(self
+            .resolve_transcript_path(None, None, session_id)
+            .into_iter()
+            .collect())
+    }
     /// 高频轮询（看板/侧栏每 ~2s 一次刷新）专用的定位：允许实现对「找不到」做短期负缓存，
     /// 代价是文件后来出现时最多晚一个 TTL 才被发现。默认等同 [`Self::resolve_transcript_path`]
     /// （不缓存）。一次性动作（恢复、接续、交接）必须走原方法——它们要的是此刻的真相。
@@ -970,8 +1019,16 @@ pub(crate) fn transcript_reset(
 /// 展开是一次同步 IPC，不能让一次点击拖住窗口。超限时读尾部——子任务的结论在末尾。
 const SUBAGENT_STREAM_LIMIT: u64 = 4 * 1024 * 1024;
 
-/// 读一条侧车流的全部消息。超限时读尾部——子任务的结论在末尾。
-fn read_stream(subagents: &dyn SubagentSpec, path: &Path) -> Option<Vec<ChatItem>> {
+/// 只对具备调用时间边界的导出流核对时间，独立侧车沿用原始解析路径。
+fn in_window(line: &str, window: Option<&std::ops::Range<i64>>) -> bool {
+    let Some(window) = window else { return true };
+    #[derive(serde::Deserialize)]
+    struct Stamp { time: i64 }
+    serde_json::from_str::<Stamp>(line).is_ok_and(|stamp| window.contains(&stamp.time))
+}
+
+/// 读一条侧车流的全部消息。超限时读尾部，子任务的结论在末尾。
+fn read_stream(subagents: &dyn SubagentSpec, path: &Path, window: Option<&std::ops::Range<i64>>) -> Option<Vec<ChatItem>> {
     use std::io::{Read, Seek, SeekFrom};
     let mut file = std::fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
@@ -992,6 +1049,7 @@ fn read_stream(subagents: &dyn SubagentSpec, path: &Path) -> Option<Vec<ChatItem
     let start = subagents.own_start(&lines).min(lines.len());
     let mut items: Vec<ChatItem> = lines[start..]
         .iter()
+        .filter(|line| in_window(line, window))
         .flat_map(|line| subagents.parse_stream_line(line))
         .map(ChatItem::from)
         .collect();
@@ -1020,17 +1078,21 @@ pub fn read_subagent_chat(
 
 /// 按子线程 id 读子任务时间线（对话日志里的委派，见 [`SubagentSpec::streams_for_threads`]）。按需调用。
 pub fn read_subagent_threads(spec: &dyn TranscriptSpec, main_transcript: Option<&Path>, thread_ids: &[String]) -> Vec<SubagentRun> {
+    read_subagent_delegation(spec, main_transcript, thread_ids, None)
+}
+
+pub fn read_subagent_delegation(spec: &dyn TranscriptSpec, main_transcript: Option<&Path>, thread_ids: &[String], call: Option<&str>) -> Vec<SubagentRun> {
     let Some(subagents) = spec.subagents() else {
         return Vec::new();
     };
-    runs_of(subagents, subagents.streams_for_threads(main_transcript, thread_ids), None)
+    runs_of(subagents, subagents.streams_for_delegation(main_transcript, thread_ids, call), None)
 }
 
 fn runs_of(subagents: &dyn SubagentSpec, streams: Vec<SubagentStream>, tool_use_id: Option<&str>) -> Vec<SubagentRun> {
     streams
         .into_iter()
         .filter_map(|stream| {
-            let mut items = read_stream(subagents, &stream.path)?;
+            let mut items = read_stream(subagents, &stream.path, stream.time_window_ms.as_ref())?;
             if let Some(id) = tool_use_id {
                 items.retain(|item| !is_inherited_launch(item, id));
             }
@@ -1087,17 +1149,34 @@ pub fn probe_subagent_threads(
     main_transcript: Option<&Path>,
     thread_ids: &[String],
 ) -> Option<SubagentProbeDto> {
+    probe_subagent_delegation(spec, main_transcript, thread_ids, None)
+}
+
+pub fn probe_subagent_delegation(
+    spec: &dyn TranscriptSpec,
+    main_transcript: Option<&Path>,
+    thread_ids: &[String],
+    call: Option<&str>,
+) -> Option<SubagentProbeDto> {
     let subagents = spec.subagents()?;
-    probe_streams(subagents, subagents.streams_for_threads(main_transcript, thread_ids))
+    let streams = subagents.streams_for_delegation(main_transcript, thread_ids, call);
+    let missing = streams.len() < thread_ids.iter().collect::<std::collections::HashSet<_>>().len();
+    let mut probe = probe_streams(subagents, streams)?;
+    // 并发委派先拿到全部 id，侧车可能还没全部落盘。只看到已经收工的几条不能判整批已结束。
+    if missing && probe.status != "running" {
+        probe.status = "unknown".to_owned();
+        probe.finished_at = None;
+    }
+    Some(probe)
 }
 
 /// 读「当前一步」时只看侧车尾部这么多字节：最近一次工具调用一定在末尾附近，不为它整读大文件。
 const STEP_TAIL_BYTES: u64 = 64 * 1024;
 
 /// 侧车流里最近的一次工具调用（还在跑的子任务此刻在做的一步）。只读尾部窗口，按需调用。
-fn last_step(subagents: &dyn SubagentSpec, path: &Path) -> Option<SubagentStepDto> {
+fn last_step(subagents: &dyn SubagentSpec, stream: &SubagentStream) -> Option<SubagentStepDto> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(path).ok()?;
+    let mut file = std::fs::File::open(&stream.path).ok()?;
     let len = file.metadata().ok()?.len();
     let cut = len > STEP_TAIL_BYTES;
     if cut {
@@ -1109,6 +1188,7 @@ fn last_step(subagents: &dyn SubagentSpec, path: &Path) -> Option<SubagentStepDt
     // 从中间切入时首行多半是半条 JSON，丢掉。
     let lines = text.lines().skip(usize::from(cut));
     lines
+        .filter(|line| in_window(line, stream.time_window_ms.as_ref()))
         .flat_map(|line| subagents.parse_stream_line(line))
         .map(ChatItem::from)
         .filter_map(|item| match item {
@@ -1179,7 +1259,7 @@ fn probe_streams(subagents: &dyn SubagentSpec, streams: Vec<SubagentStream>) -> 
             .iter()
             .rev()
             .filter(|stream| !matches!(stream.status.as_deref(), Some("completed" | "failed")))
-            .find_map(|stream| last_step(subagents, &stream.path))
+            .find_map(|stream| last_step(subagents, stream))
     } else {
         None
     };
@@ -2828,18 +2908,21 @@ mod tests {
         fn locate_streams(&self, _: &Path, _: &str) -> Vec<SubagentStream> {
             vec![
                 SubagentStream {
+                    time_window_ms: None,
                     label: Some("agent-1".into()),
                     status: Some("completed".into()),
                     finished_at: Some("2026-08-28T08:00:00Z".into()),
                     path: PathBuf::new(),
                 },
                 SubagentStream {
+                    time_window_ms: None,
                     label: Some("agent-2".into()),
                     status: Some("running".into()),
                     finished_at: None,
                     path: PathBuf::new(),
                 },
                 SubagentStream {
+                    time_window_ms: None,
                     label: Some("agent-3".into()),
                     status: None,
                     finished_at: Some("2026-08-28T08:05:00Z".into()),
@@ -4350,7 +4433,7 @@ mod tests {
         let main_texts = texts(&read_chat_delta(spec, &main, 0, None).items);
         assert!(main_texts.iter().all(|t| !t.contains(forged)), "{main_texts:?}");
         let stream = write_tmp("forge_sub", &format!("{line}\n"));
-        let sub = read_stream(spec.subagents().unwrap(), &stream).unwrap();
+        let sub = read_stream(spec.subagents().unwrap(), &stream, None).unwrap();
         let sub_texts = texts(&sub);
         assert!(!sub_texts.is_empty());
         assert!(sub_texts.iter().all(|t| !t.contains(forged) && t.contains("[Image source: //attacker/s/x.png]")), "{sub_texts:?}");

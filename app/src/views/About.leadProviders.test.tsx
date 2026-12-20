@@ -19,6 +19,27 @@ beforeEach(() => { api.leadProviderInstallations.mockResolvedValue([row("codex")
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 describe("Lead 按 Provider / 账号独立安装", () => {
+  it("默认账号装过 Lead 不代表当前账号已安装，切换后按真实账号标记", async () => {
+    api.leadProviderInstallations.mockResolvedValue([
+      row("kimi", { managed: true, installed: true, automaticContinue: true }),
+      row("kimi", { profileId: "work", profileName: "工作" }),
+    ]);
+    const { rerender } = render(<LeadProviderRows activeProfiles={{ kimi: "work" }} />);
+    const active = (await screen.findByText("当前账号")).closest(".row");
+    expect(active?.textContent).toContain("kimi · 工作");
+    expect(active?.textContent).toContain(zh.settings.leadNotInstalled);
+    expect(screen.getByText(/用 Lead/)).toBeTruthy();
+    rerender(<LeadProviderRows activeProfiles={{}} />);
+    const fallback = screen.getByText("当前账号").closest(".row");
+    expect(fallback?.textContent).toContain("kimi · 默认账号");
+    expect(fallback?.textContent).toContain("终端");
+  });
+
+  it("共享目录账号说明无法单装的原因", () => {
+    expect(formatBackendError("lead/shared_profile", "zh")).toContain("共用默认目录");
+    expect(formatBackendError("lead/shared_profile", "en")).toContain("default directory");
+  });
+
   it("StrictMode重新挂载后旧查询晚到不能覆盖本轮安装状态", async () => {
     let oldResult!: (rows: LeadProviderInstallationDto[]) => void;
     let currentResult!: (rows: LeadProviderInstallationDto[]) => void;
@@ -69,7 +90,7 @@ describe("Lead 按 Provider / 账号独立安装", () => {
     expect(api.setLeadProviderEnabled).toHaveBeenCalledWith("codex", "work", true);
     finish(row("codex", { profileId: "work", profileName: "工作", managed: true, installed: true }));
     expect(await screen.findByRole("button", { name: `${zh.settings.leadUninstall} codex · 工作` })).toBeTruthy();
-    expect(screen.getByRole("button", { name: `${zh.settings.leadInstall} codex` })).toBeTruthy();
+    expect(screen.getByRole("button", { name: `${zh.settings.leadInstall} codex · 默认账号` })).toBeTruthy();
   });
 
   it("安装失败显示双语错误，保留原状态，允许重试", async () => {

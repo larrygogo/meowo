@@ -6,6 +6,7 @@
 //! chat（对话窗命令）、restart（重启、接管与恢复启动）。
 
 use crate::proc::*;
+use crate::delegation::coordinator;
 use crate::session_command::is_safe_id;
 use crate::settings::load_settings;
 use crate::watch::emit_board_changed;
@@ -158,35 +159,15 @@ pub(crate) fn can_resume_elsewhere(provider: &str) -> bool {
         .is_some_and(|agent| agent.resume_elsewhere().is_some() && !agent.resume_args().is_empty())
 }
 
-/// 在终端里恢复了，这条会话从此是终端会话：去掉对话标记，之后「恢复」不再回到对话。
-/// 只在真正恢复这条会话时调；分叉（另起一条新会话）不动原会话的形态。
-#[cfg(any(target_os = "windows", target_os = "macos"))]
-fn drop_chat_marker(sid: i64) {
-    let Ok(store) = open_store(&db_path()) else {
-        return;
-    };
-    let mut selections: std::collections::HashMap<String, String> = store
-        .session_launch_args(sid)
-        .ok()
-        .flatten()
-        .and_then(|json| serde_json::from_str(&json).ok())
-        .unwrap_or_default();
-    if selections.remove(CHAT_SESSION_MARKER).is_some() {
-        if let Ok(json) = serde_json::to_string(&selections) {
-            let _ = store.set_session_launch_args(sid, &json);
-        }
-    }
-}
-
 /// 把会话的启动选项拼回恢复 argv：读存的选择 map（sessions.launch_args，claim 时落库），
 /// 合并本次接管的覆盖（用户在恢复时改权限模式），按插件声明表现场翻译成 flag。
-/// 覆盖非空时把合并结果写回——本次选择成为会话新的持久形态，之后的恢复自动沿用；
+/// 本次主会话接通后才把合并结果写回，之后的恢复自动沿用；
 /// 这也覆盖「当年不是以跳过权限新建、恢复时想切过去」的场景（存量会话同样适用）。
 ///
 /// 权限模式等选项是**启动参数**而非会话状态——不回放的话，每次 resume/接管重启的
 /// 进程都会重置成 CLI 默认（实拍反馈「每次接管权限模式都会变」）。
 /// 插入点在 launch 前缀之后、resume 子命令之前，与首次启动的参数次序一致。
-/// 读库/解析失败一律静默跳过：回放是增强，不能因此拦掉恢复本身。
+/// 无法读取原账号与选项时返回 None。恢复入口需要这份快照，分叉入口只取参数。
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 fn splice_stored_launch_args(
     resume: &mut Vec<String>,
@@ -194,25 +175,30 @@ fn splice_stored_launch_args(
     sid: i64,
     target_profile: Option<&str>,
     overrides: Option<&std::collections::HashMap<String, String>>,
-) {
-    let Some(agent) = meowo_agent::resolve(Some(provider)) else {
-        return;
-    };
-    let Ok(store) = open_store(&db_path()) else {
-        return;
-    };
-    let mut selections: std::collections::HashMap<String, String> = store
-        .session_launch_args(sid)
-        .ok()
-        .flatten()
-        .and_then(|json| serde_json::from_str(&json).ok())
+) -> Option<meowo_store::ResumeArchive> {
+    let agent = meowo_agent::resolve(Some(provider))?;
+    let store = open_store(&db_path()).ok()?;
+    let mut archive = store.resume_archive(sid, target_profile).ok()?;
+    let mut selections: std::collections::HashMap<String, String> = archive.args
+        .as_deref()
+        .and_then(|json| serde_json::from_str(json).ok())
         .unwrap_or_default();
+    let original = selections.clone();
     if let Some(over) = overrides.filter(|o| !o.is_empty()) {
         for (option, choice) in over {
             selections.insert(option.clone(), choice.clone());
         }
-        if let Ok(json) = serde_json::to_string(&selections) {
-            let _ = store.set_session_launch_args(sid, &json);
+    }
+    let explicit_model = overrides.is_some_and(|o| o.contains_key("model"));
+    if !explicit_model {
+        if let Ok(header) = store.session_header(sid) {
+            prepare_resume_model(
+                agent,
+                archive.profile.as_deref(),
+                target_profile,
+                header.cwd.as_deref().map(std::path::Path::new),
+                &mut selections,
+            );
         }
     }
     // 用运行时观测校正存档的模型档：用户在**终端里**手动 /model 切换不经 GUI，存档
@@ -220,7 +206,7 @@ fn splice_stored_launch_args(
     // 观测源是 statusline 上报的 session_context（display_name + 精确窗口大小），只做
     // 保守推断，认不出就保持存档——见 [`corrected_model_choice`]。本次接管带显式覆盖
     // 时用户刚亲手选过，观测不再插手。
-    if overrides.is_none_or(|o| !o.contains_key("model")) {
+    if !explicit_model {
         if let Some(stored) = selections.get("model").cloned() {
             let observed = store
                 .session_header(sid)
@@ -232,9 +218,6 @@ fn splice_stored_launch_args(
                 {
                     if next != stored {
                         selections.insert("model".into(), next);
-                        if let Ok(json) = serde_json::to_string(&selections) {
-                            let _ = store.set_session_launch_args(sid, &json);
-                        }
                     }
                 }
             }
@@ -246,15 +229,17 @@ fn splice_stored_launch_args(
     } else {
         stored_args(agent, &store, sid, &selections, target_profile)
     };
-    if args.is_empty() {
-        return;
-    }
     // resume argv = launch 前缀 + resume 子命令 + 会话 id（registry::resume_argv 的构造）。
     let sub_len = agent.resume_args().len();
     let insert_at = resume.len().saturating_sub(sub_len + 1);
     for (offset, arg) in args.into_iter().enumerate() {
         resume.insert(insert_at + offset, arg);
     }
+    selections.remove(CHAT_SESSION_MARKER);
+    if selections != original {
+        archive.next_args = Some(serde_json::to_string(&selections).ok()?);
+    }
+    Some(archive)
 }
 
 /// 存档里的启动选项翻成参数（含压缩时机）。
@@ -462,6 +447,7 @@ pub(crate) async fn new_session_inner(
                 agent.chat_protocol().and_then(|p| p.min_version()),
                 crate::acp::chat_cli_version(agent).as_deref(),
             );
+        coordinator::prepare(&provider, chat, &mut selections)?;
         // 用户填的启动参数里的权限、工具名单、系统提示参数：对话会话剥掉，终端会话以用户的为准。
         let mut argv = if chat {
             crate::agent_launch::chat_session_argv(agent, &selections)
@@ -485,6 +471,10 @@ pub(crate) async fn new_session_inner(
         prepare_launch_profile(&provider, active_profile.as_deref(), &dir);
         if chat {
             let sid = crate::acp::start(app, broker, &provider, &argv, &dir, &env, &selections)?;
+            if coordinator::marked(&selections) {
+                // 协调者必须在协议进程接收首句之前完成存档。
+                return Ok(sid);
+            }
             // 选择 map 照终端会话的做法落进 sessions.launch_args：「在终端继续」时
             // splice_stored_launch_args 回放，权限档、模型不会因为转终端变回 CLI 默认。
             // 另记一个对话会话标记：会话结束后「恢复」按这条会话自己的形态走，不看这家现在的设置。
@@ -583,6 +573,8 @@ pub(crate) async fn fork_session(
         let db = state.db_path.clone();
         tauri::async_runtime::spawn_blocking(move || {
             let store = open_store(&db)?;
+            crate::delegation::reject_worker(&store, session_id)?;
+            coordinator::reject(&store, session_id)?;
             let session = store.get_session(session_id).map_err(|e| e.to_string())?;
             let provider = store
                 .session_provider(session_id)

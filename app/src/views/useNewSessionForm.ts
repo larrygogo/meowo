@@ -341,7 +341,9 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
   const model = pinned ?? (modelCatalog.some((item) => item.id === opts.model) ? opts.model : configured);
   const entry = modelCatalog.find((item) => item.id === model);
   const supported = cliDefaults?.reasoning_levels ?? [];
-  const levels = entry?.efforts?.length ? supported.filter((level) => entry.efforts.includes(level)) : supported;
+  const levels = entry?.relay || entry?.efforts?.length
+    ? supported.filter((level) => entry.efforts.includes(level))
+    : supported;
   // 单次改选随模型和账号走，不能混进记住上次权限等选项的本地存储。
   const [effortPick, setEffortPick] = useState<{
     model?: string;
@@ -357,7 +359,10 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
     ? effortPick.level : undefined;
   const launchArgs = launchConfigs?.[provider]?.args;
   const agentDefault = supported.length && launchArgs ? codexEffortArgs(splitArgs(launchArgs) ?? []).level : "";
-  const defaultEffort = agentDefault || cliDefaults?.choices.effort || entry?.default_effort || "";
+  const configuredEffort = agentDefault || cliDefaults?.choices.effort;
+  const defaultEffort = [configuredEffort, entry?.default_effort].find((level) => level && levels.includes(level)) ?? "";
+  // 账号的默认档可能超出当前模型上限，要把实际显示的回退档也传给 CLI。
+  const fallbackEffort = entry?.relay && configuredEffort !== defaultEffort ? defaultEffort : undefined;
   const effort = levels.length ? {
     levels,
     current: picked ?? defaultEffort,
@@ -410,12 +415,17 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
       // 设置还没读回来、用户也没改选时不替用户做主：不传，交给后端按设置定（redteam-1：全局选了 CLI 的人
       // 在设置回来之前点启动，会拿到对话会话）。
       if (surfaceSettings || surfacePick?.provider === provider) sent[CHAT_SESSION_MARKER] = surface;
+      // 旧版保存的角色不能替普通会话授权或改变它的启动方式。
+      delete sent["meowo.coordinator"];
+      delete sent["meowo.coordinatorWrite"];
+      delete sent["meowo.coordinatorCodex"];
       // 模型钉死时界面写的是账号的模型，存着的旧选择不能跟着发出去。
       if (selected) {
         sent.model = selected.model;
         sent.relay_profile = selected.profile;
       } else if (relayPins[provider] !== undefined) delete sent.model;
-      if (picked) sent.effort = picked;
+      const launchEffort = picked ?? fallbackEffort;
+      if (launchEffort) sent.effort = launchEffort;
       else delete sent.effort;
       const tempId = await newSession(dir, provider, sent);
       clearStoredNewSessionDraft();

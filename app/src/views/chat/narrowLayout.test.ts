@@ -32,7 +32,8 @@ describe("主列窄时输入框的模型、权限按钮只留图标", () => {
     expect(metrics).toContain('host.toggleAttribute("data-short", mainHeight > 0 && mainHeight < SHORT_MAIN_HEIGHT * ui)');
   });
   it("只留图标时当前值在悬停提示里：模型名、权限模式的当前档", () => {
-    expect(win).toContain("`${t.chat.switchModel}: ${history.model}`");
+    expect(win).toContain("`${t.chat.switchModel}: ${modelName}`");
+    expect(win).toContain("modelDisplayLabel(history?.model");
     expect(win).toContain("`${options.length > 0 ? t.chat.switchMode : t.chat.cycleMode}: ${value}`");
   });
   it("子任务头窄了先省略「当前一步」，再省略标题；类型不在头上（挪到展开后末尾）", () => {

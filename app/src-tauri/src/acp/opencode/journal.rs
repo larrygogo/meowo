@@ -29,6 +29,8 @@ pub(crate) struct OpencodeJournal {
     msg_roles: HashMap<String, String>,
     /// `part_id` → 角色（`message.part.delta` 靠它分派增量）。
     part_roles: HashMap<String, PartRole>,
+    /// idle 先于 task 终帧时，保留原回合归属，待迟到回执覆盖同一个条目。
+    awaiting: HashMap<String, Out>,
     /// 本宿主已乐观写入的 `message_id`（避免 SSE 回显用户消息时重复）。
     echoed_msgs: HashSet<String>,
     /// 最近一条用户消息 id（供 `/undo` 撤回使用）。
@@ -45,6 +47,7 @@ impl OpencodeJournal {
             asm: Assembler::new("oc"),
             msg_roles: HashMap::new(),
             part_roles: HashMap::new(),
+            awaiting: HashMap::new(),
             echoed_msgs: HashSet::new(),
             last_user_msg_id: None,
             reply_text: String::new(),
@@ -87,13 +90,45 @@ impl OpencodeJournal {
         } else {
             JournalToolState::Interrupted
         };
-        self.asm.apply(TimelineEvent::TurnEnd {
+        let mut out = self.asm.apply(TimelineEvent::TurnEnd {
             turn: None,
             at,
             state,
             open_tools,
             divider: state == JournalTurnState::Interrupted,
-        })
+        });
+        out.extend(self.awaiting.drain().map(|(_, mut item)| {
+            if let JournalBody::ToolCall { state, .. } = &mut item.body {
+                *state = open_tools;
+            }
+            item
+        }));
+        out
+    }
+
+    fn on_idle(&mut self, at: i64) -> (Vec<Out>, bool, Option<String>) {
+        let was_active = self.is_running();
+        self.busy = false;
+        if !was_active {
+            return (Vec::new(), false, None);
+        }
+        // 回合空闲只能确认主回合结束。没有收到终帧的委派沿用原状态，不发布合成的成功回执。
+        let out = self.asm.apply(TimelineEvent::TurnEnd {
+            turn: None,
+            at,
+            state: JournalTurnState::Completed,
+            open_tools: JournalToolState::Completed,
+            divider: false,
+        }).into_iter().filter_map(|mut item| {
+            if let JournalBody::ToolCall { subagent: Some(_), state, .. } = &mut item.body {
+                *state = JournalToolState::Running;
+                self.awaiting.insert(item.id.clone(), item);
+                None
+            } else {
+                Some(item)
+            }
+        }).collect();
+        (out, true, None)
     }
 
     /// 处理一条已过滤为当前会话的 OpenCode SSE 事件，返回 `(日志输出, 回合是否结束, 可选错误原文)`。
@@ -102,23 +137,7 @@ impl OpencodeJournal {
         let props = &ev["properties"];
         match kind {
             "session.status" => self.on_status(&props["status"], at),
-            "session.idle" => {
-                let was_active = self.is_running();
-                self.busy = false;
-                if !was_active {
-                    // OpenCode 收尾会先后推 session.status(idle) 与 session.idle（出错时还会先推 session.error）；
-                    // 没有活跃回合时不再重复报告 ended，避免重复递增 turns 或误收下一轮。
-                    return (Vec::new(), false, None);
-                }
-                let outs = self.asm.apply(TimelineEvent::TurnEnd {
-                    turn: None,
-                    at,
-                    state: JournalTurnState::Completed,
-                    open_tools: JournalToolState::Completed,
-                    divider: false,
-                });
-                (outs, true, None)
-            }
+            "session.idle" => self.on_idle(at),
             "session.error" => {
                 let was_active = self.is_running();
                 self.busy = false;
@@ -173,21 +192,7 @@ impl OpencodeJournal {
                 self.busy = true;
                 (self.ensure_turn_open(at), false, None)
             }
-            "idle" => {
-                let was_active = self.is_running();
-                self.busy = false;
-                if !was_active {
-                    return (Vec::new(), false, None);
-                }
-                let outs = self.asm.apply(TimelineEvent::TurnEnd {
-                    turn: None,
-                    at,
-                    state: JournalTurnState::Completed,
-                    open_tools: JournalToolState::Completed,
-                    divider: false,
-                });
-                (outs, true, None)
-            }
+            "idle" => self.on_idle(at),
             "retry" => {
                 self.busy = true;
                 let mut outs = self.ensure_turn_open(at);
@@ -287,11 +292,29 @@ impl OpencodeJournal {
                 outs
             }
             "tool" => {
+                let id = format!("oc:tool:{pid}");
+                let (mut body, close) = parse_tool_part(pid, part);
+                if let Some(old) = self.awaiting.get(&id) {
+                    if !close {
+                        return Vec::new();
+                    }
+                    let turn_id = old.turn_id.clone();
+                    if let (JournalBody::ToolCall { subagent: Some(prev), .. }, JournalBody::ToolCall { subagent: Some(next), .. })
+                        = (&old.body, &mut body)
+                    {
+                        if next.threads.is_empty() { next.threads.clone_from(&prev.threads); }
+                        if part["callID"].as_str().is_none_or(str::is_empty) { next.call_id.clone_from(&prev.call_id); }
+                    }
+                    self.awaiting.remove(&id);
+                    return vec![Out { id, turn_id, body, now:true }];
+                }
+                if self.asm.is_settled(&id) {
+                    return Vec::new();
+                }
                 let mut outs = self.ensure_turn_open(at);
                 self.part_roles.insert(pid.to_string(), PartRole::Tool);
-                let (body, close) = parse_tool_part(pid, part);
                 outs.extend(self.asm.apply(TimelineEvent::Item {
-                    id: format!("oc:tool:{pid}"),
+                    id,
                     body: Box::new(body),
                     close,
                 }));
@@ -342,20 +365,25 @@ impl OpencodeJournal {
     }
 }
 
+pub(crate) fn fill_delegation(id: &str, body: &mut JournalBody) {
+    let Some(part) = id.strip_prefix("oc:tool:").filter(|p| !p.is_empty()) else { return };
+    let JournalBody::ToolCall { name, tool_kind, subagent, .. } = body else { return };
+    if *tool_kind == ToolKind::Other && name.eq_ignore_ascii_case("task") {
+        *tool_kind = ToolKind::Agent;
+        subagent.get_or_insert_with(|| SubagentLocator { call_id: Some(part.to_owned()), threads: vec![] });
+    }
+}
+
 fn parse_tool_part(pid: &str, part: &Value) -> (JournalBody, bool) {
     let name = part["tool"].as_str().unwrap_or("tool").to_string();
-    let kind = match name.to_ascii_lowercase().as_str() {
-        "bash" | "shell" | "execute" => ToolKind::Run,
-        "read" | "read_file" => ToolKind::Read,
-        "edit" | "write" | "patch" | "apply_patch" => ToolKind::Edit,
-        "glob" | "grep" | "search" => ToolKind::Search,
-        "webfetch" | "websearch" => ToolKind::Web,
-        _ => ToolKind::Other,
-    };
     let st = &part["state"];
+    let (kind, detail) = meowo_agent::plugins::opencode::native_tool(&name, &st["input"]);
     let status = st["status"].as_str().unwrap_or("pending");
+    let exit_code = meowo_agent::plugins::opencode::tool_exit_code(st);
     let (state, close) = match status {
+        "completed" if kind == ToolKind::Run && exit_code.is_some_and(|c| c != 0) => (JournalToolState::Failed, true),
         "completed" => (JournalToolState::Completed, true),
+        "error" if st["error"].as_str().is_some_and(meowo_agent::plugins::opencode::tool_aborted) => (JournalToolState::Interrupted, true),
         "error" => (JournalToolState::Failed, true),
         _ => (JournalToolState::Running, false),
     };
@@ -363,6 +391,7 @@ fn parse_tool_part(pid: &str, part: &Value) -> (JournalBody, bool) {
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
+        .or_else(|| st["input"]["description"].as_str().filter(|s| kind == ToolKind::Agent && !s.trim().is_empty()))
         .map(str::to_string)
         .unwrap_or_else(|| name.clone());
     let input = st
@@ -373,20 +402,18 @@ fn parse_tool_part(pid: &str, part: &Value) -> (JournalBody, bool) {
         .as_str()
         .or_else(|| st["error"].as_str())
         .map(|s| s.chars().take(OUTPUT_MAX_CHARS).collect::<String>());
-    let exit_code = st["metadata"]["exit"].as_i64().or_else(|| st["metadata"]["exitCode"].as_i64());
-    let subagent = st["metadata"]["sessionId"]
-        .as_str()
-        .or_else(|| st["metadata"]["sessionID"].as_str())
-        .filter(|s| !s.is_empty())
-        .map(|sid| SubagentLocator {
-            call_id: Some(part["callID"].as_str().unwrap_or(pid).to_string()),
-            threads: vec![sid.to_string()],
-        });
+    // 普通工具也可能带有会话元数据，不能把任意 sessionId 当子会话打开。
+    let subagent = (kind == ToolKind::Agent).then(|| SubagentLocator {
+        call_id: Some(part["callID"].as_str().filter(|s| !s.is_empty()).unwrap_or(pid).to_string()),
+        threads: ["sessionId", "sessionID"].iter()
+            .filter_map(|k| st["metadata"][*k].as_str().map(str::trim))
+            .find(|s| !s.is_empty()).map(str::to_string).into_iter().collect(),
+    });
     (
         JournalBody::ToolCall {
             name,
             tool_kind: kind,
-            detail: None,
+            detail,
             title,
             input,
             output,
@@ -414,6 +441,66 @@ fn extract_error_msg(err: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn command_parity_nonzero_exit_is_not_success() {
+        for metadata in [json!({"exit":7}), json!({"exitCode":7})] {
+            for (status, expected) in [("running", JournalToolState::Running), ("completed", JournalToolState::Failed),
+                                       ("error", JournalToolState::Interrupted)] {
+                let (body, _) = parse_tool_part("p", &json!({"tool":"bash","state":{"input":{"command":"exit 7"},
+                    "status":status,"metadata":metadata,"error":"Tool execution aborted"}}));
+                assert!(matches!(body, JournalBody::ToolCall { state, exit_code: Some(7), .. } if state == expected));
+            }
+        }
+    }
+
+    #[test]
+    fn opencode_native_tools_keep_the_terminal_details_in_chat() {
+        use meowo_protocol::ipc::ToolDetail;
+        // OpenCode 1.19.6 本机模拟模型产生的五个 part。非零退出也会带 completed。
+        let body = |name: &str, input: Value, exit: Option<i64>| {
+            parse_tool_part("p", &json!({"tool":name, "state":{"status":"completed","input":input,"metadata":{"exit":exit}}})).0
+        };
+        let file = "C:/demo/generated.txt";
+        let write = body("write", json!({"filePath":file,"content":"FIRST_LINE"}), None);
+        assert!(matches!(write, JournalBody::ToolCall { tool_kind: ToolKind::Write,
+            detail: Some(ToolDetail::Write { path, content, lines: 1, .. }), .. } if path==file && content=="FIRST_LINE"));
+        let read = body("read", json!({"filePath":file}), None);
+        assert!(matches!(read, JournalBody::ToolCall { detail: Some(ToolDetail::Read { path, .. }), .. } if path==file));
+        let edit = body("edit", json!({"filePath":file,"oldString":"FIRST_LINE","newString":"SECOND_LINE"}), None);
+        assert!(matches!(edit, JournalBody::ToolCall { detail: Some(ToolDetail::Edit { old, new, .. }), .. }
+            if old=="FIRST_LINE" && new=="SECOND_LINE"));
+        for (cmd, code) in [("echo MEOWO_TOOL_PROBE", 0), ("exit 7", 7)] {
+            let run = body("bash", json!({"command":cmd}), Some(code));
+            assert!(matches!(run, JournalBody::ToolCall { detail: Some(ToolDetail::Command { command, .. }), exit_code: Some(c), .. }
+                if command==cmd && c==code));
+        }
+        let unknown = body("custom", json!({"command":"ignore"}), None);
+        assert!(matches!(unknown, JournalBody::ToolCall { detail: None, tool_kind: ToolKind::Other, .. }));
+    }
+
+    #[test]
+    fn delegation_abort_and_late_receipts_keep_the_original_turn() {
+        let event = |status:&str, error:&str| json!({"type":"message.part.updated","properties":{"part":{
+            "id":"p", "type":"tool","tool":"task","callID":"a",
+            "state":{"status":status,"error":error,"metadata":{"sessionId":"child"}}
+        }}});
+        for idle in [None, Some("session.idle"), Some("session.status")] {
+            let mut j = OpencodeJournal::new();
+            j.on_event(&event("running",""), 1);
+            if let Some(kind) = idle {
+                let (out,_,_) = j.on_event(&json!({"type":kind,"properties":{"status":{"type":"idle"}}}), 2);
+                assert!(!out.iter().any(|o| matches!(o.body, JournalBody::ToolCall {state:JournalToolState::Completed,..})));
+            }
+            let error = if idle.is_none() {"Tool execution aborted"} else {"failed"};
+            let expected = if idle.is_none() {JournalToolState::Interrupted} else {JournalToolState::Failed};
+            let (out,_,_) = j.on_event(&event("error",error), 3);
+            assert!(out.iter().any(|o| o.turn_id.as_deref()==Some("oc-turn-1") &&
+                matches!(o.body, JournalBody::ToolCall {state,..} if state==expected)));
+            assert!(j.on_event(&event("error",error), 4).0.is_empty());
+            assert_eq!(j.is_running(),idle.is_none());
+        }
+    }
 
     #[test]
     fn streams_busy_reasoning_tool_reply_and_idle_cleanly() {

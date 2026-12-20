@@ -142,7 +142,7 @@ pub(crate) fn parse_models(resp: &Value, current_model: Option<&str>, current_ef
                 .as_object()
                 .map(|v| v.keys().take(16).cloned().collect())
                 .unwrap_or_default();
-            models.push(ChatModelDto { id, label, efforts });
+            models.push(ChatModelDto { id, label, efforts, default_effort: None });
             if models.len() >= 200 {
                 break;
             }
@@ -215,13 +215,7 @@ pub(crate) fn build_parts(input: &PromptInput) -> Vec<Value> {
         }
         extra_paths.push(path_str.as_str());
     }
-    let mut text = input.text.trim().to_string();
-    if !extra_paths.is_empty() {
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        text.push_str(&extra_paths.join("\n"));
-    }
+    let text = input.text_with_paths(extra_paths);
     if !text.is_empty() {
         parts.insert(0, json!({"type": "text", "text": text}));
     }

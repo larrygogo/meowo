@@ -2779,7 +2779,7 @@ dependencies = [
 
 [[package]]
 name = "meowo-app"
-version = "0.9.5"
+version = "0.9.7"
 dependencies = [
  "arboard",
  "axum",
@@ -2929,6 +2929,7 @@ dependencies = [
 name = "meowo-store"
 version = "0.1.0"
 dependencies = [
+ "meowo-protocol",
  "rusqlite",
  "serde",
  "serde_json",

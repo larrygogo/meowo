@@ -110,7 +110,14 @@ pub(crate) fn handle(session_id: i64, tool: &str, args: &Value) -> Result<Value,
     if let Err(error) = browser_pane::keep_rendering(app, &panes, id) {
         eprintln!("[browser] 页签 {id} 保持渲染失败：{error}");
     }
-    mark_active(app, &panes, id, session_id, action_of(tool, args));
+    mark_active(
+        app,
+        &panes,
+        id,
+        session_id,
+        generation,
+        action_of(tool, args),
+    )?;
     // 每种工具一开始就点亮光晕。原来只在读快照、鼠标指元素时顺带点亮，运行脚本、按键、等待
     // 这几步不经过它们，提示胶囊写着「运行脚本」页面却是暗的（2026-12-09 用户实拍）。
     // 只发不等：页面卡住时不能让每个工具先白等一轮超时。
@@ -342,7 +349,7 @@ fn pane_for(
     if !open {
         let existing = panes.panes.lock().ok().and_then(|map| {
             map.values()
-                .filter(|info| info.owner == session_id)
+                .filter(|info| info.ready && info.owner == session_id)
                 .map(|info| info.id)
                 .max()
         });
@@ -359,8 +366,11 @@ fn pane_for(
             e
         }
     })?;
-    remember(session_id, info.id);
+    remember(info.owner, info.id);
     announce(app, &info);
+    if info.owner != session_id {
+        return Err("browser_pane/not_found".into());
+    }
     Ok(info.id)
 }
 
@@ -381,9 +391,14 @@ fn close_agent_pane(
     let found = current.and_then(|id| {
         let map = panes.panes.lock().ok()?;
         let info = map.get(&id).filter(|info| info.owner == session_id)?;
-        Some((id, info.operation.clone(), info.agent_paused))
+        Some((
+            id,
+            info.operation.clone(),
+            info.agent_paused,
+            info.agent_generation,
+        ))
     });
-    let Some((id, operation, paused)) = found else {
+    let Some((id, operation, paused, generation)) = found else {
         if let Ok(mut map) = agent_panes().lock() {
             map.remove(&session_id);
         }
@@ -394,9 +409,7 @@ fn close_agent_pane(
     }
     // 等手上的动作做完再关，别在点击、等待的半路把页签拿掉。
     let _operation = operation.lock().map_err(|e| e.to_string())?;
-    if let Ok(mut map) = panes.panes.lock() {
-        map.remove(&id);
-    }
+    remove_agent_pane(panes, session_id, id, generation)?;
     if let Ok(mut map) = agent_panes().lock() {
         map.remove(&session_id);
     }
@@ -409,10 +422,7 @@ fn close_agent_pane(
     if let Ok(mut map) = ref_bases().lock() {
         map.remove(&id);
     }
-    crate::browser_permission::forget(app, id);
-    if let Ok(webview) = browser_pane::webview(app, id) {
-        webview.close().map_err(|e| e.to_string())?;
-    }
+    browser_pane::dispose(app, id)?;
     {
         use tauri::Emitter;
         let _ = app.emit_to(
@@ -422,6 +432,25 @@ fn close_agent_pane(
         );
     }
     Ok("已关闭页签。之后再用 browser_open 会新开一个。".into())
+}
+
+fn remove_agent_pane(
+    panes: &BrowserPanes,
+    session_id: i64,
+    id: u32,
+    generation: u64,
+) -> Result<(), String> {
+    // 等操作锁期间可能已经接管又交还，检查与删除须在同一次加锁里完成。
+    let mut map = panes.panes.lock().map_err(|e| e.to_string())?;
+    let info = map
+        .get(&id)
+        .filter(|info| info.owner == session_id)
+        .ok_or("browser_pane/not_found")?;
+    if !control_is_current(info.agent_paused, info.agent_generation, generation) {
+        return Err(TAKEOVER_ERROR.into());
+    }
+    map.remove(&id);
+    Ok(())
 }
 
 fn remember(session_id: i64, id: u32) {
@@ -463,8 +492,9 @@ fn mark_active(
     panes: &BrowserPanes,
     id: u32,
     session_id: i64,
+    generation: u64,
     action: Option<AgentAction>,
-) {
+) -> Result<(), String> {
     let known = panes
         .panes
         .lock()
@@ -472,17 +502,29 @@ fn mark_active(
         .and_then(|map| map.get(&id).map(|info| info.agent_name.is_some()))
         .unwrap_or(false);
     let name = if known { None } else { agent_name(session_id) };
-    browser_pane::update(app, &panes.panes, id, |info| {
+    // 读会话信息期间用户可能已经接管，写入前在同一临界区核对。
+    let info = {
+        let mut map = panes.panes.lock().map_err(|e| e.to_string())?;
+        let info = map
+            .get_mut(&id)
+            .filter(|info| info.owner == session_id)
+            .ok_or("browser_pane/not_found")?;
+        if !control_is_current(info.agent_paused, info.agent_generation, generation) {
+            return Err(TAKEOVER_ERROR.into());
+        }
         info.agent_active = true;
         info.agent_action = action;
         if name.is_some() {
             info.agent_name = name;
         }
-    });
-    browser_pane::set_agent_input_locked(app, id, true);
+        info.clone()
+    };
+    browser_pane::emit_state(app, &info);
+    browser_pane::sync_agent_input(app, id);
     if let Ok(mut last) = last_used().lock() {
         last.insert(id, Instant::now());
     }
+    Ok(())
 }
 
 /// 会话归哪家 agent，取插件的 usage_name（"Claude" / "Kimi"），提示条和页面里的鼠标标签用。
@@ -634,7 +676,7 @@ fn schedule_idle(app: &tauri::AppHandle, id: u32) {
                 info.agent_active = false;
                 info.agent_action = None;
             });
-            browser_pane::set_agent_input_locked(&app, id, false);
+            browser_pane::sync_agent_input(&app, id);
             // agent 停手了，页面上的 agent 鼠标也淡出。
             let _ = eval(&app, id, "H.hideCursor()");
         }
@@ -706,6 +748,7 @@ fn run(
                 _ => format!("网址无效：{url}"),
             })?;
             let mark = mark_document(app, id);
+            ensure_agent_control(&app.state::<BrowserPanes>(), id, generation)?;
             browser_pane::webview(app, id)?
                 .navigate(target.clone())
                 .map_err(|e| e.to_string())?;
@@ -735,6 +778,7 @@ fn run(
                 "history.forward()"
             };
             let mark = mark_document(app, id);
+            ensure_agent_control(&app.state::<BrowserPanes>(), id, generation)?;
             browser_pane::webview(app, id)?
                 .eval(js)
                 .map_err(|e| e.to_string())?;
@@ -744,6 +788,7 @@ fn run(
         }
         "browser_reload" => {
             let mark = mark_document(app, id);
+            ensure_agent_control(&app.state::<BrowserPanes>(), id, generation)?;
             browser_pane::webview(app, id)?
                 .reload()
                 .map_err(|e| e.to_string())?;
@@ -893,6 +938,7 @@ fn run(
             }
         }
         "browser_evaluate" => {
+            ensure_agent_control(&app.state::<BrowserPanes>(), id, generation)?;
             let expr = str_arg("expression").ok_or("缺少 expression")?;
             // 支持异步表达式（await fetch(...) 这类）：eval_with_callback 不等 Promise，直接拿
             // 只会得到 {}。先在页面里把结果（同步的也一样）存进一个槽位，再轮询取回。
@@ -2668,6 +2714,30 @@ mod tests {
         assert!(same.try_lock().is_err());
         drop(held);
         assert!(same.try_lock().is_ok());
+    }
+
+    #[test]
+    fn queued_close_cannot_remove_a_pane_after_handback_or_reassignment() {
+        let panes = BrowserPanes::default();
+        let id = panes
+            .reserve(1, &tauri::Url::parse("about:blank").unwrap())
+            .unwrap();
+        panes
+            .panes
+            .lock()
+            .unwrap()
+            .get_mut(&id)
+            .unwrap()
+            .agent_generation += 2;
+        assert_eq!(
+            remove_agent_pane(&panes, 1, id, 0).unwrap_err(),
+            TAKEOVER_ERROR
+        );
+        panes.reassign_owner(1, 2);
+        assert!(remove_agent_pane(&panes, 1, id, 2).is_err());
+        assert!(panes.panes.lock().unwrap().contains_key(&id));
+        remove_agent_pane(&panes, 2, id, 2).unwrap();
+        assert!(!panes.panes.lock().unwrap().contains_key(&id));
     }
 
     #[test]

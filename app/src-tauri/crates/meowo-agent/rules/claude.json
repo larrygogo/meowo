@@ -444,7 +444,7 @@
     {
       "id": "model_picker_menu",
       "why": [
-        "模型选单覆盖层。"
+        "模型选单覆盖层。2.1.352 的 /model 在本机隔离终端显示 enter to save，仍要求标题和取消键同时在场。"
       ],
       "state": "idle",
       "priority": 900,
@@ -455,8 +455,13 @@
           {
             "contains": [
               "select model",
-              "enter to set as default",
               "esc to cancel"
+            ]
+          },
+          {
+            "anyContains": [
+              "enter to set as default",
+              "enter to save"
             ]
           },
           {

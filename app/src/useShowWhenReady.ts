@@ -24,25 +24,30 @@ export function useShowWhenReady(opts?: { focus?: boolean; enabled?: boolean; re
   useEffect(() => {
     if (!enabled || !ready) return;
     let raf2 = 0;
+    let shown = false;
+    const show = () => {
+      if (shown) return;
+      shown = true;
+      try {
+        const w = getCurrentWindow();
+        // focus:false（贴纸主窗口）走 Rust 的 no-activate 显示，普通 show 会抢焦点（W-7）。
+        // 可选调用兼容测试环境的窗口 mock（往往只 mock 了 close）。
+        void Promise.resolve(focus ? w.show?.() : invoke("show_sticker"))
+          .then(() => (focus ? w.setFocus?.() : undefined))
+          .catch(() => {});
+      } catch {
+        /* 非 Tauri 环境（测试/浏览器预览）没有窗口可显示 */
+      }
+    };
+    // 隐藏的 WebView 可能暂停动画帧，重新开启灵动岛时启动阶段的原生兜底已经结束。
+    const fallback = focus ? undefined : window.setTimeout(show, 100);
     const raf1 = requestAnimationFrame(() => {
-      raf2 = requestAnimationFrame(() => {
-        try {
-          const w = getCurrentWindow();
-          // focus:false（贴纸主窗口）走 Rust 的 no-activate 显示，普通 show 会抢焦点（W-7）。
-          // 可选调用兼容测试环境的窗口 mock（往往只 mock 了 close）。
-          void Promise.resolve(focus ? w.show?.() : invoke("show_sticker"))
-            .then(() => (focus ? w.setFocus?.() : undefined))
-            .catch(() => {});
-        } catch {
-          /* 非 Tauri 环境（测试/浏览器预览）没有窗口可显示 */
-        }
-      });
+      raf2 = requestAnimationFrame(show);
     });
     return () => {
+      window.clearTimeout(fallback);
       cancelAnimationFrame(raf1);
       cancelAnimationFrame(raf2);
     };
-    // focus/enabled 是挂载时刻的一次性配置；ready 是响应式闸门，翻 true 才 show。
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- focus/enabled 是挂载时的一次性配置，只按 ready 闸门触发
-  }, [ready]);
+  }, [ready, enabled, focus]);
 }

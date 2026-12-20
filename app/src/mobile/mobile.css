@@ -130,11 +130,7 @@ body.remote-ui .chat-window.is-remote-compact .chat-body.is-diff-max .chat-diff-
   body.remote-ui .chat-window.is-remote-compact .tb-git-branch { display: none; }
 }
 
-/* 输入框工具行在 390px 宽度下挤不下：模型钮先丢思考档位（419 以下），模式胶囊在手机窄屏（≤699）只留图标，
-   让出的宽度给模型钮（单行省略号截断，至少露 8 个字符）；「+」不收缩，间距与桌面同档（--sp-8）。 */
-@media (max-width: 419px) {
-  body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-pill-effort { display: none; }
-}
+/* 模式胶囊在手机窄屏只留图标，给模型名和思考档留出空间。 */
 body.remote-ui .chat-window.is-remote-compact .chat-compose-actions { gap: var(--sp-8); }
 body.remote-ui .chat-window.is-remote-compact .chat-compose-actions > .chat-add { flex-shrink: 0; }
 body.remote-ui .chat-window.is-remote-compact .chat-compose-actions > .chat-model-select { flex: 0 1 auto; min-width: 0; }
@@ -143,10 +139,14 @@ body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-select .
   body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-mode-button :is(.chat-model-label, .chat-model-chevron) { display: none; }
   body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-mode-button { padding: 0 var(--sp-7); }
 }
-/* 收缩下限：名字不超过 8 个字符（组件标 data-short，如 Auto、K3.1 Pro）就不收缩、按钮贴合内容，文字紧跟箭头，
-   间距同桌面（按钮 gap）；更长的名字才在剩余宽度内省略号截断，至少露 8 个字符（8ch）。 */
-body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-select .chat-model-label { min-width: 8ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 没有思考档时短名贴合内容，长名至少露出 8 个字符。 */
+body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-select .chat-model-label { min-width: 8ch; }
 body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-select .chat-model-label[data-short] { min-width: max-content; }
+/* 只截断模型名，否则 390px 的手机会把末尾的思考档一起截掉。极窄主列也要能读到当前档位。 */
+body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-select .chat-model-label:has(.chat-model-pill-effort) { display: flex; align-items: baseline; min-width: 0; gap: var(--sp-4); }
+body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-button:has(.chat-model-pill-effort) .chat-model-narrow-icon { display: none; }
+body.remote-ui .is-remote-compact .chat-model-pill-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+body.remote-ui .is-remote-compact .chat-model-pill-effort { flex: none; }
 
 /* 触屏专属调优。远程页也会被桌面浏览器打开(同一局域网的另一台电脑),鼠标环境必须
    按 1:1 桌面密度渲染——这些规则无条件套用时,16px 输入框会撑肥侧栏搜索框、禁选中
@@ -1263,6 +1263,45 @@ body.remote-ui .remote-session-list .chat-sidebar-empty { display: flex; flex-di
 @media (prefers-reduced-motion: reduce) {
   .direct-resuming::before { width: 100%; animation: none; }
 }
+  .direct-reconnect {
+    position: fixed;
+    top: calc(env(safe-area-inset-top, 0px) + 10px);
+    left: 50%;
+    z-index: var(--z-modal);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: min(420px, calc(100% - 24px));
+    box-sizing: border-box;
+    padding: 8px 10px 8px 12px;
+    border: var(--hairline) solid color-mix(in srgb, var(--cc-err-vivid) 30%, var(--cc-border));
+    border-radius: var(--radius-full);
+    background: color-mix(in srgb, var(--cc-panel-raised) 94%, var(--cc-err-vivid));
+    box-shadow: var(--shadow-sm);
+    color: var(--cc-text);
+    font-size: 13px;
+    line-height: 1.35;
+    transform: translateX(-50%);
+    pointer-events: none;
+  }
+  .direct-reconnect span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .direct-reconnect button {
+    flex: none;
+    min-height: 30px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: var(--radius-full);
+    background: var(--cc-text);
+    color: var(--cc-l0);
+    font: inherit;
+    font-weight: var(--fw-semibold);
+    cursor: pointer;
+    pointer-events: auto;
+  }
+  .direct-reconnect button:active { transform: scale(0.98); }
+  @media (prefers-reduced-motion: reduce) {
+    .direct-reconnect button:active { transform: none; }
+  }
 .remote-gate-card {
   width: min(380px, 100%);
   display: flex;
@@ -1280,6 +1319,7 @@ body.remote-ui .remote-session-list .chat-sidebar-empty { display: flex; flex-di
 .remote-gate-card h1 { margin: 0; font-size: 22px; font-weight: var(--fw-semibold); line-height: 1.25; text-align: center; letter-spacing: -0.015em; }
 .remote-gate-card > p { text-align: center; }
 .remote-gate-card p { margin: 0; color: var(--cc-text-dim); font-size: 14px; line-height: 1.55; }
+.remote-gate-card p.direct-steps { font: 11px/1.5 var(--cc-font-mono, ui-monospace, monospace); word-break: break-all; user-select: text; }
 /* 出错提示：错误色字 + 同色淡底，是这一屏里最重的元素。 */
 .remote-gate-card .remote-gate-err {
   margin-top: 4px;
@@ -1939,6 +1979,10 @@ body.remote-ui .chat-sheet-panel {
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
 }
+/* 横屏和键盘弹出时给列表留出滚动空间。档位换行时用按钮自身提供触控高度，避免上下两排热区重叠。 */
+body.remote-ui .chat-sheet-foot .chat-model-effort { max-height: calc(var(--app-height, 100dvh) * 0.35); overflow-y: auto; padding-block: 0; }
+body.remote-ui .chat-sheet-foot .chat-model-effort-seg button { min-height: 44px; min-width: 44px; padding-inline: var(--sp-6); }
+body.remote-ui .chat-sheet-foot .chat-model-effort-seg button::after { content: none; }
 /* Lead 在手机上是一整张页面，不再是从输入框上方弹出的小卡（2026-12-07 用户实拍：
    375×376 时头部和页签已占满浮层，正文一条缝都没有）。BottomSheet 负责返回键、下滑和遮罩，
    这里把外壳拉满可视区，Lead 自己的头部、概览和页签固定，正文是唯一滚动区。 */

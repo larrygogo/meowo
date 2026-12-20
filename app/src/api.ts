@@ -4,6 +4,9 @@ import { appConfirm } from "./confirm";
 import type { AgentDescriptor as AgentDescriptorDto } from "./generated/contracts/AgentDescriptor";
 import type { ChatUi as ChatUiDto } from "./generated/contracts/ChatUi";
 import type { ChatHistoryDto } from "./generated/contracts/ChatHistoryDto";
+import type { Delegation } from "./generated/contracts/Delegation";
+import type { DelegationAction } from "./generated/contracts/DelegationAction";
+import type { DelegationSessionLink } from "./generated/contracts/DelegationSessionLink";
 import type { JournalBatch } from "./generated/contracts/JournalBatch";
 import type { AgentExtensionsDto } from "./generated/contracts/AgentExtensionsDto";
 import type { LaunchChoice } from "./generated/contracts/LaunchChoice";
@@ -97,6 +100,7 @@ import type { PromptQueueEnqueueArgs } from "./generated/contracts/bridge/Prompt
 import type { PromptQueueEditArgs } from "./generated/contracts/bridge/PromptQueueEditArgs";
 import type { PromptQueueReorderArgs } from "./generated/contracts/bridge/PromptQueueReorderArgs";
 import type { PromptQueueEntryArgs } from "./generated/contracts/bridge/PromptQueueEntryArgs";
+import type { PromptQueueDispatchChatArgs } from "./generated/contracts/bridge/PromptQueueDispatchChatArgs";
 import type { PromptQueueFinishArgs } from "./generated/contracts/bridge/PromptQueueFinishArgs";
 import type { QueueDraftDto } from "./generated/contracts/QueueDraftDto";
 import type { QueuedPromptDto } from "./generated/contracts/QueuedPromptDto";
@@ -305,6 +309,21 @@ export type { LiveSessionCounts };
 
 export type ChatItem = GeneratedChatItem;
 export type ChatHistory = ChatHistoryDto;
+
+// 仅桌面可调用：宿主按真实会话检查目录、账号和操作权限。手机桥不暴露委派命令。
+export function getDelegation(sessionId: number): Promise<Delegation | null> {
+  return invoke("delegation_get", { sessionId });
+}
+export function delegationHistory(sessionId: number): Promise<Delegation[]> {
+  return invoke("delegation_history", { sessionId });
+}
+/** 侧栏层级索引。归属由 store 的 child marker 判定，孤立子会话也会返回。 */
+export function delegationSessionLinks(): Promise<DelegationSessionLink[]> {
+  return invoke("delegation_session_links");
+}
+export function actOnDelegation(sessionId: number, action: DelegationAction): Promise<Delegation> {
+  return invoke("delegation_act", { sessionId, action });
+}
 /** 一次委派可能派出多个子任务（kimi 的 AgentSwarm），故按分支返回。 */
 export type SubagentRun = GeneratedSubagentRun;
 /** 一次未结委派的侧车实测状态，见 {@link probeSubagentStates}。 */
@@ -476,6 +495,11 @@ export function promptQueueCancel(sessionId: number, id: number): Promise<boolea
   return invoke("prompt_queue_cancel", { sessionId, id } satisfies PromptQueueEntryArgs);
 }
 
+/** 仅对声明支持的对话宿主调用。null 限中断成功后整批续发。 */
+export function promptQueueDispatchChat(sessionId: number, id: number | null): Promise<boolean> {
+  return invoke("prompt_queue_dispatch_chat", { sessionId, id, afterInterrupt: id === null } satisfies PromptQueueDispatchChatArgs);
+}
+
 export function promptQueueClaimBatch(sessionId: number): Promise<QueuedPromptDto[]> {
   return invoke("prompt_queue_claim_batch", { sessionId } satisfies SessionArg);
 }
@@ -484,8 +508,8 @@ export function promptQueueClaim(sessionId: number, id: number): Promise<QueuedP
   return invoke("prompt_queue_claim", { sessionId, id } satisfies PromptQueueEntryArgs);
 }
 
-export function promptQueueFinish(sessionId: number, id: number, delivered: boolean): Promise<boolean> {
-  return invoke("prompt_queue_finish", { sessionId, id, delivered } satisfies PromptQueueFinishArgs);
+export function promptQueueFinish(sessionId: number, id: number, delivered: boolean, claimedAt: number): Promise<boolean> {
+  return invoke("prompt_queue_finish", { sessionId, id, delivered, claimedAt } satisfies PromptQueueFinishArgs);
 }
 
 /** 停止时扣下的排队消息（paused）放回等待，按先后自动发出。 */
@@ -1494,6 +1518,9 @@ export function getLiveSessionsPage(
   order: "activity" | "created" | "manual" = "activity",
   /** 不管设置「显示外部会话」，外部会话照样给。只有灵动岛折叠条传 true（它归「外部终端的会话也提醒」管）。 */
   includeExternal = false,
+  /** 仅会话侧栏开启。把后端单独返回的 confirmed child 附到本页，供侧栏按
+      delegation links 组成嵌套树；其它消费方保持普通会话语义，不把 child 当独立项。 */
+  includeDelegatedChildren = false,
 ): Promise<LiveSessionsPage> {
   return invoke<unknown>("get_live_sessions_page", {
     filter,
@@ -1524,9 +1551,14 @@ export function getLiveSessionsPage(
           : null,
       };
     }
-    const page = res as Partial<LiveSessionsPage> | null | undefined;
+    const page = res as (Partial<LiveSessionsPage> & { child_items?: LiveSession[] }) | null | undefined;
     if (page && Array.isArray(page.items)) {
-      return { items: page.items, next_cursor: page.next_cursor ?? null };
+      // The backend keeps confirmed children outside ordinary `items` so they do
+      // not consume a page slot or cursor. Only the sidebar opts into merging them
+      // for its in-memory hierarchy. Other consumers must keep ordinary-session
+      // semantics and must not treat a child as a separate top-level item.
+      const children = includeDelegatedChildren && Array.isArray(page.child_items) ? page.child_items : [];
+      return { items: [...page.items, ...children], next_cursor: page.next_cursor ?? null };
     }
     return { items: [], next_cursor: null };
   });
@@ -1609,6 +1641,7 @@ export type Settings = {
   sticker_color: string;
   /** 灵动岛（Windows）收起时显示什么。 */
   island_compact: IslandCompactStyle;
+  island_visible: boolean;
   /** 灵动岛极简模式：收起时只在屏幕顶边留一条细条。 */
   island_strip: boolean;
   /** 灵动岛压在前台最大化窗口的标题栏上时自动收成细条（Windows）。缺省开。 */
@@ -2003,6 +2036,16 @@ export function remoteAccessInfo(): Promise<RemoteAccessInfo> {
 }
 
 /** 重新生成远程访问令牌（桌面专用）。换发即吊销:server 重启,已配对手机全部回配对页。 */
+/** 自建中转的地址（不含密钥）。没配或格式不对时为 null。 */
+export function directRelayAddress(): Promise<string | null> {
+  return invoke("direct_relay_address");
+}
+
+/** 保存自建中转连接串；空串表示移除。 */
+export function setDirectRelay(link: string): Promise<void> {
+  return invoke("set_direct_relay", { link });
+}
+
 export function regenerateRemoteToken(): Promise<void> {
   return invoke("regenerate_remote_token");
 }

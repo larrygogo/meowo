@@ -51,6 +51,9 @@ export type ChatSlashOptions = {
   modes: readonly ChatModeCommand[];
   /** Agent 支持分叉（ChatHistoryDto.acpFork）。 */
   fork: boolean;
+  /** 当前模型可选的思考档和对话设置栏的压缩入口。 */
+  effort: boolean;
+  compact: boolean;
   /** Agent 支持原位撤回上一轮（ChatHistoryDto.chatUndo）。 */
   undo?: boolean;
   /** 插件声明了 `/usage`。 */
@@ -67,7 +70,7 @@ export function chatSlashRows(reported: ChatCommandDto[] | undefined, opts: Chat
   const { text } = opts;
   const host: ChatSlashRow[] = [
     { name: "/model", description: text.model, kind: "command", host: "model", argumentHint: "[model]" },
-    { name: "/effort", description: text.effort, kind: "command", host: "effort", argumentHint: "[level]" },
+    ...(opts.effort ? [{ name: "/effort", description: text.effort, kind: "command" as const, host: "effort" as const, argumentHint: "[level]" }] : []),
     ...opts.modes.map((mode): ChatSlashRow => ({
       name: `/${mode.name}`,
       description: text.modes[mode.name] ?? mode.name,
@@ -76,7 +79,7 @@ export function chatSlashRows(reported: ChatCommandDto[] | undefined, opts: Chat
       mode: { option: mode.option, choice: mode.choice },
     })),
     { name: "/clear", description: text.clear, kind: "command", host: "clear" },
-    { name: "/compact", description: text.compact, kind: "command", host: "compact" },
+    ...(opts.compact ? [{ name: "/compact", description: text.compact, kind: "command" as const, host: "compact" as const }] : []),
     ...(opts.fork ? [{ name: "/fork", description: text.fork, kind: "command" as const, host: "fork" as const }] : []),
     ...(opts.undo ? [{ name: "/undo", description: text.undo ?? "", kind: "command" as const, host: "undo" as const }] : []),
     { name: "/resume", description: text.resume, kind: "command", host: "resume" },

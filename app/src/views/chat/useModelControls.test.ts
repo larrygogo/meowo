@@ -106,9 +106,11 @@ it("切模型：CLI 回 Kept model as（确认框被取消）时转述原话，�
 });
 
 // 2.1.322 模板 `Model switch to ${uT(e)} was blocked by a PreModelSwitch hook${…}`。
-it("切模型：被 PreModelSwitch hook 拦下时转述原话", async () => {
+it.each([
+  "Model switch to claude-sonnet-5 was blocked by a PreModelSwitch hook: not allowed in this repo",
+  "Couldn't switch model: request timed out",
+])("切模型失败时保留旧模型并转述原话 %s", async (line) => {
   const { deps } = makeDeps();
-  const line = "Model switch to claude-sonnet-5 was blocked by a PreModelSwitch hook: not allowed in this repo";
   pty.onWrite = (_sid, data) => { if (data === "/model sonnet") pty.out += `  ⎿  ${line}\r\n`; };
   const { result } = renderHook(() => useModelControls(deps));
   await settle(result.current.selectModel({ id: "sonnet", label: "Sonnet 5" }));
@@ -208,9 +210,10 @@ it("切档位：确认行报的是别的档位不算数，超时报未确认", a
 it.each([
   "Invalid argument: maxx. Valid options are: low, medium, high, xhigh, max, auto",
   "Failed to set effort level: EPERM: operation not permitted, open 'settings.json'",
+  "Couldn't set effort level: permission denied",
   "Not applied: CLAUDE_CODE_EFFORT_LEVEL=high overrides effort this session, and max is session-only (nothing saved)",
   "CLAUDE_CODE_EFFORT_LEVEL=high overrides this session — clear it and max takes over",
-])("切档位：2.1.322 拒绝行原话转给用户：%s", async (line) => {
+])("切档位失败时保留原档位并转述原话 %s", async (line) => {
   const { deps, history } = makeDeps();
   pty.onWrite = () => { pty.out += `/effort max\r\n  ⎿  ${line}\r\n`; };
   const { result } = renderHook(() => useModelControls(deps));

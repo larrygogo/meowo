@@ -5,6 +5,7 @@
 use meowo_protocol::ipc::{PromptQueueChangedDto, QueueDraftDto, QueuedPromptDto};
 use meowo_store::QueuedPrompt;
 use tauri::{Emitter, Manager};
+use crate::acp::adapter::PromptInput;
 
 fn dto(item: QueuedPrompt) -> Result<QueuedPromptDto, String> {
     let draft = serde_json::from_str(&item.draft_json).map_err(|_| "queue/draft_invalid".to_string())?;
@@ -20,6 +21,7 @@ fn dto(item: QueuedPrompt) -> Result<QueuedPromptDto, String> {
 
 fn emit(app: &tauri::AppHandle, session_id: i64) {
     let _ = app.emit("prompt-queue-changed", PromptQueueChangedDto { session_id });
+    crate::delegation::wake(app, session_id);
 }
 
 fn validate(draft: &QueueDraftDto) -> Result<(), String> {
@@ -94,6 +96,72 @@ pub(crate) fn prompt_queue_cancel(
     Ok(changed)
 }
 
+fn combined_input(items: &[QueuedPrompt]) -> Result<PromptInput, String> {
+    let mut texts = Vec::new();
+    let mut attachments = Vec::new();
+    for item in items {
+        let draft: QueueDraftDto = serde_json::from_str(&item.draft_json).map_err(|_| "queue/draft_invalid")?;
+        let text = draft.prompt.trim();
+        if !text.is_empty() {
+            texts.push(text.to_owned());
+        }
+        attachments.extend(draft.attachments.into_iter().map(|file| file.path).filter(|path| !path.is_empty()));
+    }
+    if texts.is_empty() && attachments.is_empty() {
+        return Err("queue/empty".into());
+    }
+    Ok(PromptInput::user(texts.join("\n\n"), attachments))
+}
+
+fn dispatch_chat(
+    store: &meowo_store::Store,
+    sid: i64,
+    id: Option<i64>,
+    after_interrupt: bool,
+    changed: impl Fn(),
+    send: impl FnOnce(PromptInput) -> Result<(), String>,
+) -> Result<bool, String> {
+    let now = crate::now_ms();
+    let items = match (id, after_interrupt) {
+        (Some(id), false) => store.claim_queued_prompt(sid, id, now).map(|item| item.into_iter().collect()),
+        (None, true) => store.claim_after_interrupt(sid, now),
+        _ => return Err("remote/bad_payload".into()),
+    }.map_err(|e| e.to_string())?;
+    if items.is_empty() {
+        return Ok(false);
+    }
+    changed();
+    // 手机可能在正文写入后断线。宿主按适配器的结果结算，不能等到网页收到响应才判断是否交出。
+    let result = combined_input(&items).and_then(send);
+    store.finish_claimed_prompts(&items, result.is_ok(), crate::now_ms()).map_err(|e| e.to_string())?;
+    changed();
+    result.map(|_| true)
+}
+
+#[tauri::command]
+pub(crate) async fn prompt_queue_dispatch_chat(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    session_id: i64,
+    id: Option<i64>,
+    after_interrupt: bool,
+) -> Result<bool, String> {
+    let db = state.db_path.clone();
+    // 领取、发送、结算放在同一个阻塞任务里。即使请求方断开，也让已领取的任务走完。
+    let sent = tauri::async_runtime::spawn_blocking(move || {
+        let store = crate::open_store(&db)?;
+        dispatch_chat(
+            &store, session_id, id, after_interrupt,
+            || emit(&app, session_id),
+            |input| crate::acp::send_prompt_input_blocking(app.clone(), session_id, input),
+        )
+    }).await.map_err(|e| e.to_string())??;
+    if sent {
+        crate::device_context::record_input(session_id);
+    }
+    Ok(sent)
+}
+
 #[tauri::command]
 pub(crate) fn prompt_queue_claim_batch(app: tauri::AppHandle, state: tauri::State<'_, crate::AppState>, session_id: i64) -> Result<Vec<QueuedPromptDto>, String> {
     let items = crate::open_store(&state.db_path).map_err(|error| error.to_string())?
@@ -153,10 +221,11 @@ pub(crate) fn prompt_queue_finish(
     session_id: i64,
     id: i64,
     delivered: bool,
+    claimed_at: Option<i64>,
 ) -> Result<bool, String> {
     let changed = crate::open_store(&state.db_path)
         .map_err(|e| e.to_string())?
-        .finish_prompt_delivery(session_id, id, delivered, crate::now_ms())
+        .finish_prompt_delivery(session_id, id, delivered, claimed_at, crate::now_ms())
         .map_err(|e| e.to_string())?;
     if changed {
         emit(&app, session_id);
@@ -366,8 +435,52 @@ fn held_back_on_restart(provider: &str, selections: &std::collections::HashMap<S
 
 #[cfg(test)]
 mod tests {
-    use super::{held_back_on_restart, orphan_verdict, OrphanVerdict};
+    use super::{dispatch_chat, held_back_on_restart, orphan_verdict, OrphanVerdict};
+    use meowo_store::Store;
     use std::collections::HashMap;
+
+    #[test]
+    fn chat_dispatch_lost_reply_is_already_settled() {
+        let store = Store::open_in_memory().unwrap();
+        let row = store.enqueue_prompt(7, r#"{"prompt":"读一下","attachments":[]}"#, 12).unwrap();
+        let send = |id| dispatch_chat(&store, 7, Some(id), false, || {}, |input| {
+            assert_eq!(input.text, "读一下");
+            assert!(store.claim_queued_prompt(7, id, 100).unwrap().is_none());
+            Ok(())
+        });
+        // 手机没有收到调用结果。另一端仍能查到最终状态，迟到的旧界面也不能再发。
+        let _lost_reply = send(row.id).unwrap();
+        assert!(store.queued_prompts(7).unwrap().is_empty());
+        assert_eq!(store.queued_prompt(7, row.id).unwrap().unwrap().state, "delivered");
+        assert!(!dispatch_chat(&store, 7, Some(row.id), false, || {}, |_| panic!("重复发送")).unwrap());
+    }
+
+    #[test]
+    fn chat_dispatch_after_interrupt_keeps_order_and_failed_attachments() {
+        let store = Store::open_in_memory().unwrap();
+        let row = store.enqueue_prompt(7, r#"{"prompt":" 排在前面 ","attachments":[]}"#, 10).unwrap();
+        store.pause_queued_prompts(7, 11).unwrap();
+        let file = store.enqueue_prompt(7, r#"{"prompt":"","attachments":[{"name":"图.png","image":true,"path":"D:/图.png"}]}"#, 12).unwrap();
+        let last = store.enqueue_prompt(7, r#"{"prompt":" 再看图 ","attachments":[]}"#, 13).unwrap();
+        let other = store.enqueue_prompt(8, r#"{"prompt":"别的会话","attachments":[]}"#, 14).unwrap();
+        assert!(dispatch_chat(&store, 7, None, false, || {}, |_| panic!()).is_err());
+        assert!(!dispatch_chat(&store, 7, Some(other.id), false, || {}, |_| panic!()).unwrap());
+        assert!(!dispatch_chat(&store, 7, Some(row.id), false, || {}, |_| panic!()).unwrap());
+        let result = dispatch_chat(&store, 7, None, true, || {}, |input| {
+            assert_eq!(input.text, "排在前面\n\n再看图");
+            assert_eq!(input.attachments, ["D:/图.png"]);
+            assert!(store.claim_after_interrupt(7, 16).unwrap().is_empty());
+            Err("adapter rejected".to_string())
+        });
+        assert_eq!(result.unwrap_err(), "adapter rejected");
+        for original in [row, file, last] {
+            let failed = store.queued_prompt(7, original.id).unwrap().unwrap();
+            assert_eq!(failed.state, "failed");
+            assert_eq!(failed.draft_json, original.draft_json);
+        }
+        assert_eq!(store.queued_prompts(8).unwrap(), vec![other]);
+        assert!(!dispatch_chat(&store, 7, None, true, || {}, |_| panic!("失败不能自动重发")).unwrap());
+    }
 
     #[test]
     fn orphan_turns_settle_only_once_nobody_runs_them() {

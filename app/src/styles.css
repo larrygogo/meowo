@@ -1166,7 +1166,7 @@ button.stab {
   user-select: none;
 }
 
-/* ===== 使用引导窗口（label "onboarding"）：首次启动自动弹，分步介绍核心用法与窗口/设置。
+/* ===== 使用引导窗口（label "onboarding"）：分步介绍核心用法与窗口/设置。
    固定 460×600，顶栏可拖动 + 关闭/跳过，中部每步一张迷你界面示意图 + 要点，底部圆点 + 上一步/下一步。 ===== */
 .onboarding {
   /* 三层模型：顶栏坐在 L0 上，下面「正文 + 底栏」合成一张 L1 内容面。两者是兄弟节点，
@@ -7702,6 +7702,8 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-running-line, .chat-running-sub { min-width: 0; display: flex; align-items: center; gap: var(--sp-8); }
 /* 动词缓慢明暗呼吸：静止的一行字分不清是「在跑」还是「停在这」（Kimi 的 wi-breathe 同理）。 */
 .chat-running-verb { flex: 0 0 auto; color: var(--cc-text-dim); animation: chat-running-breathe var(--dur-pulse-slow) ease-in-out infinite; }
+/* 后台提示是一句完整说明，窄屏要能换行，避免英文末尾被裁掉。 */
+.chat-running.is-background .chat-running-verb { flex: 1 1 auto; min-width: 0; white-space: normal; }
 @keyframes chat-running-breathe { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
 @media (prefers-reduced-motion: reduce) { .chat-running-verb { animation: none; } }
 /* 自动重试中（请求出错 / API 无响应）：不是正常在干活，用警示文字色把它和普通动词分开。 */
@@ -7964,6 +7966,18 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-modal.memory-review-modal .memory-review-head { flex: none; width: auto; }
 .chat-modal.memory-review-modal .memory-review-list { display: flex; flex-direction: column; }
 .chat-modal.memory-review-modal .memory-review-item { flex: none; width: auto; }
+.memory-review-note, .memory-review-actions [role="status"] {
+  color: var(--cc-text-dim);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.memory-review-note strong { display: block; color: var(--cc-text); margin-bottom: var(--sp-4); }
+.memory-review-hint { margin: 0 20px var(--sp-6); }
+.memory-review-actions { justify-content: space-between; }
+.memory-review-actions [role="group"] { gap: var(--sp-4); }
+.memory-review-actions [role="status"] { min-width: 3em; }
+.memory-review-actions [role="group"] .sbtn.sr-btn-sm { padding-inline: var(--sp-8); }
 .memory-review-body { min-width: 0; }
 .memory-review-scope { display: inline-flex; max-width: 100%; margin-top: var(--sp-6); padding: 2px var(--sp-6); border-radius: var(--radius-xs); background: var(--fill-hover); color: var(--cc-text-faint); font-size: var(--text-2xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ou-trigger.is-compact { gap: 14px; }

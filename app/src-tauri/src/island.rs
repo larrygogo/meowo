@@ -8,9 +8,20 @@
 //! 调 begin、移动时调 update、松手时调 end，由这里读真实光标位置算横坐标。拖过显示器边界
 //! 就落到那块屏的顶边。
 
-#[cfg(not(target_os = "macos"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+
+// 首帧、启动超时兜底和退出全屏都可能晚于用户的隐藏操作。原生显示前再查一次，
+// 避免在窗口主线程读设置文件。偏好只在启动和成功落盘时更新。
+static ENABLED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn set_enabled(enabled: bool) {
+    ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+pub(crate) fn enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
 
 /// 拖动起点：(光标物理 x, 窗口左上角物理 x)。
 static DRAG: Mutex<Option<(f64, i32)>> = Mutex::new(None);
@@ -262,9 +273,12 @@ pub(crate) fn set_menubar_status(
 }
 
 /// 显示 / 隐藏岛（macOS 菜单栏落点：收起时藏起来，展开、提醒时再显示）。`focus` 见
-/// macos::panel::set_visible。Windows 岛恒可见，用不上，按普通窗口显隐处理。
+/// macos::panel::set_visible。Windows 首显走 show_sticker，关闭显示开关时在此隐藏。
 #[tauri::command]
 pub(crate) fn island_set_visible(app: tauri::AppHandle, window: tauri::WebviewWindow, visible: bool, focus: bool) {
+    if window.label() != "main" || (visible && !enabled()) {
+        return;
+    }
     #[cfg(target_os = "macos")]
     {
         let _ = window;
@@ -540,6 +554,10 @@ pub(crate) fn spawn_fullscreen_watch(app: tauri::AppHandle) {
             let mut tick: u32 = 0;
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(1500));
+                if !enabled() {
+                    hidden_by_us = false;
+                    continue;
+                }
                 let Some(window) = app.get_webview_window("main") else {
                     continue;
                 };

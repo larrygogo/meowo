@@ -4,7 +4,7 @@ import { ToolDisclosure } from "../ToolDisclosure";
 import { toolShortName } from "../ToolIcon";
 import { ToolResultLine } from "../ToolResultLine";
 import { ChatCwdContext, toolSummary } from "../ToolActivity";
-import { outputLines } from "../shared";
+import { outputLines, readLineCount } from "../shared";
 import { ToolBodyText } from "./ToolBodyText";
 import { FileTarget } from "../FileTarget";
 import { languageForPath } from "../highlight";
@@ -20,7 +20,9 @@ export const ReadTool = memo(function ReadTool({ item, result, image = false }: 
   const path = detail?.path ?? item.summary;
   const range = detail?.offset != null ? `:${detail.offset}${detail.limit != null ? `-${detail.offset + detail.limit}` : ""}` : "";
   // 真实行数优先（后端从 CLI 的结构化回执里取）：正文会被截断，数正文会少报。
-  const lines = result ? result.count ?? outputLines(result.text).length : 0;
+  const lines = result ? result.count ?? readLineCount(outputLines(result.text)) : null;
+  const countLabel = result?.is_error ? t.chat.toolReadFailed : image ? t.chat.toolReadImage
+    : lines === null ? null : t.chat.toolReadLines(lines);
   return (
     <ToolDisclosure
       item={item}
@@ -33,15 +35,15 @@ export const ReadTool = memo(function ReadTool({ item, result, image = false }: 
             {detail ? <FileTarget path={detail.path} line={detail.offset || null}>{toolSummary(item, cwd)}</FileTarget> : toolSummary(item, cwd)}{range}
           </span>
           {/* 失败时回执是错误信息，按行数算会写成「读取了 1 行」，把失败说成成功（UI 调研 chat #11）。 */}
-          {result && !result.interrupted && <span className="chat-tool-count">{result.is_error ? t.chat.toolReadFailed : image ? t.chat.toolReadImage : t.chat.toolReadLines(lines)}</span>}
+          {result && !result.interrupted && countLabel && <span className="chat-tool-count">{countLabel}</span>}
         </>
       }
       body={image ? null : (
         <>
-          <div className="chat-tool-result">
+          {(!result || result.is_error || result.interrupted || lines !== null) && <div className="chat-tool-result">
             <span className="chat-tool-elbow" aria-hidden="true">⎿</span>
             <ToolResultLine item={item} result={result} kind="read" detail={detail} patch={null} />
-          </div>
+          </div>}
           <ToolBodyText result={result} lang={languageForPath(path)} />
         </>
       )}

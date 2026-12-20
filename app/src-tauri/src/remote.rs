@@ -231,6 +231,7 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "prompt_queue_cancel",
     "prompt_queue_claim",
     "prompt_queue_claim_batch",
+    "prompt_queue_dispatch_chat",
     "prompt_queue_finish",
     "prompt_queue_reorder",
     "prompt_queue_retry",
@@ -547,6 +548,7 @@ pub(crate) async fn remote_access_info(app: tauri::AppHandle) -> Result<RemoteAc
 /// 凭据读走新值。纯函数,便于单测钉住这条安全语义。
 fn strip_remote_token(mut s: crate::settings::Settings) -> crate::settings::Settings {
     s.remote_access_token = String::new();
+    s.remote_direct_relay = String::new();
     // 代理地址可带 user:pass@,一并脱敏。持 token 者本就能执行命令,这不构成提权;但把
     // 「令牌泄露」的后果从「能操作这台机器」扩大到「顺手拿走一份可离线复用的代理凭据」
     // 是另一回事,与上面那条出口消毒的审计线也不一致。host/port 保留,远端仍看得出配了什么。
@@ -1885,6 +1887,10 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
             let a = args!(PromptQueueEntryArgs);
             reply(crate::prompt_queue::prompt_queue_cancel(app.clone(), state, a.session_id, a.id))
         }
+        "prompt_queue_dispatch_chat" => {
+            let a = args!(PromptQueueDispatchChatArgs);
+            reply(crate::prompt_queue::prompt_queue_dispatch_chat(app.clone(), state, a.session_id, a.id, a.after_interrupt).await)
+        }
         "prompt_queue_claim_batch" => {
             let a = args!(SessionArg);
             reply(crate::prompt_queue::prompt_queue_claim_batch(app.clone(), state, a.session_id))
@@ -1895,7 +1901,7 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
         }
         "prompt_queue_finish" => {
             let a = args!(PromptQueueFinishArgs);
-            reply(crate::prompt_queue::prompt_queue_finish(app.clone(), state, a.session_id, a.id, a.delivered))
+            reply(crate::prompt_queue::prompt_queue_finish(app.clone(), state, a.session_id, a.id, a.delivered, a.claimed_at))
         }
         "prompt_queue_reorder" => {
             let a = args!(PromptQueueReorderArgs);
@@ -1973,6 +1979,9 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
         }
         "new_session" => {
             let a = args!(NewSessionArgs);
+            if let Err(e) = crate::delegation::coordinator::reject_options(a.options.as_ref()) {
+                return reply::<i64>(Err(e));
+            }
             // 只启动托管 PTY，不 reveal（桌面命令的 reveal_session 会在宿主机弹窗/开
             // 外部终端——手机新建会话时桌面凭空开窗不可接受）。
             // 返回值与桌面契约刻意**不同**：桌面命令回 ()（reveal 即导航，前端无需句柄）；
@@ -2870,7 +2879,7 @@ Connection: close
         assert_ne!(first, token);
         assert_ne!(key(true, origin, &"cd".repeat(32)), Some(first.clone()));
         assert_ne!(key(true, "https://new.example.workers.dev", &token), Some(first));
-        for name in ["direct_request", "direct_config", "direct_port_open", "direct_port_close", "remote_access_info", "regenerate_remote_token"] {
+        for name in ["direct_request", "direct_config", "direct_port_open", "direct_port_close", "remote_access_info", "regenerate_remote_token", "direct_relay", "direct_relay_address", "set_direct_relay"] {
             assert!(!BRIDGED_COMMANDS.contains(&name));
         }
     }
@@ -3037,12 +3046,14 @@ Connection: close
     fn strip_remote_token_blanks_only_the_token() {
         let s = crate::settings::Settings {
             remote_access_token: "1f1325d4deadbeef".into(),
+            remote_direct_relay: "turn://relaysecretfeedface00@203.0.113.5:3478".into(),
             remote_access_port: 18621,
             remote_access_enabled: true,
             ..Default::default()
         };
         let out = strip_remote_token(s);
         assert_eq!(out.remote_access_token, "");
+        assert_eq!(out.remote_direct_relay, "");
         assert_eq!(out.remote_access_port, 18621);
         assert!(out.remote_access_enabled);
     }
@@ -3761,6 +3772,10 @@ Connection: close
             "prompt_queue_orphans" => Ok(()),
             "prompt_queue_restore_orphan" => parse::<PromptQueueEntryArgs>(br#"{"sessionId":-1,"id":1}"#).map(|_| ()),
             "prompt_queue_list" | "prompt_queue_claim_batch" => parse::<SessionArg>(br#"{"sessionId":42}"#).map(|_| ()),
+            "prompt_queue_dispatch_chat" => {
+                parse::<PromptQueueDispatchChatArgs>(br#"{"sessionId":42,"id":1,"afterInterrupt":false}"#)?;
+                parse::<PromptQueueDispatchChatArgs>(br#"{"sessionId":42,"id":null,"afterInterrupt":true}"#).map(|_| ())
+            }
             "checkpoint_turns" => parse::<SessionArg>(br#"{"sessionId":42}"#).map(|_| ()),
             "checkpoint_turn_detail" => parse::<CheckpointTurnArgs>(br#"{"sessionId":42,"turn":1}"#).map(|_| ()),
             "checkpoint_file_diff" => parse::<CheckpointFileArgs>(br#"{"sessionId":42,"turn":1,"repoRoot":"C:/repo","path":"src/a.ts"}"#).map(|_| ()),
@@ -3777,7 +3792,7 @@ Connection: close
             }
             "prompt_queue_release" => parse::<SessionArg>(br#"{"sessionId":42}"#).map(|_| ()),
             "prompt_queue_finish" => {
-                parse::<PromptQueueFinishArgs>(br#"{"sessionId":42,"id":1,"delivered":true}"#).map(|_| ())
+                parse::<PromptQueueFinishArgs>(br#"{"sessionId":42,"id":1,"delivered":true,"claimedAt":123}"#).map(|_| ())
             }
             "prompt_queue_reorder" => {
                 parse::<PromptQueueReorderArgs>(br#"{"sessionId":42,"ids":[3,1,2]}"#).map(|_| ())

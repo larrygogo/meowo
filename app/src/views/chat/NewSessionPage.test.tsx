@@ -12,7 +12,9 @@ const api = vi.hoisted(() => ({
   getSessionAdminPage: vi.fn(),
   savePastedAttachment: vi.fn(),
   leadProviderInstallations: vi.fn(),
+  delegationCapabilities: vi.fn(),
 }));
+vi.mock("../../platform", async (orig) => ({ ...(await orig<typeof import("../../platform")>()), isWindows: () => true }));
 vi.mock("../../api", async (orig) => ({ ...(await orig<typeof import("../../api")>()), ...api }));
 const dialog = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => dialog);
@@ -54,6 +56,35 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("新建会话页（对话窗主区，对照 Kimi）", () => {
+  it.each(["claude", "codex"])("%s 用普通对话启动，保留原权限选择，不需要勾选协调角色", async (provider) => {
+    api.getSettings.mockResolvedValue({ delegation_enabled: true, agent_default_ui: "chat" });
+    api.delegationCapabilities.mockResolvedValue({ coordinator: true, delegate: true });
+    api.newSession.mockResolvedValue(11);
+    render(<NewSessionPage prefill={{ cwd: "C:/isolated", provider }} onLaunched={vi.fn()} />);
+    await screen.findByTestId("nsp-agent");
+    await waitFor(() => expect(api.getSettings).toHaveBeenCalled());
+    expect(screen.queryByRole("button", { name: "只协调" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "允许子会话写入" })).toBeNull();
+    expect(api.delegationCapabilities).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalled());
+    const sent = api.newSession.mock.calls[0][2];
+    expect(sent["meowo.ui"]).toBe("chat");
+    expect(sent["meowo.coordinator"]).toBeUndefined();
+    expect(sent["meowo.coordinatorWrite"]).toBeUndefined();
+  });
+
+  it("普通会话忽略已存选项里的协调权限", async () => {
+    localStorage.setItem("meowo-launch-selections", JSON.stringify({ claude: { "meowo.coordinator": "1", "meowo.coordinatorWrite": "1" } }));
+    api.newSession.mockResolvedValue(12);
+    render(<NewSessionPage prefill={{ cwd: "C:/isolated", provider: "claude" }} onLaunched={vi.fn()} />);
+    await screen.findByTestId("nsp-agent");
+    expect(screen.queryByRole("button", { name: "只协调" })).toBeNull();
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalled());
+    expect(api.newSession.mock.calls[0][2]["meowo.coordinator"]).toBeUndefined();
+    expect(api.newSession.mock.calls[0][2]["meowo.coordinatorWrite"]).toBeUndefined();
+  });
   // 新建会话一律原生 TUI（leader 2026-11-13：对话依托官方 CLI，托管会话路线已删除）。Lead 关卡的自动继续
   // 由原生会话自己完成（lead_native）。兄弟场景：四家无论装没装 Lead 都走原生、保留启动选项，
   // 新建页也不查 Lead 安装状态。

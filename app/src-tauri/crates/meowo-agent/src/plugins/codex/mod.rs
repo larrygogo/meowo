@@ -107,8 +107,8 @@ static SHARE: [crate::profile::ShareSurface; 5] = {
     ]
 };
 
-/// codex 的会话可跨账号继续：resume 只按 `$CODEX_HOME/sessions/**` 找 rollout 文件，
-/// 把那一个文件按原相对路径复制进目标账号目录即可在新账号下接着跑。
+/// codex 的会话可跨账号继续：按原相对路径复制 `$CODEX_HOME/sessions/**` 中的 rollout。
+/// 0.179 的分叉与回溯会引用父段，须按 `lineage::resume_files` 一并复制。
 ///
 /// 实测（codex 0.152.0，本机 2026-09-08）：
 /// - 空 `CODEX_HOME` 下 `codex exec resume <id>` → `Error: thread/resume failed: no rollout found
@@ -258,6 +258,9 @@ impl crate::RelayCap for CodexRelay {
     }
     fn api_profiles(&self) -> bool {
         true
+    }
+    fn native_model_prefix(&self) -> Option<&'static str> {
+        Some("openai/")
     }
     /// Codex 的 provider 只能用 `-c` 声明，API 账号走与全局中转同一套参数。
     fn profile_argv(&self, config: crate::RelayConfig<'_>, argv: Vec<String>) -> Vec<String> {

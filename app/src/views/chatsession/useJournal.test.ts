@@ -46,6 +46,27 @@ beforeEach(() => {
 });
 
 describe("useJournal", () => {
+  it("手机切回长会话，跨页命令仍在停靠栏，正文无孤立行，补到结局后收起", async () => {
+    const tail = { ...editItem("latest", "c.ts"), ord: 203 };
+    const command = (running: boolean): JournalItem => ({
+      id: "cmd", ord: 1, seq: running ? 1 : 2, createdAt: 1000, updatedAt: 2000,
+      body: { kind: "tool_call", name: "Bash", toolKind: "run", title: "cmd", state: running ? "running" : "completed", background: running },
+    });
+    api.chatJournalSnapshot.mockResolvedValueOnce({ ...batchOf(7, [tail], true), turns: [command(true)] });
+    api.chatJournalSince.mockResolvedValue({ sessionId: 7, reset: false, from: 1, cursor: 2, items: [command(false)] });
+    const { result, rerender } = renderHook((sessionId: number) => useJournal({ sessionId, live: sessionId > 0, cursorHint: 0 }), { initialProps: 7 });
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    expect(result.current.list).toEqual([tail]);
+    expect(result.current.dockList).toEqual([command(true), tail]);
+    rerender(0);
+    expect(result.current.dockList).toBeUndefined();
+    rerender(7);
+    expect(result.current.dockList).toEqual([command(true), tail]);
+    await waitFor(() => expect(result.current.dockList).toBeUndefined());
+    expect(result.current.list).toEqual([tail]);
+    expect(api.chatJournalSnapshot).toHaveBeenCalledTimes(1);
+  });
+
   it("手机从列表返回时直接恢复正文和分页，只补离开后的变化", async () => {
     const first = editItem("a", "a.ts");
     api.chatJournalSnapshot.mockResolvedValueOnce(batchOf(1, [first], true))

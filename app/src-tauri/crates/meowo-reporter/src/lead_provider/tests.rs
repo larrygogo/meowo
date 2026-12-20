@@ -34,6 +34,130 @@ struct Env {
     task: PathBuf,
     registry: PathBuf,
 }
+
+fn codex_change(path: &Path) -> Value {
+    json!({
+        "threadId":"thread-main", "turnId":"turn-1",
+        "item":{"id":"item-1","type":"fileChange","status":"completed",
+        "changes":[{"path":path,"kind":{"type":"update","move_path":null}}]}
+    })
+}
+
+fn apply_chat_change(e: &Env, params: &Value) {
+    if let Some(claim) = codex_chat_claim(e.root.path().to_str().unwrap(), "thread-main", params) {
+        claim();
+    }
+}
+
+#[test]
+fn codex_chat_completed_file_change_makes_the_real_owner_visible_without_active() {
+    let e = env();
+    let cwd = e.root.path().to_str().unwrap();
+    let home = meowo_agent::lead_paths::ensure_lead_home(e.root.path()).unwrap();
+    let task = home.join("20261218-agent-parity");
+    fs::create_dir(&task).unwrap();
+    let path = task.join("progress.md");
+    fs::write(&path, "phase: implement\n").unwrap();
+    fs::write(task.join("SPEC.md"), "# task").unwrap();
+    let mut params = codex_change(&path);
+    params["item"]["changes"].as_array_mut().unwrap().push(json!({
+        "path":task.join("SPEC.md"),"kind":{"type":"add"}
+    }));
+    assert!(lead::snapshot_for(cwd, Some("thread-main")).is_none());
+    apply_chat_change(&e, &params);
+    assert_eq!(lead::owner_of(&task), "thread-main");
+    assert!(lead::snapshot_for(cwd, Some("thread-main")).is_some());
+    assert!(lead::snapshot_for(cwd, Some("thread-child")).is_none());
+    assert!(lead::snapshot_for(cwd, None).is_none());
+    assert!(!home.join("active").exists());
+    assert!(!e.task.join(".owner").exists());
+}
+
+#[test]
+fn codex_chat_claim_accepts_project_alias_but_not_redirected_tasks() {
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            let output = std::process::Command::new("cmd")
+                .args(["/D", "/C", "mklink", "/J"])
+                .arg(link.to_string_lossy().replace('/', "\\"))
+                .arg(target.to_string_lossy().replace('/', "\\"))
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+    }
+
+    let e = env();
+    let temp = tempfile::tempdir().unwrap();
+    let alias = temp.path().join("project");
+    link_dir(e.root.path(), &alias);
+    let claim = |file: &Path| {
+        let change = codex_change(file);
+        let run = codex_chat_claim(alias.to_str().unwrap(), "thread-main", &change).unwrap();
+        run();
+    };
+
+    // 即使链接指回本项目的有效任务，也不能把通过另一个任务名写入的文件认作它。
+    let redirected = e.task.with_file_name("20261112-redirect");
+    link_dir(&e.task, &redirected);
+    claim(&redirected.join("progress.md"));
+    assert!(!e.task.join(".owner").exists());
+
+    let relative = Path::new(".lead/20261112-provider/progress.md");
+    for file in [alias.join(relative), relative.to_owned()] {
+        claim(&file);
+        assert_eq!(lead::owner_of(&e.task), "thread-main");
+        fs::remove_file(e.task.join(".owner")).unwrap();
+    }
+}
+
+#[test]
+fn codex_chat_claim_needs_successful_primary_thread_write_in_this_project() {
+    let e = env();
+    let other = env();
+    let path = e.task.join("progress.md");
+    let valid = codex_change(&path);
+    fs::create_dir(e.task.join("agents")).unwrap();
+    fs::write(e.task.join("agents/reviewer.md"), "review").unwrap();
+    let mut mixed = valid.clone();
+    mixed["item"]["changes"].as_array_mut().unwrap().push(json!({
+        "path":other.task.join("progress.md"),"kind":{"type":"update"}
+    }));
+    apply_chat_change(&e, &mixed);
+    assert!(!e.task.join(".owner").exists());
+    assert!(!other.task.join(".owner").exists());
+    for (key, value) in [
+        ("/threadId", json!("thread-child")),
+        ("/threadId", Value::Null),
+        ("/item/status", json!("failed")),
+        ("/item/status", json!("inProgress")),
+        ("/item/status", Value::Null),
+        ("/item/type", json!("commandExecution")),
+        ("/item/changes/0/kind/type", json!("delete")),
+        ("/item/changes/0/kind/move_path", json!(other.task.join("progress.md"))),
+        ("/item/changes/0/path", json!(other.task.join("progress.md"))),
+        ("/item/changes/0/path", json!(e.task.join("agents/reviewer.md"))),
+        ("/item/changes/0/path", json!(e.task.join(".owner"))),
+        ("/item/changes/0/path", json!(e.task.join("gate.json"))),
+        ("/item/changes/0/path", json!(e.task.join("../20261112-provider/progress.md"))),
+    ] {
+        let mut invalid = valid.clone();
+        *invalid.pointer_mut(key).unwrap() = value;
+        apply_chat_change(&e, &invalid);
+        assert!(!e.task.join(".owner").exists(), "{key}");
+        assert!(!other.task.join(".owner").exists(), "{key}");
+    }
+    fs::write(e.task.join(".owner"), "someone-else").unwrap();
+    apply_chat_change(&e, &valid);
+    assert_eq!(lead::owner_of(&e.task), "someone-else");
+    fs::remove_file(e.task.join(".owner")).unwrap();
+    apply_chat_change(&e, &valid);
+    assert_eq!(lead::owner_of(&e.task), "thread-main");
+}
+
 fn env() -> Env {
     crate::lead::test_data_root();
     let root = tempfile::tempdir().unwrap();
