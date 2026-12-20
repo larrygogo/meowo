@@ -1801,6 +1801,7 @@ impl Store {
 
     /// 接续链成对写入的事务体（调用方持有事务）：set_session_lineage 与 supersede_session 共用。
     fn link_lineage_in_tx(&self, new_sid: i64, old_sid: i64) -> Result<(), StoreError> {
+        self.delegate_check_replacement(old_sid)?;
         let claimed = self.conn.execute(
             "UPDATE sessions SET superseded_by = ?1 \
              WHERE id = ?2 AND superseded_by IS NULL",

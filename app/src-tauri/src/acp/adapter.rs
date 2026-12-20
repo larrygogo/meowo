@@ -38,11 +38,37 @@ pub(crate) enum ForkSupport {
 pub(crate) struct PromptInput {
     pub text: String,
     pub attachments: Vec<String>,
+    // 只在宿主构造，不从 IPC、用户文本或历史消息推断来源。
+    delegation: bool,
 }
 
 impl PromptInput {
     pub(crate) fn plain(text: String) -> Self {
-        Self { text, attachments: Vec::new() }
+        Self { text, ..Self::default() }
+    }
+
+    pub(crate) fn user(text: String, attachments: Vec<String>) -> Self {
+        Self { text, attachments, delegation: false }
+    }
+
+    pub(crate) fn delegation(text: String) -> Self {
+        Self { text, delegation: true, ..Self::default() }
+    }
+
+    pub(crate) fn is_delegation(&self) -> bool {
+        self.delegation
+    }
+
+    /// 委派事件已单独保存。它启动真实回合，但不能成为用户首句、最近输入或自动标题的来源。
+    pub(crate) fn record_start(&self, db: &meowo_store::Store, sid: i64, now: i64) {
+        if self.delegation {
+            let _ = db.touch_session_turn_open(sid, now);
+        } else {
+            let text = self.to_plain_text();
+            let _ = db.on_user_prompt(sid, &text, now);
+            let _ = db.set_last_user_text(sid, &text, now);
+        }
+        let _ = db.set_session_status(sid, meowo_store::SessionStatus::Running, now);
     }
 
     /// 供对话日志显示、不支持原生附件的协议回退、以及非图片附件降级使用。
@@ -234,10 +260,10 @@ impl ChatAdapter for ClaudeAdapter {
         &[Optional::Fork]
     }
     fn start(&self, l: &Launch) -> Result<i64, String> {
-        super::claude::start(l.app.clone(), l.broker.clone(), l.argv, l.cwd, l.env, l.tier())
+        super::claude::start(l.app.clone(), l.broker.clone(), l.argv, l.cwd, l.env, l.tier(), l.selections)
     }
     fn reopen(&self, l: &Launch, sid: i64, prior_id: &str) -> Result<(), String> {
-        super::claude::reopen(l.app.clone(), l.broker.clone(), sid, l.argv, prior_id, l.cwd, l.env, l.tier())
+        super::claude::reopen(l.app.clone(), l.broker.clone(), sid, l.argv, prior_id, l.cwd, l.env, l.tier(), l.selections)
     }
     fn fork(&self, l: &Launch, native_id: &str) -> Result<i64, String> {
         super::claude::fork(l.app.clone(), l.broker.clone(), l.argv, l.cwd, l.env, l.tier(), native_id)
@@ -851,6 +877,7 @@ mod tests {
             let mut input = PromptInput {
                 text: "compare".into(),
                 attachments: vec![a.into(), b.into(), a.into(), "  ".into()],
+                ..Default::default()
             };
             let expected = format!("compare\n{a}\n{b}");
             assert_eq!(input.to_plain_text(), expected);
@@ -864,6 +891,7 @@ mod tests {
         let p = PromptInput {
             text: "look at this".into(),
             attachments: vec!["/tmp/a.png".into(), "/tmp/b.txt".into()],
+            ..Default::default()
         };
         assert_eq!(p.to_plain_text(), "look at this\n/tmp/a.png\n/tmp/b.txt");
         assert_eq!(image_mime(Path::new("/tmp/a.PNG")), Some("image/png"));

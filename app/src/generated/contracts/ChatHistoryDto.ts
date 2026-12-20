@@ -231,4 +231,4 @@ predecessorId: number | null,
  * 本会话已被哪个后继接替。Some 时对话页渲染「已切换至…」横幅并禁发——
  * 向被接替的会话续话会让接续链分叉。
  */
-supersededBy: number | null, };
+supersededBy: number | null, coordinator?: boolean, coordinatorWrite?: boolean, };

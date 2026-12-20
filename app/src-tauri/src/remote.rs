@@ -1979,6 +1979,9 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
         }
         "new_session" => {
             let a = args!(NewSessionArgs);
+            if let Err(e) = crate::delegation::coordinator::reject_options(a.options.as_ref()) {
+                return reply::<i64>(Err(e));
+            }
             // 只启动托管 PTY，不 reveal（桌面命令的 reveal_session 会在宿主机弹窗/开
             // 外部终端——手机新建会话时桌面凭空开窗不可接受）。
             // 返回值与桌面契约刻意**不同**：桌面命令回 ()（reveal 即导航，前端无需句柄）；

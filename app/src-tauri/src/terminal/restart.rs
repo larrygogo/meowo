@@ -27,6 +27,9 @@ pub(crate) async fn takeover_managed_terminal(
             let store = open_store(&db)?;
             // 会话行的 pid 是对话进程时，下面会把它当外部进程杀掉，之后才在 start 里被拦，对话白白断掉。
             reject_chat_owned(session_id)?;
+            coordinator::reject(&store, session_id)?;
+            crate::delegation::reject_replacement(&store, session_id)?;
+            coordinator::reject_options(options.as_ref())?;
             let session = store.get_session(session_id).map_err(|e| e.to_string())?;
             let provider = store
                 .session_provider(session_id)
@@ -99,6 +102,8 @@ pub(crate) fn restart_session_checked(
     before_stop: Option<&dyn Fn() -> Result<(), String>>,
 ) -> Result<bool, String> {
     // 对话通道的会话：停对话进程 → 等它退出 → 按活跃账号接回同一会话，仍留在对话里。
+    crate::delegation::check_session_change(store, sid)?;
+    coordinator::reject(store, sid)?;
     // 切模型 / 模式不走这里（对话里由 acp::apply_selection_change 当场切或下次打开生效），
     // 所以带 overrides 进来的不碰对话会话，照旧返回「没动它」。
     if crate::acp::is_active(sid) {
@@ -354,6 +359,9 @@ fn prepare_resume_launch(
     {
         use tauri::Manager;
         let store = open_store(&app.state::<crate::AppState>().db_path)?;
+        crate::delegation::reject_replacement(&store, sid)?;
+        coordinator::reject(&store, sid)?;
+        coordinator::reject_options(option_overrides)?;
         crate::managed_terminal::reject_retired_unbound(&store, sid)?;
     }
     ensure_session_profile_available(provider, session_id)?;
@@ -774,6 +782,8 @@ pub(crate) async fn restart_session_supported(
             // 结束进程要用户对眼前这个进程确认（第三轮 #13：原文案叫人「刷新后重试」）。
             return Err("session/pid_changed".into());
         }
+        coordinator::reject(&store, sid)?;
+        crate::delegation::reject_replacement(&store, sid)?;
 
         // 先验证完整恢复计划，再动原进程；未知 provider/无恢复能力时必须保持原会话原样。
         let (_, resume) = resolve_resume_plan(&session_id, cwd.as_deref(), &provider);

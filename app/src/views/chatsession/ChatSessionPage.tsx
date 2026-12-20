@@ -4,7 +4,7 @@
 // 两种会话共用；终端会话的主区域不经过这里。
 // 渲染成片段挂在 .chat-main 下：卡片区的尺寸变量写在 overlay 的父容器上（useOverlayMetrics）。
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type ReactNode, type SetStateAction } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type ReactNode, type SetStateAction, type UIEvent } from "react";
 import { COMPACTING_ACTIVITY } from "../../activity";
 import { agentName as apiAgentName, clearChatContext, continueChatTurn, historyTone, takeoverChatSession, undoChatTurn, type AgentDescriptor, type ChatHistory, type ChatUi, type SessionTone } from "../../api";
 import { formatBackendError } from "../../i18n/errors";
@@ -21,6 +21,8 @@ import { ChatActionsContext, type ChatActions } from "../chat/chatActions";
 import { chatHostCommand, chatSlashRows, matchEffort, type ChatHostCommand, type ChatSlashRow } from "../chat/chatSlashCommands";
 import { cardLockHint, composerCardLock } from "../chat/composerCardLock";
 import { DockWork, type LeadTabLink } from "../chat/DockWork";
+import { DelegationDock } from "../../features/delegation/DelegationDock";
+import { isWindows } from "../../platform";
 import type { LeadTaskState } from "../chat/LeadPanel";
 import { QueuedPrompts, queueAttachments } from "../chat/QueuedPrompts";
 import { QuoteSelection } from "../chat/QuoteSelection";
@@ -96,6 +98,9 @@ type Props = {
   superseded: ReactNode | null;
   /** 换到另一条会话（/clear 后的新会话、分叉）。 */
   onReset: (sessionId: number) => void;
+  onSelectSession: (sessionId: number) => void;
+  /** 对话会话之间切换时保留各自的阅读位置（子会话往返也走同一张表）。 */
+  scrollPositions?: MutableRefObject<Map<number, number>>;
   onFork: () => Promise<boolean>;
   /** 对话进程打不开时能分叉的家给「在终端中继续」。 */
   onForkToTerminal?: () => void;
@@ -197,8 +202,8 @@ export function ChatSessionPage(props: Props) {
   // 斜杠列表：Meowo 自己执行的几条 + Agent 报的目录。切模式的命令由插件声明；把那一栏固定在启动时的不列。
   const slash: ChatSlashRow[] | null = history
     ? chatSlashRows(history.acpCommands, {
-      modes: (chatUi?.chat_host_commands.modes ?? []).filter((mode) => !(history.acpFixedModes ?? []).includes(mode.option)),
-      fork: history.acpFork,
+      modes: history.coordinator ? [] : (chatUi?.chat_host_commands.modes ?? []).filter((mode) => !(history.acpFixedModes ?? []).includes(mode.option)),
+      fork: history.acpFork && !history.coordinator,
       effort: !!settings.effortMenu,
       compact: chatUi?.compact_command === "/compact",
       undo: history.chatUndo,
@@ -382,6 +387,7 @@ export function ChatSessionPage(props: Props) {
 
   // 滚动：跟着最新消息、回到最新与未读数（chat/useStickToBottom），卡片区尺寸回写（chat/useOverlayMetrics）。
   const scrollRef = useRef<HTMLDivElement>(null);
+  const restoringScrollRef = useRef(false);
   const overlayRef = useRef<HTMLDivElement>(null);
   const contentCount = useMemo(() => journalContentCount(entries), [entries]);
   // 时间线视图：吸底、未读数、新消息分隔线共用（未读按回复数，见 chat/unseen.ts）。
@@ -392,7 +398,44 @@ export function ChatSessionPage(props: Props) {
   useDismissKeyboardOnDrag(scrollRef);
   // layout 而不是普通 effect：下面的「新消息」分隔线要在复位之后才把视口停到线上，普通 effect 晚于它，
   // 会把刚停好的位置重新打开跟随、钉回底部。
-  useLayoutEffect(() => { resetForSession(); }, [sessionId, resetForSession]);
+  useLayoutEffect(() => {
+    resetForSession();
+    if (!active || !ready) return;
+    const saved = props.scrollPositions?.current.get(sessionId);
+    const node = scrollRef.current;
+    if (saved === undefined || !node) return;
+    const restore = () => {
+      const current = scrollRef.current;
+      if (!current) return;
+      const max = Math.max(0, current.scrollHeight - current.clientHeight);
+      const top = Math.min(saved, max);
+      const behavior = current.style.scrollBehavior;
+      current.style.scrollBehavior = "auto";
+      current.scrollTop = top;
+      current.style.scrollBehavior = behavior;
+      // 让吸底 hook 同步 follow / lastScrollTop，避免返回父会话后下一条回复把用户
+      // 从原来的阅读位置拉回末尾。第二帧处理日志异步补齐后的内容高度。
+      current.dispatchEvent(new Event("scroll", { bubbles: true }));
+      // onScroll 会把当前（可能因内容尚未补齐而被 clamp 的）值写回记忆表。
+      // 保留用户原来的目标值，后续帧才能在内容高度稳定后再次落回原位。
+      props.scrollPositions?.current.set(sessionId, saved);
+    };
+    let frames = 0;
+    let frame = 0;
+    restoringScrollRef.current = true;
+    const keepPosition = () => {
+      // 用户在恢复期间主动滚动时，onScroll 会改写记忆值，立即让路。
+      if (!restoringScrollRef.current || props.scrollPositions?.current.get(sessionId) !== saved) return;
+      restore();
+      if (frames++ < 40) frame = requestAnimationFrame(keepPosition);
+    };
+    keepPosition();
+    const settle = window.setTimeout(() => {
+      if (props.scrollPositions?.current.get(sessionId) === saved) restore();
+      restoringScrollRef.current = false;
+    }, 800);
+    return () => { cancelAnimationFrame(frame); window.clearTimeout(settle); restoringScrollRef.current = false; };
+  }, [active, ready, props.scrollPositions, resetForSession, sessionId]);
   // 离开期间的新消息：回来停在第一条上并画分隔线（chat/newRows.tsx），口径同未读数。
   const newRows = useNewRowsMarker({ memoryKey: `chat:${sessionId}`, view: rowsView, visible: active, scrollRef, reveal: revealAt });
   useOverlayMetrics({ overlayRef, scrollRef, followRef, touchingRef });
@@ -483,7 +526,17 @@ export function ChatSessionPage(props: Props) {
 
   return (
     <ChatActionsContext.Provider value={chatActions}>
-      <main className="chat-scroll" ref={scrollRef} onScroll={onScroll} hidden={!active}>
+      <main className="chat-scroll" ref={scrollRef}
+        onWheel={() => { restoringScrollRef.current = false; }}
+        onTouchStart={() => { restoringScrollRef.current = false; }}
+        // Scrollbar dragging does not reliably emit wheel/touch events. Any pointer
+        // interaction is an explicit handoff to the user, so the restore loop must
+        // stop before a native scrollbar move can be pulled back.
+        onPointerDown={() => { restoringScrollRef.current = false; }}
+        onScroll={(event: UIEvent<HTMLDivElement>) => {
+        if (!restoringScrollRef.current) props.scrollPositions?.current.set(sessionId, event.currentTarget.scrollTop);
+        onScroll();
+      }} hidden={!active}>
         {active && <QuoteSelection root={scrollRef} onQuote={draft.quote} />}
         {!ready ? (
           <div className="chat-loading" role="status"><span className="chat-model-spinner" aria-hidden="true" /><span>{t.chat.loadingConversation}</span></div>
@@ -550,6 +603,9 @@ export function ChatSessionPage(props: Props) {
         />
       </div>
       <div className="chat-dock">
+        {active && isWindows() && !remoteUi() && history?.sessionId === sessionId && sessionId > 0 && provider &&
+          <DelegationDock key={sessionId} sessionId={sessionId} agents={agents} coordinator={!!history.coordinator}
+            onSelect={props.onSelectSession} />}
         <DockWork sessionId={sessionId} cwd={cwd} ccSessionId={history ? history.ccSessionId ?? null : undefined} lead={props.lead} leadTab={props.leadTab}
           facts={dockFacts} history={history} loading={!ready} returnFocusTo={draft.inputRef}
           live={dockLive} />

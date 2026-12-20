@@ -1,3 +1,4 @@
+import { delegationTool } from "../../features/delegation/toolLabel";
 import { createContext } from "react";
 import { useT } from "../../i18n";
 import type { Dict } from "../../i18n/zh";
@@ -75,6 +76,7 @@ export function toolTally(kind: ToolKind, name: string): ToolTally {
   const segment = mcp?.[2] ?? name;
   // 网页截图换了图片图标，但仍是面板浏览器的一步：按名字前缀归「浏览器」，不落进「其他」。
   if (OTHER_GLYPH[segment] === icGlobe || segment.startsWith("browser_")) return "browser";
+  if (delegationTool(name)) return kind;
   if (mcp && mcp[1] !== "meowo") return "mcp";
   return kind;
 }
@@ -94,6 +96,8 @@ export function ToolIcon({ kind, name = "", hasImage = false, glyph }: { kind: T
 /// 未归类的工具没有动作名，显示它自己的名字（收录过的给译名，MCP 工具拆成「服务 · 工具」）。
 export function toolShortName(name: string, kind: ToolKind, t: ReturnType<typeof useT>): string {
   if (kind === "other") {
+    const task = delegationTool(name);
+    if (task) return t.delegation.tools[task];
     // MCP 工具原名是 `mcp__<服务>__<工具>`，双下划线读着像乱码（本机近两周出现数百次）。
     // 收录过的工具段（Meowo 自己的浏览器工具等）给译名，不认得的拆成「服务 · 工具」。
     const mcp = /^mcp__(.+?)__(.+)$/.exec(name);

@@ -167,7 +167,8 @@ struct Opening(i64);
 impl Opening {
     fn try_mark(session_id: i64) -> Option<Self> {
         let inserted = opening().lock().unwrap_or_else(|e| e.into_inner()).insert(session_id);
-        inserted.then_some(Self(session_id))
+        // 抢占失败时不能构造并立刻析构临时 Opening，否则会误删另一位调用者的占位。
+        if inserted { Some(Self(session_id)) } else { None }
     }
 }
 
@@ -549,6 +550,9 @@ pub(crate) fn reopen(
     };
     let result = adapter::for_protocol(&protocol).reopen(&launch, sid, prior_id);
     crate::watch::emit_board_changed(&app, "chat-reopen");
+    if result.is_ok() {
+        crate::delegation::reopened(&app, sid);
+    }
     result
 }
 
@@ -560,12 +564,12 @@ pub(crate) fn commands(session_id: i64) -> Option<Vec<meowo_protocol::ipc::ChatC
     commands::get(session_id)
 }
 
-fn prompt(app: tauri::AppHandle, session_id: i64, input: adapter::PromptInput) -> Result<(), String> {
+pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: adapter::PromptInput) -> Result<(), String> {
     failure::clear(session_id);
     adapter::of(session_id).ok_or("对话界面会话已结束")?.prompt(app, session_id, input)
 }
 
-fn cancel(session_id: i64) -> Result<(), String> {
+pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
     adapter::of(session_id).ok_or("对话界面会话已结束")?.cancel(session_id)
 }
 
@@ -581,7 +585,7 @@ pub(crate) async fn send_acp_prompt(
     attachments: Option<Vec<String>>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let input = adapter::PromptInput { text, attachments: attachments.unwrap_or_default() };
+        let input = adapter::PromptInput::user(text, attachments.unwrap_or_default());
         send_prompt_input_blocking(app, session_id, input)
     })
     .await
@@ -591,6 +595,8 @@ pub(crate) async fn send_acp_prompt(
 
 /// 后端自己替用户发一句（换账号前的压缩），和对话页发送同一条路。
 pub(crate) fn send_prompt_blocking(app: tauri::AppHandle, session_id: i64, text: String) -> Result<(), String> {
+    // 换账号前的自动压缩命令不是用户在子会话里给出的新要求。
+    crate::delegation::check_session_change(&crate::open_store(&crate::db_path())?, session_id)?;
     send_prompt_input_blocking(app, session_id, adapter::PromptInput::plain(text))
 }
 
@@ -601,10 +607,12 @@ pub(crate) fn send_prompt_input_blocking(
 ) -> Result<(), String> {
     let plain = input.to_plain_text();
     // 先判再写：CLI 收到这句就触发 UserPromptSubmit，答复得在那之前写好（同 write_managed_terminal）。
-    crate::typed_input::submitted(&crate::db_path(), session_id, &plain);
-    prompt(app, session_id, input)?;
-    crate::shared_memory::remember(session_id, &plain);
-    Ok(())
+    crate::delegation::user_input(&app, session_id, &input, || {
+        crate::typed_input::submitted(&crate::db_path(), session_id, &plain);
+        prompt(app.clone(), session_id, input.clone())?;
+        crate::shared_memory::remember(session_id, &plain);
+        Ok(())
+    })
 }
 
 #[tauri::command]
@@ -671,8 +679,9 @@ pub(crate) async fn stop_acp_session(session_id: i64, for_terminal: Option<bool>
 /// 声明了 `fresh_session_args` 的（claude `--session-id`）没有会话文件也放行：终端那边按同一 id 新开
 /// （同 Orca 对话重启的做法，见 terminal/restart.rs `swap_resume_without_transcript`）。
 fn check_continue_in_terminal(session_id: i64) -> Result<(), String> {
-    crate::terminal::ensure_resumable_profile(session_id)?;
     let store = crate::open_store(&crate::db_path())?;
+    crate::delegation::reject_replacement(&store, session_id)?;
+    crate::terminal::ensure_resumable_profile(session_id)?;
     let header = store.session_header(session_id).map_err(|e| e.to_string())?;
     continue_in_terminal_verdict(
         &header.provider,

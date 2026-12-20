@@ -145,7 +145,7 @@ export function useChatSettings({ sessionId, history, setHistory, tone, chatUi, 
 
   return {
     settings, storedSelections, dynamicModeChoices, permissionOption, switchable, states, modeControls,
-    dimensions: dimensions.filter((dimension) => !fixed.has(dimension)),
+    dimensions: history?.coordinator ? [] : dimensions.filter((dimension) => !fixed.has(dimension)),
     models, currentModelId, modelLabel, pickModel,
     effortMenu, shownEffort, pickEffort,
     descriptor,

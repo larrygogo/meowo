@@ -8,6 +8,7 @@
 
 import type { JournalItem } from "../../generated/contracts/JournalItem";
 import type { Dict } from "../../i18n/zh";
+import { isHandover } from "../../chat/journal";
 import { buildStepTodos, type TaskUpdateCache } from "../../chat/transcriptTodos";
 import type { ConversationLine } from "../chat/exportMarkdown";
 import type { UnseenKind } from "../chat/unseen";
@@ -70,7 +71,7 @@ function shownAs(item: JournalItem): "user" | "meta" | "output" | null {
       return "output";
     case "status":
       if (body.presentation === "error" || body.presentation === "plan") return "output";
-      if (["compaction", "interrupted", "retry", "clear"].includes(body.presentation)) return "meta";
+      if (isHandover(body.presentation) || ["compaction", "interrupted", "retry", "clear"].includes(body.presentation)) return "meta";
       return body.text || body.label ? "meta" : null;
     case "request":
       return body.state === "pending" ? null : "meta";
@@ -128,7 +129,7 @@ export function journalCompacting(list: readonly JournalItem[]): boolean {
     if (pending || body.kind !== "status") continue;
     if (body.presentation === "compacting") pending = item;
     // 旧版 Codex 的 thread/compacted 单独写一条完成记录。
-    if (body.presentation === "compaction" || body.presentation === "interrupted" || body.presentation === "error") return false;
+    if (isHandover(body.presentation) || body.presentation === "compaction" || body.presentation === "interrupted" || body.presentation === "error") return false;
   }
   return pending !== undefined;
 }

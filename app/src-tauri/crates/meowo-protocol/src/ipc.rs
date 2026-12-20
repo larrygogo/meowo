@@ -858,6 +858,14 @@ pub struct ChatHistoryDto {
     /// 向被接替的会话续话会让接续链分叉。
     #[cfg_attr(test, ts(type = "number | null"))]
     pub superseded_by: Option<i64>,
+    // 协调权限跟随整条会话，进程退出后仍不能分叉、改权限或切换终端。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub coordinator: Option<bool>,
+    // 手动新建委派也要遵守协调会话创建时的写入上限。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub coordinator_write: Option<bool>,
 }
 
 /// `copy_session_to_provider` 的返回：新会话的临时负 id（前端拿它走既有的 binding

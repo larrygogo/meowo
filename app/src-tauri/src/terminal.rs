@@ -6,6 +6,7 @@
 //! chat（对话窗命令）、restart（重启、接管与恢复启动）。
 
 use crate::proc::*;
+use crate::delegation::coordinator;
 use crate::session_command::is_safe_id;
 use crate::settings::load_settings;
 use crate::watch::emit_board_changed;
@@ -446,6 +447,7 @@ pub(crate) async fn new_session_inner(
                 agent.chat_protocol().and_then(|p| p.min_version()),
                 crate::acp::chat_cli_version(agent).as_deref(),
             );
+        coordinator::prepare(&provider, chat, &mut selections)?;
         // 用户填的启动参数里的权限、工具名单、系统提示参数：对话会话剥掉，终端会话以用户的为准。
         let mut argv = if chat {
             crate::agent_launch::chat_session_argv(agent, &selections)
@@ -469,6 +471,10 @@ pub(crate) async fn new_session_inner(
         prepare_launch_profile(&provider, active_profile.as_deref(), &dir);
         if chat {
             let sid = crate::acp::start(app, broker, &provider, &argv, &dir, &env, &selections)?;
+            if coordinator::marked(&selections) {
+                // 协调者必须在协议进程接收首句之前完成存档。
+                return Ok(sid);
+            }
             // 选择 map 照终端会话的做法落进 sessions.launch_args：「在终端继续」时
             // splice_stored_launch_args 回放，权限档、模型不会因为转终端变回 CLI 默认。
             // 另记一个对话会话标记：会话结束后「恢复」按这条会话自己的形态走，不看这家现在的设置。
@@ -567,6 +573,8 @@ pub(crate) async fn fork_session(
         let db = state.db_path.clone();
         tauri::async_runtime::spawn_blocking(move || {
             let store = open_store(&db)?;
+            crate::delegation::reject_worker(&store, session_id)?;
+            coordinator::reject(&store, session_id)?;
             let session = store.get_session(session_id).map_err(|e| e.to_string())?;
             let provider = store
                 .session_provider(session_id)

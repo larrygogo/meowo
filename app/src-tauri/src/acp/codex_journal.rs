@@ -19,10 +19,17 @@ use super::timeline::{compaction_status, Assembler, TextItem, TimelineEvent};
 
 #[path = "codex_journal/background.rs"]
 mod background;
+#[path = "codex_journal/handover.rs"]
+mod handover;
 
 /// Codex app-server 通知的翻译层：只把通知翻成中间事件，条目怎么写由公共组装器决定（和 ACP 共用）。
 pub(crate) struct CodexJournal {
     asm: Assembler,
+    // 读线程可能在 turn/start 的 RPC 返回前就收到条目。按下一真实回合及其首条输入 id 过滤回显。
+    expecting_delivery: bool,
+    delivery: Option<(String, Option<String>)>,
+    handover: Option<handover::Handover>,
+    cancelled_turn: Option<String>,
     /// 命令输出、补丁进度、计划的增量：条目 id → (条目类型, 已收到的全文)。正文、思考由组装器累加。
     streams: HashMap<String, (String, String)>,
     /// 进行中的条目最近一次 started 的原样：增量到达时补标题。
@@ -69,6 +76,10 @@ impl Default for CodexJournal {
     fn default() -> Self {
         Self {
             asm: Assembler::new("codex"),
+            expecting_delivery: false,
+            delivery: None,
+            handover: None,
+            cancelled_turn: None,
             streams: HashMap::new(),
             started: HashMap::new(),
             commands: HashMap::new(),
@@ -369,6 +380,10 @@ fn error_row(error: &Value) -> JournalBody {
 }
 
 impl CodexJournal {
+    pub(crate) fn expect_delivery(&mut self, expected: bool) {
+        self.expecting_delivery = expected;
+    }
+
     fn key(&self, item_id: &str) -> String {
         match self.asm.turn() {
             Some(turn) => format!("codex:{turn}:{item_id}"),
@@ -412,6 +427,9 @@ impl CodexJournal {
         match method {
             "turn/started" => {
                 let Some(turn) = s(&params["turn"], "id") else { return Vec::new() };
+                if std::mem::take(&mut self.expecting_delivery) {
+                    self.delivery = Some((turn.to_owned(), None));
+                }
                 self.streams.clear();
                 self.started.clear();
                 self.asm.apply(TimelineEvent::TurnOpen { turn: turn.to_string(), at })
@@ -419,6 +437,7 @@ impl CodexJournal {
             "turn/completed" => {
                 let turn = s(&params["turn"], "id").map(str::to_string).or_else(|| self.asm.turn().map(str::to_string));
                 let Some(turn) = turn else { return Vec::new() };
+                self.delivery.take_if(|(owner, _)| *owner == turn);
                 let status = params["turn"]["status"].as_str();
                 let (state, open_tools) = match status {
                     Some("failed") => (JournalTurnState::Failed, JournalToolState::Interrupted),
@@ -445,12 +464,15 @@ impl CodexJournal {
                 self.streams.clear();
                 self.started.clear();
                 // 没收到 completed 的条目（被打断）由组装器收尾，不留着转圈。
+                let handover = self.confirm_handover(params);
+                let divider = state == JournalTurnState::Interrupted && handover.is_none();
+                out.extend(handover);
                 out.extend(self.asm.apply(TimelineEvent::TurnEnd {
                     turn: Some(turn),
                     at,
                     state,
                     open_tools,
-                    divider: status == Some("interrupted"),
+                    divider,
                 }));
                 out
             }
@@ -495,6 +517,14 @@ impl CodexJournal {
             "item/started" | "item/completed" => {
                 let item = &params["item"];
                 let Some(item_id) = s(item, "id").map(str::to_string) else { return Vec::new() };
+                if item["type"] == "userMessage" {
+                    let turn = s(params, "turnId").or_else(|| self.asm.turn());
+                    if let Some((owner, first)) = &mut self.delivery {
+                        if Some(owner.as_str()) == turn && first.get_or_insert_with(|| item_id.clone()) == &item_id {
+                            return Vec::new();
+                        }
+                    }
+                }
                 let done = method == "item/completed";
                 let stream = if done { self.streams.remove(&item_id).map(|(_, t)| t) } else { None };
                 let mut merged = None;
@@ -669,6 +699,25 @@ mod tests {
             JournalBody::ToolCall { output, .. } => output.as_deref().unwrap_or(""),
             _ => "",
         }
+    }
+
+    #[test]
+    fn delegation_host_codex_suppresses_only_the_delivered_item() {
+        let mut j = CodexJournal::default();
+        let msg = |turn: &str, id: &str| json!({"turnId":turn,"item":{"type":"userMessage","id":id,"text":"same"}});
+        j.expect_delivery(true);
+        j.on("turn/started", &json!({"turn":{"id":"auto"}}), 1);
+        for method in ["item/started", "item/completed"] {
+            assert!(j.on(method, &msg("auto", "one"), 2).is_empty());
+        }
+        let same_turn = j.on("item/completed", &msg("auto", "two"), 3);
+        assert_eq!(text_of(&same_turn[0]), "same");
+        j.on("turn/completed", &json!({"turn":{"id":"auto","status":"completed"}}), 4);
+        j.expect_delivery(true);
+        j.expect_delivery(false);
+        j.on("turn/started", &json!({"turn":{"id":"manual"}}), 5);
+        let next = j.on("item/completed", &msg("manual", "three"), 6);
+        assert_eq!(text_of(&next[0]), "same");
     }
 
     #[test]

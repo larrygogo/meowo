@@ -19,6 +19,25 @@ type ErrorEntry = {
 
 /** 按声明顺序匹配:精确项放前、长前缀放短前缀前。导出仅供对账测试(errors.parity.test.ts)。 */
 export const ENTRIES: ErrorEntry[] = [
+  { m: "delegation/model", zh: "无法沿用原模型。请核对主会话的模型后重试", en: "The original model is unavailable. Check the main session’s model and try again." },
+  { m: "delegation/provider", zh: "当前 Agent 与原任务不符。请在原会话中查看任务", en: "The current agent differs from the one used for this task. Open the original session to review it." },
+  { m: "delegation/busy", zh: "主会话仍在处理消息。请等本轮结束后重试", en: "The main session is busy. Wait for this turn to finish and try again." },
+  { m: "delegation/active", zh: "委派尚未结束。请等当前任务结束后再试", en: "Delegation is still active. Wait for the task to finish and try again." },
+  { m: "delegation/readonly", zh: "当前会话只读，子会话无法修改文件", en: "This session is read-only. The child session cannot edit files." },
+  { m: "delegation/denied", zh: "子会话未获写入批准，没有修改文件", en: "Write access was not approved. The child session made no changes." },
+  { m: "delegation/context_limit", zh: "任务目标、补充和修改要求合计超过 63 KiB，本次内容未发送。请缩短内容，或停止任务后分开委派", en: "The goal, updates and requested changes exceed 63 KiB in total, so this message was not sent. Shorten it or stop the task and delegate smaller tasks." },
+  { m: "delegation/resume_failed", zh: "未能恢复子会话。请检查原工作目录和账号设置后重试", en: "Could not resume the child session. Check the original working directory and account settings, then try again." },
+  { m: "delegation/no_submission", zh: "本轮结束，子会话尚未提交成果", en: "The child session ended this turn without submitting a result." },
+  { m: "delegation/turn_failed", zh: "本轮执行失败。请查看子会话", en: "This turn failed. Check the child session for details." },
+  { m: "delegation/unsupported", zh: "这个会话不支持委派。请使用支持委派的对话会话", en: "This session does not support delegation. Choose a supported chat session." },
+  { m: "delegation/unavailable", zh: "委派暂时不可用。请检查两个会话的状态后重试", en: "Delegation is unavailable. Check both sessions and try again." },
+  { m: "delegation/profile", zh: "当前账号与任务不符。请切回原账号后重试", en: "The active account has changed. Switch back to the original account and try again." },
+  { m: "delegation/sandbox", zh: "子会话权限与委派设置不符。请检查沙箱设置后重试", en: "Child session permissions do not match this task. Check the sandbox settings and try again." },
+  { m: "delegation/config", zh: "当前配置不支持委派。请检查账号和模型设置", en: "This configuration does not support delegation. Check your account and model settings." },
+  { m: "delegation/locked", zh: "暂时无法操作。请等待任务状态更新", en: "Action unavailable. Wait for the task status to update." },
+  { m: "delegation/invalid", zh: "委派信息有误。请检查任务内容后重试", en: "Invalid task details. Check the task and try again." },
+  { m: "delegation/conflict", zh: "任务状态已变更。请核对最新进度后重试", en: "The task has changed. Check its current status and try again." },
+  { m: "delegation/failed", zh: "操作未成功。请查看任务状态后重试", en: "The action failed. Check the task status and try again." },
   { m: "lead/note_waiter_needs_approval", exact: true, zh: "非自动档下，每张关卡可能要在终端批准一次等待命令", en: "Outside Auto mode, you may need to approve the wait command in the terminal once per gate." },
   { m: "lead/gate_ambiguous", exact: true, zh: "多个任务用了同一个关卡编号，回答没有送出。请让 Agent 改用不同的编号", en: "Several tasks use the same gate ID, so the answer wasn't sent. Ask the agent to use different IDs." },
   // OpenCode 原生 TUI 续跑（lead_native/opencode_http.rs）：答复已保存，经本机服务投递失败，可重试。

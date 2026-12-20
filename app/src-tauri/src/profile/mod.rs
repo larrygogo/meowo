@@ -684,6 +684,7 @@ pub(crate) const ACTIVE_PROFILE_CHANGED: &str = "active-profile-changed";
 fn notify_active_profile_changed(app: &tauri::AppHandle, provider: &str) {
     use tauri::Emitter;
     after_active_profile_changed(provider);
+    crate::delegation::profile_changed(app, provider);
     let _ = app.emit(ACTIVE_PROFILE_CHANGED, provider);
 }
 

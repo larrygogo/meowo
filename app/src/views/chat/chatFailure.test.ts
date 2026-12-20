@@ -10,6 +10,9 @@ describe("对话界面失败文案", () => {
     expect(chatFailureText({ kind: "provider", message: "x", detail: "invalid API key" }, "OpenCode", t))
       .toBe("OpenCode 没接受这条消息：invalid API key");
   });
+  it("子任务写入被拦截时用本地语言说明原因", () => {
+    expect(chatFailureText({ kind: "other", message: "delegation/readonly" }, "Codex", t)).toContain("只读");
+  });
   it("其余照后端的一句话，原话已在句中不重复", () => {
     expect(chatFailureText({ kind: "other", message: "握手超时" }, "Kimi", t)).toBe("握手超时");
     expect(chatFailureText({ kind: "other", message: "进程退出：boom", detail: "boom" }, "Kimi", t)).toBe("进程退出：boom");

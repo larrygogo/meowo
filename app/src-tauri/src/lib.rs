@@ -3,6 +3,7 @@ mod typed_input;
 mod shared_memory;
 mod agent_launch;
 mod acp;
+mod delegation;
 mod agent_state_rules;
 mod agent_updates;
 #[cfg(any(target_os = "macos", test))]
@@ -1920,6 +1921,11 @@ pub fn run() {
             git_diff_summary,
             git_changes_overview,
             lead_task_snapshot,
+            delegation::delegation_capabilities,
+            delegation::delegation_get,
+            delegation::delegation_history,
+            delegation::delegation_session_links,
+            delegation::delegation_act,
             answer_lead_gate,
             retry_lead_gate_delivery,
             lead_workflow_installed,

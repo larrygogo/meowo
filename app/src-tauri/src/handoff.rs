@@ -64,6 +64,9 @@ pub(crate) async fn copy_session_to_provider(
     // 文件 IO + DB + PTY spawn，全程不碰主线程消息泵（命令线程纪律）。
     tauri::async_runtime::spawn_blocking(move || {
         let store = crate::open_store(&db)?;
+        crate::delegation::coordinator::reject(&store, session_id)?;
+        crate::delegation::coordinator::reject_options(options.as_ref())?;
+        crate::delegation::check_session_change(&store, session_id)?;
         let header = store
             .session_header(session_id)
             .map_err(|e| e.to_string())?;

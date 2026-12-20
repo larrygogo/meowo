@@ -1,0 +1,112 @@
+.delegation-dock button[aria-pressed="true"] {
+  color: var(--cc-text);
+  background: var(--fill-selected);
+}
+.chat-dock > .delegation-dock {
+  width: min(var(--chat-col), calc(100% - 48px));
+  margin: 0 auto var(--sp-6);
+  color: var(--cc-text);
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+}
+.chat-dock > .delegation-dock:has(.delegation-panel) { z-index: var(--z-dropdown); }
+.delegation-dock button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-6);
+  height: var(--btn-h-md);
+  min-height: 0;
+  padding: 0 var(--sp-10);
+  border: 0;
+  border-radius: var(--radius-md);
+  white-space: nowrap;
+  font: inherit;
+}
+.delegation-dock button:not(:disabled), .delegation-panel summary { cursor: pointer; }
+.delegation-dock button svg { flex: none; }
+.delegation-strip, .delegation-row, .delegation-event-head, .delegation-panel-head {
+  display: flex;
+  gap: var(--sp-6);
+  align-items: center;
+}
+.delegation-strip, .delegation-row, .delegation-event-head { flex-wrap: wrap; }
+.delegation-strip { gap: var(--sp-2); }
+.delegation-tag { font-size: var(--text-xs); color: var(--cc-text-dim); padding-inline: var(--sp-8); }
+.delegation-trigger { min-width: 0; max-width: 100%; }
+.delegation-trigger:has(.delegation-state) { flex: 1 1 12em; }
+.delegation-name { overflow: hidden; text-overflow: ellipsis; }
+.delegation-state { color: var(--cc-text-faint); font-size: var(--text-xs); margin-left: auto; }
+.delegation-state[data-state="running"], .delegation-state[data-state="accepted"] { color: var(--cc-ok-text); }
+.delegation-state:is([data-state="waiting"], [data-state="submitted"], [data-state="idle"]),
+.delegation-events [data-kind="question"] strong, .delegation-events [data-delivery="claimed"] { color: var(--cc-warn-text); }
+.delegation-state[data-state="failed"], .delegation-events [data-kind="failure"] strong, .delegation-panel [role="alert"] { color: var(--cc-fail-text); }
+.delegation-result { min-width: 0; max-width: 18em; overflow: hidden; text-overflow: ellipsis; color: var(--cc-text-faint); font-size: var(--text-xs); }
+.delegation-result::after { content: attr(data-result); }
+.delegation-link { margin-left: auto; }
+.delegation-blocked { padding-inline: var(--sp-10); color: var(--cc-warn-text); }
+.delegation-panel {
+  position: absolute;
+  inset-inline: 0;
+  bottom: calc(100% + var(--sp-6));
+  max-height: min(55vh, calc(100vh - 240px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--sp-12) var(--sp-16) var(--sp-16);
+  background: var(--cc-panel-raised);
+  box-shadow: var(--edge-float), var(--shadow-md);
+  border-radius: var(--radius-lg);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.delegation-panel > * + * { margin-top: var(--sp-8); }
+.delegation-panel strong { font-weight: var(--fw-semibold); }
+.delegation-panel-head strong { margin-right: auto; }
+.delegation-panel-head button:last-child { padding: 0 var(--sp-6); }
+.delegation-panel textarea {
+  display: block;
+  width: 100%;
+  padding: var(--sp-8) var(--sp-10);
+  font: inherit;
+  color: var(--cc-text);
+  border: var(--hairline) solid var(--cc-border);
+  border-radius: var(--radius-md);
+  background: var(--cc-panel-bg);
+  resize: vertical;
+}
+.delegation-panel textarea::placeholder { color: var(--cc-text-faint); }
+.delegation-row:empty { display: none; }
+.delegation-row button:last-child:not(:first-child) { margin-left: auto; }
+.delegation-note, .delegation-path, .delegation-event-head {
+  font-size: var(--text-xs);
+  color: var(--cc-text-dim);
+}
+.delegation-path { color: var(--cc-text-faint); margin-top: var(--sp-2); }
+.delegation-goal { font-size: var(--text-base); white-space: pre-wrap; }
+.delegation-events {
+  list-style: none;
+  padding: 0;
+  margin-bottom: 0;
+  max-height: 20vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.delegation-events li { padding: var(--sp-8) 0; border-top: var(--hairline) solid var(--line-subtle); }
+.delegation-event-head strong { color: var(--cc-text); }
+.delegation-event-head time { margin-left: auto; color: var(--cc-text-faint); }
+.delegation-text, .delegation-evidence { white-space: pre-wrap; margin-top: var(--sp-4); }
+.delegation-evidence {
+  background: var(--cc-code-bg);
+  color: var(--cc-text-dim);
+  font-size: var(--text-xs);
+  padding: var(--sp-6) var(--sp-8);
+  border-radius: var(--radius-sm);
+}
+.delegation-panel summary { padding-block: var(--sp-6); }
+
+/* 侧栏的父子层级与任务栏共用一组轻量样式。子会话仍是可点的真实会话行，
+   只在父会话下收进缩进列，避免刷新或搜索后又回到普通分组。 */
+.chat-sidebar-hierarchy { display: flex; flex-direction: column; min-width: 0; }
+.chat-sidebar-child-list { position: relative; display: flex; flex-direction: column; gap: 1px; margin-left: var(--sp-16); padding-left: var(--sp-8); }
+.chat-sidebar-child-list::before { content: ""; position: absolute; inset-block: var(--sp-4); left: 0; width: var(--hairline); background: var(--line-subtle); }
+.chat-sidebar-child-item { color: var(--cc-text-dim); }
+.chat-sidebar-child-item::before { content: ""; position: absolute; left: calc(-1 * var(--sp-8)); top: 50%; width: var(--sp-8); height: var(--hairline); background: var(--line-subtle); }

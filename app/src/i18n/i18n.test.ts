@@ -11,6 +11,12 @@ function keys(o: object, prefix = ""): string[] {
 }
 
 describe("i18n dicts", () => {
+  it("旧投递只说明不再单独发送，保留要求本身和新版的送达状态", () => {
+    expect([zh.delegation.delivery.stale, en.delegation.delivery.stale]).toEqual([
+      "不再单独发送", "Won’t be sent separately",
+    ]);
+  });
+
   it("zh/en key sets identical", () => {
     expect(keys(en).sort()).toEqual(keys(zh).sort());
   });

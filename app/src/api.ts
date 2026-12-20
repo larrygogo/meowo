@@ -4,6 +4,9 @@ import { appConfirm } from "./confirm";
 import type { AgentDescriptor as AgentDescriptorDto } from "./generated/contracts/AgentDescriptor";
 import type { ChatUi as ChatUiDto } from "./generated/contracts/ChatUi";
 import type { ChatHistoryDto } from "./generated/contracts/ChatHistoryDto";
+import type { Delegation } from "./generated/contracts/Delegation";
+import type { DelegationAction } from "./generated/contracts/DelegationAction";
+import type { DelegationSessionLink } from "./generated/contracts/DelegationSessionLink";
 import type { JournalBatch } from "./generated/contracts/JournalBatch";
 import type { AgentExtensionsDto } from "./generated/contracts/AgentExtensionsDto";
 import type { LaunchChoice } from "./generated/contracts/LaunchChoice";
@@ -306,6 +309,21 @@ export type { LiveSessionCounts };
 
 export type ChatItem = GeneratedChatItem;
 export type ChatHistory = ChatHistoryDto;
+
+// 仅桌面可调用：宿主按真实会话检查目录、账号和操作权限。手机桥不暴露委派命令。
+export function getDelegation(sessionId: number): Promise<Delegation | null> {
+  return invoke("delegation_get", { sessionId });
+}
+export function delegationHistory(sessionId: number): Promise<Delegation[]> {
+  return invoke("delegation_history", { sessionId });
+}
+/** 侧栏层级索引。归属由 store 的 child marker 判定，孤立子会话也会返回。 */
+export function delegationSessionLinks(): Promise<DelegationSessionLink[]> {
+  return invoke("delegation_session_links");
+}
+export function actOnDelegation(sessionId: number, action: DelegationAction): Promise<Delegation> {
+  return invoke("delegation_act", { sessionId, action });
+}
 /** 一次委派可能派出多个子任务（kimi 的 AgentSwarm），故按分支返回。 */
 export type SubagentRun = GeneratedSubagentRun;
 /** 一次未结委派的侧车实测状态，见 {@link probeSubagentStates}。 */
@@ -1500,6 +1518,9 @@ export function getLiveSessionsPage(
   order: "activity" | "created" | "manual" = "activity",
   /** 不管设置「显示外部会话」，外部会话照样给。只有灵动岛折叠条传 true（它归「外部终端的会话也提醒」管）。 */
   includeExternal = false,
+  /** 仅会话侧栏开启。把后端单独返回的 confirmed child 附到本页，供侧栏按
+      delegation links 组成嵌套树；其它消费方保持普通会话语义，不把 child 当独立项。 */
+  includeDelegatedChildren = false,
 ): Promise<LiveSessionsPage> {
   return invoke<unknown>("get_live_sessions_page", {
     filter,
@@ -1530,9 +1551,14 @@ export function getLiveSessionsPage(
           : null,
       };
     }
-    const page = res as Partial<LiveSessionsPage> | null | undefined;
+    const page = res as (Partial<LiveSessionsPage> & { child_items?: LiveSession[] }) | null | undefined;
     if (page && Array.isArray(page.items)) {
-      return { items: page.items, next_cursor: page.next_cursor ?? null };
+      // The backend keeps confirmed children outside ordinary `items` so they do
+      // not consume a page slot or cursor. Only the sidebar opts into merging them
+      // for its in-memory hierarchy. Other consumers must keep ordinary-session
+      // semantics and must not treat a child as a separate top-level item.
+      const children = includeDelegatedChildren && Array.isArray(page.child_items) ? page.child_items : [];
+      return { items: [...page.items, ...children], next_cursor: page.next_cursor ?? null };
     }
     return { items: [], next_cursor: null };
   });

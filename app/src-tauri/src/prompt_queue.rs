@@ -21,6 +21,7 @@ fn dto(item: QueuedPrompt) -> Result<QueuedPromptDto, String> {
 
 fn emit(app: &tauri::AppHandle, session_id: i64) {
     let _ = app.emit("prompt-queue-changed", PromptQueueChangedDto { session_id });
+    crate::delegation::wake(app, session_id);
 }
 
 fn validate(draft: &QueueDraftDto) -> Result<(), String> {
@@ -109,7 +110,7 @@ fn combined_input(items: &[QueuedPrompt]) -> Result<PromptInput, String> {
     if texts.is_empty() && attachments.is_empty() {
         return Err("queue/empty".into());
     }
-    Ok(PromptInput { text: texts.join("\n\n"), attachments })
+    Ok(PromptInput::user(texts.join("\n\n"), attachments))
 }
 
 fn dispatch_chat(

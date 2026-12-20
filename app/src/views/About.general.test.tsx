@@ -44,6 +44,15 @@ const teamSwitch = () => screen.findByRole<HTMLButtonElement>("switch", { name: 
 
 const gateRow = () => screen.queryByRole("switch", { name: `${zh.settings.keepAwakeGroup} · ${zh.settings.keepAwakeLeadGate}` });
 
+it("通用设置不要求先开启委派，不改动已有 Lead 开关", async () => {
+  api.leadWorkflowInstalled.mockResolvedValue(false);
+  render(<GeneralSection />);
+  await teamSwitch();
+  expect(screen.queryByRole("switch", { name: /会话委派/ })).toBeNull();
+  expect(api.setSettings).not.toHaveBeenCalled();
+  expect(api.setTeamWorkflow).not.toHaveBeenCalled();
+});
+
 describe("「防止电脑休眠」组：关卡那一行跟着 Lead 是否装着", () => {
   it("Claude Code 和其他 CLI 都没装 Lead：组里只有「有会话在运行时」一个子开关", async () => {
     api.leadWorkflowInstalled.mockResolvedValue(false);
