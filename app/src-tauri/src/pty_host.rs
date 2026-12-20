@@ -115,7 +115,6 @@ impl PtyHost for AppPtyHost {
         let _ = (db, from, to);
     }
     fn reassign_panels(&self, from: i64, to: i64) {
-        crate::device_context::rebind_input(from, to);
         crate::browser_agent::reassign_panels(from, to);
     }
     fn migrate_queued_settings(&self, from: i64, to: i64) {
@@ -185,8 +184,7 @@ impl PtyHost for AppPtyHost {
         } else if tool == "memory_review" {
             crate::shared_memory::submit_review(session_id, args)
         } else if tool == "session_context" {
-            let app = app().ok_or("Meowo 还没准备好")?;
-            let mut text = crate::device_context::hint(&app, session_id);
+            let mut text = String::new();
             if let Some(cwd) = crate::open_store(&crate::db_path()).ok().and_then(|store| store.session_cwd(session_id).ok().flatten()) {
                 text.push_str(&crate::workspace::shared_rules::direct(&crate::workspace::root(), std::path::Path::new(&cwd)));
                 text.push_str(&crate::shared_memory::review_prompt(session_id));
@@ -224,16 +222,7 @@ impl PtyHost for AppPtyHost {
             }
             outcome
         } else {
-            let mut result = crate::browser_agent::handle(session_id, tool, args)?;
-            if !crate::device_context::needs_hint(tool) {
-                return Ok(result);
-            }
-            if let (Some(app), Some(text)) = (app(), result.get_mut("text")) {
-                if let Some(body) = text.as_str() {
-                    *text = format!("{}\n{body}", crate::device_context::hint(&app, session_id)).into();
-                }
-            }
-            Ok(result)
+            crate::browser_agent::handle(session_id, tool, args)
         }
     }
 }

@@ -42,7 +42,7 @@ const notifyReceipt = (outcome: string, level = "done", extra: Record<string, un
 
 describe("回执解析", () => {
   it("文件卡：名字、大小、快照路径、说明；坏了返回 null", () => {
-    expect(parseFileReceipt(fileReceipt())).toEqual({ name: "Meowo-setup.exe", size: 22235771, path: SNAP, caption: "装好后试试 Tab" });
+    expect(parseFileReceipt(fileReceipt())).toEqual({ name: "Meowo-setup.exe", size: 22235771, path: SNAP, caption: "装好后试试 Tab", preview: null, previewTruncated: false });
     expect(parseFileReceipt("[File: {坏了]")).toBeNull();
     expect(parseFileReceipt("没有摘要")).toBeNull();
   });
@@ -76,6 +76,13 @@ describe("文件卡", () => {
     await waitFor(() => expect(api.saveDeliveredFile).toHaveBeenCalledWith(SNAP, "D:\\下载\\Meowo-setup.exe"));
   });
 
+  it("文本文件：在文件卡下方直接显示受限内容预览，截断时说明原件仍可保存", () => {
+    const receipt = fileReceipt({ name: "规则.md", caption: null, preview: "# 标题\\n\\n第一段", previewTruncated: true });
+    render(<ToolActivity item={call("fp", "mcp__meowo__send_file")} result={result("fp", receipt)} />);
+    expect(screen.getByTestId("file-preview").textContent).toContain("# 标题");
+    expect(screen.getByText("只显示开头内容，原件可另存")).toBeTruthy();
+  });
+
   it("快照被清理了：写明已清理，不给按钮", async () => {
     api.deliveredFileExists.mockResolvedValue(false);
     render(<ToolActivity item={call("f2", "mcp__meowo__send_file")} result={result("f2", fileReceipt())} />);
@@ -91,6 +98,16 @@ describe("文件卡", () => {
     expect(link.getAttribute("download")).toBe("Meowo-setup.exe");
     expect(screen.queryByText("打开")).toBeNull();
     expect(api.deliveredFileExists).not.toHaveBeenCalled();
+  });
+
+  it("手机：旧回执没有预览字段时，小型文本文件会补读一段内容", async () => {
+    remote = true;
+    const fetchMock = vi.fn(async () => new Response("任务,分组\\nlogin,登录", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<ToolActivity item={call("f-old", "mcp__meowo__send_file")} result={result("f-old", fileReceipt({ name: "规则.csv", size: 30, preview: undefined }))} />);
+    await waitFor(() => expect(screen.getByTestId("file-preview").textContent).toContain("任务,分组"));
+    expect(fetchMock).toHaveBeenCalledWith(`/download?path=${encodeURIComponent(SNAP)}&token=t`);
+    vi.unstubAllGlobals();
   });
 
   it("手机：点下载时快照已被回收（404），卡片改写「已清理」，不跳去报错页", async () => {
