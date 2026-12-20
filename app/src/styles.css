@@ -5214,7 +5214,8 @@ button.chat-turn-changes-toggle:hover { background: var(--fill-hover); color: va
 .chat-sent-caption { max-width: min(520px, 100%); color: var(--cc-text); font-size: var(--text-base); line-height: var(--leading-normal); white-space: pre-wrap; overflow-wrap: anywhere; }
 /* AI 交来的文件（send_file，FileCard.tsx）：一行卡片，左边类型图标，中间名字和「类型 · 大小」，右边动作。
    中性灰底，不上品牌色（品牌色只给主按钮级强调，这里「打开」用中性按钮，避免一屏多个青柠块）。 */
-.chat-file { display: flex; align-items: center; gap: var(--sp-12); width: min(440px, 100%); padding: var(--sp-10) var(--sp-12); border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-lg); background: var(--fill-selected); }
+.chat-file-stack { display: flex; flex-direction: column; gap: var(--sp-6); width: min(560px, 100%); }
+.chat-file { display: flex; align-items: center; gap: var(--sp-12); width: 100%; padding: var(--sp-10) var(--sp-12); border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-lg); background: var(--fill-selected); }
 .chat-file-icon { flex: none; width: 40px; height: 40px; display: grid; place-items: center; border-radius: var(--radius-md); background: var(--fill-hover); color: var(--cc-text-dim); }
 .chat-file-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
 .chat-file-name { overflow: hidden; color: var(--cc-text); font-size: var(--text-base); font-weight: var(--fw-medium); line-height: var(--leading-normal); white-space: nowrap; text-overflow: ellipsis; }
@@ -5227,6 +5228,10 @@ button.chat-turn-changes-toggle:hover { background: var(--fill-hover); color: va
 .chat-file-btn.is-icon:hover { background: var(--fill-hover); box-shadow: none; color: var(--cc-text); }
 .chat-file[data-missing] .chat-file-name, .chat-file[data-missing] .chat-file-icon { color: var(--cc-text-faint); }
 .chat-file-pending { height: 62px; width: min(440px, 100%); }
+.chat-file-preview { width: 100%; padding: var(--sp-8) var(--sp-10); border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-md); background: var(--cc-code-bg); overflow: hidden; }
+.chat-file-preview-title { margin-bottom: var(--sp-4); color: var(--cc-text-faint); font-size: var(--text-xs); font-weight: var(--fw-medium); }
+.chat-file-preview pre { max-height: 280px; margin: 0; overflow: auto; color: var(--cc-text); font: 12px/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-file-preview-note { margin-top: var(--sp-6); color: var(--cc-text-faint); font-size: var(--text-2xs); }
 /* 提醒类型放在行首，次要的送达说明在窄屏上整段换行。 */
 .chat-notify {
   --notify-tone: var(--cc-text-dim);

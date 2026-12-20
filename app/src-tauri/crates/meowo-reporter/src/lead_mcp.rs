@@ -245,7 +245,7 @@ impl Server {
                 let tools = if auth(None, true).is_ok() {
                     json!([{
                         "name":"lead_wait",
-                        "description":"Wait for the leader's answer to your own Lead gate and its version. Follow the returned instructions to record and consume the decision. Delivery alone is not consumption. Cancellation leaves the answer on disk.",
+                        "description":"Waits for the leader's answer to this session's Lead gate and version. The result reports the answer state. Delivery and consumption are tracked separately. Cancellation leaves the answer on disk.",
                         "inputSchema":{"type":"object","properties":{"taskSlug":{"type":"string"},"gateId":{"type":"string"}},"additionalProperties":false}
                     }])
                 } else {

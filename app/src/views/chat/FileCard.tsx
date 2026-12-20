@@ -22,7 +22,7 @@ import { ImageFailure } from "./ChatImage";
 import { useToolRunState } from "./toolState";
 import type { ToolCall, ToolOutcome } from "./toolSteps";
 
-export type DeliveredFile = { name: string; size: number; path: string; caption: string | null };
+export type DeliveredFile = { name: string; size: number; path: string; caption: string | null; preview: string | null; previewTruncated: boolean };
 export type NotifyLevel = keyof Dict["chat"]["notifyLevels"];
 export type NotifyOutcome = keyof Dict["chat"]["notifyOutcome"];
 export type NotifySummary = { level: NotifyLevel; message: string; outcome: NotifyOutcome; percent?: number; url?: string };
@@ -41,6 +41,9 @@ const NOTIFY_ICON: Record<NotifyLevel, Glyph> = {
 
 const FILE_MARKER = "[File: ";
 const NOTIFY_MARKER = "[Notify: ";
+const PREVIEW_MAX_BYTES = 24 * 1024;
+const REMOTE_PREVIEW_MAX_FILE_BYTES = 1024 * 1024;
+const TEXT_PREVIEW_EXTS = new Set(["md", "markdown", "txt", "text", "csv", "tsv", "json", "jsonl", "yaml", "yml", "toml", "xml", "log", "sql"]);
 
 /** 回执里最后一行以 marker 开头、以 `]` 结尾的 JSON。读不出来返回 null。 */
 function markerJson(text: string, marker: string): Record<string, unknown> | null {
@@ -58,7 +61,9 @@ export function parseFileReceipt(text: string): DeliveredFile | null {
   const raw = markerJson(text, FILE_MARKER);
   if (!raw || typeof raw.name !== "string" || typeof raw.path !== "string" || typeof raw.size !== "number") return null;
   const caption = typeof raw.caption === "string" && raw.caption.trim() ? raw.caption.trim() : null;
-  return { name: raw.name, size: raw.size, path: raw.path, caption };
+  const preview = typeof raw.preview === "string" && raw.preview ? raw.preview : null;
+  const previewTruncated = raw.previewTruncated === true;
+  return { name: raw.name, size: raw.size, path: raw.path, caption, preview, previewTruncated };
 }
 
 export function parseNotifyReceipt(text: string): NotifySummary | null {
@@ -133,6 +138,11 @@ function Pending({ text }: { text: string }) {
   );
 }
 
+function canPreviewText(name: string, size: number): boolean {
+  const ext = /\.([a-z0-9]+)$/i.exec(name)?.[1]?.toLowerCase();
+  return !!ext && TEXT_PREVIEW_EXTS.has(ext) && size <= REMOTE_PREVIEW_MAX_FILE_BYTES;
+}
+
 /** 一条 send_file 调用：还在复制时转圈，失败给原因，成功出文件卡。 */
 export const FileMessage = memo(function FileMessage({ item, result }: { item: ToolCall; result?: ToolOutcome }) {
   const t = useT();
@@ -156,6 +166,8 @@ export function FileCard({ file }: { file: DeliveredFile }) {
   const remote = remoteUi();
   const { shown: saved, flash } = useFlash();
   const [error, setError] = useState<string | null>(null);
+  const [preview, setPreview] = useState(file.preview);
+  const [previewTruncated, setPreviewTruncated] = useState(file.previewTruncated);
   // 快照被回收（交付目录超了上限）以后：卡片还在，按钮收起，写明已清理。手机端不问，下载时后端回 404 再说。
   const [missing, setMissing] = useState(false);
   useEffect(() => {
@@ -185,6 +197,33 @@ export function FileCard({ file }: { file: DeliveredFile }) {
     }
   };
   const href = remote ? deliveredDownloadSrc(file.path) : null;
+  // 旧回执没有 preview 字段：手机只为小型文本文件补读一次下载流，让历史消息也能看懂。
+  useEffect(() => {
+    setPreview(file.preview);
+    setPreviewTruncated(file.previewTruncated);
+  }, [file.preview, file.previewTruncated]);
+  useEffect(() => {
+    if (preview || !remote || !href || !canPreviewText(file.name, file.size)) return;
+    let alive = true;
+    fetch(href)
+      .then(async (response) => response.ok ? new Uint8Array(await response.arrayBuffer()) : null)
+      .then((bytes) => {
+        if (!alive || !bytes) return;
+        const truncated = file.size > PREVIEW_MAX_BYTES || bytes.length > PREVIEW_MAX_BYTES;
+        const head = bytes.slice(0, PREVIEW_MAX_BYTES);
+        try {
+          const text = new TextDecoder("utf-8", { fatal: true }).decode(head);
+          if (alive && text) {
+            setPreview(text);
+            setPreviewTruncated(truncated);
+          }
+        } catch {
+          // 二进制或非 UTF-8 文本不显示预览，仍保留下载按钮。
+        }
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [file.name, file.size, href, preview, remote]);
   // 手机：点下载先问一声（HEAD，不传文件）还在不在。已被回收的不跳到一页报错，卡片改写「已清理」。
   const download = async (event: { preventDefault: () => void }) => {
     if (!href) return;
@@ -208,37 +247,46 @@ export function FileCard({ file }: { file: DeliveredFile }) {
     link.remove();
   };
   return (
-    <div className="chat-file" data-missing={missing || undefined} data-testid="file-card">
-      <div className="chat-file-icon" data-kind={kind} aria-hidden="true">
-        <Icon glyph={KIND_ICON[kind] ?? icFile} size={20} />
+    <div className="chat-file-stack">
+      <div className="chat-file" data-missing={missing || undefined} data-testid="file-card">
+        <div className="chat-file-icon" data-kind={kind} aria-hidden="true">
+          <Icon glyph={KIND_ICON[kind] ?? icFile} size={20} />
+        </div>
+        <div className="chat-file-body">
+          <span className="chat-file-name" title={file.name}>{file.name}</span>
+          <span className="chat-file-meta">
+            {missing ? t.chat.fileMissing : `${t.chat.fileKinds[kind]} · ${formatSize(file.size)}`}
+          </span>
+          {error && <span className="chat-file-error" role="alert">{error}</span>}
+        </div>
+        {!missing && (
+          <div className="chat-file-actions">
+            {remote ? (
+              href && (
+                <a className="chat-file-btn is-lead" href={href} download={file.name} rel="noreferrer" onClick={(event) => void download(event)}>
+                  <Icon glyph={icDownload} size={14} />
+                  <span>{t.chat.fileDownload}</span>
+                </a>
+              )
+            ) : (
+              <>
+                <button type="button" className="chat-file-btn is-lead" onClick={open}>{t.chat.fileOpen}</button>
+                <button type="button" className="chat-file-btn is-icon" onClick={reveal} aria-label={t.chat.fileReveal} data-tip={t.chat.fileReveal}>
+                  <Icon glyph={icFolderOpen} size={16} />
+                </button>
+                <button type="button" className="chat-file-btn is-icon" onClick={() => void saveAs()} aria-label={saved ? t.chat.fileSaved : t.chat.fileSaveAs} data-tip={saved ? t.chat.fileSaved : t.chat.fileSaveAs}>
+                  <Icon glyph={icDownload} size={16} />
+                </button>
+              </>
+            )}
+          </div>
+        )}
       </div>
-      <div className="chat-file-body">
-        <span className="chat-file-name" title={file.name}>{file.name}</span>
-        <span className="chat-file-meta">
-          {missing ? t.chat.fileMissing : `${t.chat.fileKinds[kind]} · ${formatSize(file.size)}`}
-        </span>
-        {error && <span className="chat-file-error" role="alert">{error}</span>}
-      </div>
-      {!missing && (
-        <div className="chat-file-actions">
-          {remote ? (
-            href && (
-              <a className="chat-file-btn is-lead" href={href} download={file.name} rel="noreferrer" onClick={(event) => void download(event)}>
-                <Icon glyph={icDownload} size={14} />
-                <span>{t.chat.fileDownload}</span>
-              </a>
-            )
-          ) : (
-            <>
-              <button type="button" className="chat-file-btn is-lead" onClick={open}>{t.chat.fileOpen}</button>
-              <button type="button" className="chat-file-btn is-icon" onClick={reveal} aria-label={t.chat.fileReveal} data-tip={t.chat.fileReveal}>
-                <Icon glyph={icFolderOpen} size={16} />
-              </button>
-              <button type="button" className="chat-file-btn is-icon" onClick={() => void saveAs()} aria-label={saved ? t.chat.fileSaved : t.chat.fileSaveAs} data-tip={saved ? t.chat.fileSaved : t.chat.fileSaveAs}>
-                <Icon glyph={icDownload} size={16} />
-              </button>
-            </>
-          )}
+      {preview && (
+        <div className="chat-file-preview" data-testid="file-preview">
+          <div className="chat-file-preview-title">{t.chat.filePreview}</div>
+          <pre>{preview}</pre>
+          {previewTruncated && <div className="chat-file-preview-note">{t.chat.filePreviewTruncated}</div>}
         </div>
       )}
     </div>

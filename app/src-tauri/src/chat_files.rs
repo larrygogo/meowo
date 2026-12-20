@@ -27,6 +27,7 @@ pub(crate) const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
 /// 交付目录总量上限：超出按最近一次交付时间删最旧的。
 const TOTAL_CAP: u64 = 2 * 1024 * 1024 * 1024;
 const CAPTION_MAX: usize = 300;
+const PREVIEW_MAX_BYTES: usize = 24 * 1024;
 
 /// 交付目录：`<数据根>/files/sent`。手机下载路由与桌面「打开 / 另存为」只认这里面的文件。
 pub(crate) fn files_root() -> PathBuf {
@@ -75,6 +76,7 @@ fn send_into(root: &Path, args: &Value) -> Result<String, String> {
         .ok_or_else(|| format!("认不出文件名：{raw}"))?;
     std::fs::create_dir_all(root).map_err(|e| format!("建交付目录失败：{e}"))?;
     let (snapshot, size, digest) = snapshot_into(root, &source, &name)?;
+    let preview = text_preview(&snapshot, &name);
     prune(root, TOTAL_CAP, Some(&root.join(&digest)));
     let caption = args
         .get("caption")
@@ -88,11 +90,47 @@ fn send_into(root: &Path, args: &Value) -> Result<String, String> {
         "path": snapshot.to_string_lossy(),
         "sha256": digest,
         "caption": caption,
+        "preview": preview.as_ref().map(|p| p.text.as_str()),
+        "previewTruncated": preview.as_ref().is_some_and(|p| p.truncated),
     });
     Ok(format!(
-        "文件已交给用户：{name}（{}）。对话里会显示成文件卡，用户可以打开或下载；不用再贴路径。用户拿到的是现在这一份，之后改了原文件要重新交。\n{FILE_MARKER}{card}]",
+        "文件原件已保存：{name}（{}）。对话里会显示文件卡，文本格式会附一段内容预览，原件可以打开或下载。用户拿到的是现在这一份，之后改了原文件要重新交。\n{FILE_MARKER}{card}]",
         human_size(size)
     ))
+}
+
+struct TextPreview {
+    text: String,
+    truncated: bool,
+}
+
+/// 只给手机预览明确的文本格式，并限制体积。二进制和不完整 UTF-8 不进入回执，
+/// 这样文件卡不会因为一份日志或压缩包把聊天记录撑大。
+fn text_preview(path: &Path, name: &str) -> Option<TextPreview> {
+    let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
+    if !matches!(
+        ext.as_str(),
+        "md" | "markdown" | "txt" | "text" | "csv" | "tsv" | "json" | "jsonl" | "yaml" | "yml" | "toml" | "xml" | "log" | "sql"
+    ) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    let mut input = std::fs::File::open(path).ok()?;
+    std::io::Read::by_ref(&mut input)
+        .take((PREVIEW_MAX_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let truncated = bytes.len() > PREVIEW_MAX_BYTES;
+    if truncated {
+        bytes.truncate(PREVIEW_MAX_BYTES);
+    }
+    if truncated {
+        while std::str::from_utf8(&bytes).is_err() {
+            bytes.pop();
+        }
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    Some(TextPreview { text, truncated })
 }
 
 /// 边复制边算指纹：先写进交付目录里的临时文件，算完再挪到 `<指纹>/f/<文件名>`（文件单放一层，
@@ -494,6 +532,36 @@ mod tests {
         let again = card_of(&send_into(&root, &json!({ "path": source.to_string_lossy() })).unwrap());
         assert_eq!(again["path"], card["path"]);
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn text_files_include_a_small_preview_but_binary_files_do_not() {
+        let work = temp_dir("preview-work");
+        let root = temp_dir("preview-root");
+        let text = work.join("规则.md");
+        std::fs::write(&text, "# 标题\n\n第一段\n").unwrap();
+        let card = card_of(&send_into(&root, &json!({ "path": text.to_string_lossy() })).unwrap());
+        assert_eq!(card["preview"], "# 标题\n\n第一段\n");
+        assert_eq!(card["previewTruncated"], false);
+
+        let binary = work.join("archive.zip");
+        std::fs::write(&binary, [0, 159, 146, 150]).unwrap();
+        let card = card_of(&send_into(&root, &json!({ "path": binary.to_string_lossy() })).unwrap());
+        assert!(card["preview"].is_null());
+        assert_eq!(card["previewTruncated"], false);
+    }
+
+    #[test]
+    fn text_preview_truncates_on_a_utf8_boundary() {
+        let work = temp_dir("preview-truncate-work");
+        let root = temp_dir("preview-truncate-root");
+        let text = work.join("长文本.txt");
+        std::fs::write(&text, "界".repeat(PREVIEW_MAX_BYTES)).unwrap();
+        let card = card_of(&send_into(&root, &json!({ "path": text.to_string_lossy() })).unwrap());
+        let preview = card["preview"].as_str().unwrap();
+        assert!(preview.len() <= PREVIEW_MAX_BYTES);
+        assert_eq!(card["previewTruncated"], true);
+        assert!(std::str::from_utf8(preview.as_bytes()).is_ok());
     }
 
     #[test]

@@ -1837,6 +1837,8 @@ export const zh = {
     fileSaveAs: "另存为…",
     fileSaved: "已保存",
     fileDownload: "下载",
+    filePreview: "内容预览",
+    filePreviewTruncated: "只显示开头内容，原件可另存",
     fileMissing: "文件已被自动清理，可以让 Agent 重新发送",
     fileKinds: {
       installer: "安装包",
