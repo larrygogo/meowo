@@ -11,7 +11,7 @@
 //     或转成页内事件(新建会话),其余静默 no-op。
 //  3. convertFileSrc —— 图片资源。桌面走 asset:// 协议,远程改指 `/file?path=&token=`(Message.tsx 零改)。
 import { mockIPC, mockWindows, mockConvertFileSrc } from "@tauri-apps/api/mocks";
-import { bootDirect, directFileUrl, directMode, directRpc, directStatus, forgetDirect, hasDirectKey, onDirectFilesReady, subscribeDirect } from "../direct/client";
+import { bootDirect, connectDirect, directFileUrl, directMode, directRpc, directStatus, forgetDirect, hasDirectKey, onDirectFilesReady, subscribeDirect } from "../direct/client";
 // open_new_session_window 转成的页内导航事件。常量本体在 remoteMode(ChatWindow 也要
 // 监听它收抽屉,不能反向 import 移动端模块),这里转出口保持 mobile 侧引用不变。
 import { FILE_TOKEN_REFRESHED_EVENT, IMAGE_LOAD_FAILED_EVENT, NEW_SESSION_EVENT, REMOTE_SETTINGS_PULL_EVENT } from "../remoteMode";
@@ -232,6 +232,9 @@ function rpcTimeout(cmd: string, args: unknown): number {
 const RESUMABLE_COMMANDS = new Set(["get_chat_history", "get_live_sessions_page", "managed_terminal_screen"]);
 /** 在后台待够这么久才重发：切走一两秒连接多半还活着，撤掉反而白等一轮。 */
 const RESUME_STALE_MS = 2_000;
+/** P2P 恢复期间只重试幂等读取，避免用户点一次写操作却落成两次。 */
+const DIRECT_RETRY_WAIT_MS = 12_000;
+const DIRECT_RETRY_MAX = 1;
 const RESUMED = new Error("remote/resumed");
 const resumable = new Set<AbortController>();
 let hiddenAt = 0;
@@ -252,7 +255,39 @@ function watchResume(): void {
   });
 }
 
-async function rpc(cmd: string, args: unknown): Promise<unknown> {
+function isDirectTransient(error: unknown): boolean {
+  return error instanceof Error && (error.message === "remote/unreachable" || error.message === "remote/timeout");
+}
+
+function waitForDirectReady(): Promise<boolean> {
+  if (!directMode) return Promise.resolve(false);
+  const current = directStatus();
+  if (current === "connected") return Promise.resolve(true);
+  if (current === "empty") return Promise.resolve(false);
+  if (current === "failed") connectDirect();
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = window.setTimeout(() => finish(false), DIRECT_RETRY_WAIT_MS);
+    const unsubscribe = subscribeDirect(() => {
+      const next = directStatus();
+      if (next === "connected") finish(true);
+      else if (next === "empty") finish(false);
+    });
+    const finish = (ready: boolean) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      unsubscribe();
+      resolve(ready);
+    };
+    // 状态可能在订阅前已经完成，补一次同步检查避免丢事件。
+    const next = directStatus();
+    if (next === "connected") finish(true);
+    else if (next === "empty") finish(false);
+  });
+}
+
+async function rpc(cmd: string, args: unknown, directRetry = 0): Promise<unknown> {
   if (!RESUMABLE_COMMANDS.has(cmd)) return rpcOnce(cmd, args, null);
   const own = new AbortController();
   resumable.add(own);
@@ -260,6 +295,9 @@ async function rpc(cmd: string, args: unknown): Promise<unknown> {
     return await rpcOnce(cmd, args, own);
   } catch (e) {
     if (own.signal.reason === RESUMED) return rpc(cmd, args);
+    if (directMode && directRetry < DIRECT_RETRY_MAX && isDirectTransient(e) && await waitForDirectReady()) {
+      return rpc(cmd, args, directRetry + 1);
+    }
     throw e;
   } finally {
     resumable.delete(own);

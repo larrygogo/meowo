@@ -1263,6 +1263,45 @@ body.remote-ui .remote-session-list .chat-sidebar-empty { display: flex; flex-di
 @media (prefers-reduced-motion: reduce) {
   .direct-resuming::before { width: 100%; animation: none; }
 }
+  .direct-reconnect {
+    position: fixed;
+    top: calc(env(safe-area-inset-top, 0px) + 10px);
+    left: 50%;
+    z-index: var(--z-modal);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: min(420px, calc(100% - 24px));
+    box-sizing: border-box;
+    padding: 8px 10px 8px 12px;
+    border: var(--hairline) solid color-mix(in srgb, var(--cc-err-vivid) 30%, var(--cc-border));
+    border-radius: var(--radius-full);
+    background: color-mix(in srgb, var(--cc-panel-raised) 94%, var(--cc-err-vivid));
+    box-shadow: var(--shadow-sm);
+    color: var(--cc-text);
+    font-size: 13px;
+    line-height: 1.35;
+    transform: translateX(-50%);
+    pointer-events: none;
+  }
+  .direct-reconnect span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .direct-reconnect button {
+    flex: none;
+    min-height: 30px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: var(--radius-full);
+    background: var(--cc-text);
+    color: var(--cc-l0);
+    font: inherit;
+    font-weight: var(--fw-semibold);
+    cursor: pointer;
+    pointer-events: auto;
+  }
+  .direct-reconnect button:active { transform: scale(0.98); }
+  @media (prefers-reduced-motion: reduce) {
+    .direct-reconnect button:active { transform: none; }
+  }
 .remote-gate-card {
   width: min(380px, 100%);
   display: flex;
