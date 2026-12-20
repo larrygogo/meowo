@@ -94,7 +94,7 @@ function TodosIcon({ className }: { className: string }) {
   return <Icon glyph={icList} size={16} className={className} />;
 }
 
-/// 侧边面板里 Lead 页签的状态，对话窗给；手机远程页没有右侧面板，不给（停靠区保持原样，也不出「在侧边面板打开」）。
+/// 侧边面板里 Lead 页签的状态，对话窗给；手机远程页没有右侧面板，不给（停靠区保持原样）。
 export type LeadTabLink = {
   /** 这个会话的侧边面板里开着 Lead 页签（不论面板收没收起）。 */
   open: boolean;
@@ -104,7 +104,7 @@ export type LeadTabLink = {
   onOpen: () => void;
 };
 
-/// 由侧边面板的页签状态算出 LeadTabLink（对话窗和单测共用这一处）。手机远程页没有右侧面板，给 null。
+/// 由侧边面板的页签状态算出 LeadTabLink（对话窗和单测共用这一处）。桌面端入口统一进这里，手机远程页给 null。
 /// visible：面板此刻是否展开（对话窗里被新建页等盖住时算收起）。
 export function leadTabLink(state: PanelState, visible: boolean, onOpen: () => void, remote = remoteUi()): LeadTabLink | null {
   if (remote) return null;
@@ -254,6 +254,8 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
 
   const done = todos.filter((todo) => todo.status === "completed").length;
   const close = () => setPanel(null);
+  // 桌面端统一从 Lead 页签进入，避免同一份任务同时有停靠浮层和右侧页签两套入口。
+  // leadTab 为空时是手机远程页，或旧调用没有接入侧边面板，继续使用停靠面板兜底。
   const openLeadInPanel = leadTab ? () => { setPanel(null); leadTab.onOpen(); } : undefined;
   // 等作答的关卡收在 Lead 面板里、不在对话底部常驻（用户 2026-12-05：「lead 的验收卡能不能收到 lead 面板里」，
   // 此前常驻卡挡住正在读的对话，收起了又要记状态）。提醒靠胶囊上的「待拍板」。
@@ -301,10 +303,11 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
       )}
       {!loading && (
         <div className="dock-workbar">
-          {leadTask && (leadTab && leadInPanel
-            ? <LeadPill task={leadTask} active={leadTab.shown} onClick={leadTab.onOpen} inPanel />
+          {leadTask && (leadTab
+            ? <LeadPill task={leadTask} active={leadTab.shown} onClick={leadTab.onOpen} inPanel={leadInPanel} />
             : <LeadPill task={leadTask} active={panel === "lead"} onClick={() => toggle("lead")} />)}
-          {!leadTask && leadFailure && <button type="button" className="ui-pill" onClick={refreshLead} title={formatBackendError(leadFailure, t.locale)}>
+          {/* 手机端没有桌面侧栏的错误出口，快照偶发失败时继续后台轮询，不把「数据待更新」常驻在输入框上方。 */}
+          {!leadTask && leadFailure && !remoteUi() && <button type="button" className="ui-pill" onClick={refreshLead} title={formatBackendError(leadFailure, t.locale)}>
             {t.chat.leadEntry}<span className="ui-pill-meta">{t.chat.leadDataIssue}</span>
           </button>}
           {showPlan && (

@@ -122,6 +122,18 @@ describe("Lead 入口", () => {
     expect(await screen.findByRole("button", { name: /Lead.*数据待更新/ })).toBeTruthy();
   });
 
+  it("手机快照失败时继续重试，但不显示桌面错误胶囊", async () => {
+    (globalThis as Record<string, unknown>).__MEOWO_REMOTE__ = true;
+    try {
+      snapshot.mockRejectedValue("remote/not_session_dir");
+      render(<DockWork sessionId={1} cwd="C:/repo" ccSessionId="cc-1" items={[]} history={history} loading={false} />);
+      await waitFor(() => expect(snapshot).toHaveBeenCalledWith("C:/repo", "cc-1"));
+      expect(screen.queryByRole("button", { name: /Lead.*数据待更新/ })).toBeNull();
+    } finally {
+      delete (globalThis as Record<string, unknown>).__MEOWO_REMOTE__;
+    }
+  });
+
   // 用户 2026-12-05：「lead 的验收卡能不能收到 lead 面板里」——对话底部不再常驻，胶囊写「待拍板」，点开在清单上面作答。
   it("待拍板的关卡收在 Lead 面板里：底部不常驻，胶囊写待拍板，点开在清单上面", async () => {
     snapshot.mockResolvedValue(task({ gate: gate("C") }));
@@ -676,7 +688,8 @@ describe("Lead 面板概览", () => {
     expect(stages().map((n) => n.textContent)).toEqual(["访谈", "规格", "方案", "实施", "验证", "完成"]);
     expect(stages().filter((n) => n.classList.contains("is-done")).length).toBe(4);
     expect(container.querySelector('[aria-current="step"]')?.textContent).toBe("验证");
-    expect(container.querySelector(".lead-latest")?.textContent).toBe("最近：第 2 轮做空");
+    expect(container.querySelector(".lead-latest.lead-current")?.textContent).toBe("最近：第 2 轮做空");
+    expect(container.querySelector(".lead-overview")?.firstElementChild?.classList.contains("lead-stages-row")).toBe(true);
     rerender(<LeadPanel task={task({ phase: "done" })} onClose={() => {}} />);
     expect(stages().every((n) => n.classList.contains("is-done"))).toBe(true);
     expect(container.querySelector('[aria-current="step"]')).toBeNull();
