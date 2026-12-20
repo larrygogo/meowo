@@ -55,6 +55,15 @@ describe("方案卡回执", () => {
     expect(parseChoicesReceipt(receipt([{ label: "只有一个" }]))).toBeNull();
     expect(parseChoicesReceipt("[Choices: {坏了]")).toBeNull();
   });
+
+  it("选项正文里的解析代码不会产生图片引用", () => {
+    const text = [
+      `let path = text.split("[Image: source: ").nth(1).and_then((rest) => rest.strip_suffix(']'));`,
+      `[Choices: ${JSON.stringify({ question: "选哪个？", options: OPTIONS })}]`,
+    ].join("\n");
+    const parsed = parseChoicesReceipt(text)!;
+    expect(parsed.options.map((option) => option.image)).toEqual([null, null, null]);
+  });
 });
 
 describe("方案卡替用户发的消息", () => {

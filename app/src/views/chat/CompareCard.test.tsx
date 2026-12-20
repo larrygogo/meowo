@@ -45,6 +45,14 @@ describe("对照回执", () => {
     // 摘要坏了或丢了：照样给两张图，摘要为 null（Codex 转义输出时只还原了引用行）。
     expect(parseCompareReceipt(`[Image: source: ${DIR}a.png]\n[Image: source: ${DIR}b.png]\n[Image compare: {坏了]`)?.summary).toBeNull();
   });
+
+  it("对照回执里的解析代码不会产生图片引用", () => {
+    const text = [
+      `let path = text.split("[Image: source: ").nth(1).and_then((rest) => rest.strip_suffix(']'));`,
+      `[Image compare: ${JSON.stringify(CHANGED)}]`,
+    ].join("\n");
+    expect(parseCompareReceipt(text)).toBeNull();
+  });
 });
 
 describe("对照卡", () => {

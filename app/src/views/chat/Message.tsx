@@ -52,7 +52,10 @@ export function MessageCopyButton({ text, className = "chat-message-copy" }: { t
 // tauri.conf.json）；scope 外/文件已删时 onError 回退成文件名徽章。
 // 路径**任何形式都不上屏**——包括 title：hover 提示与读屏都会念出它，而本地路径常含
 // 用户名等身份信息。要看是哪张图，缩略图本身与文件名就够了。
-const IMAGE_REF = /\[Image(?: #\d+)?: source: ((?:(?!\[Image(?: #\d+)?: source: )[^\r\n])+?\.[a-zA-Z0-9]+|[^\r\n\]]+?)\]/g;
+// 图片路径都带有图片扩展名。保留正文中「看这张图 [Image: source: …]」这种历史写法，
+// 同时排除 `text.split("[Image: source: ").nth(...strip_suffix(']'))` 这类代码片段，
+// 因为它们没有合法的图片扩展名。路径可含方括号。
+const IMAGE_REF = /\[Image(?: #\d+)?: source: ((?:(?!\[Image(?: #\d+)?: source: )[^\r\n])+?\.(?:png|jpe?g|gif|webp|bmp|svg|avif|ico))\]/gi;
 
 // kimi 文本回退时不吃指令里的路径行,附件行「- <图片绝对路径>」原文落进 transcript
 // (claude 会转成上面的 [Image: source: …] 引用行)。有指令头时把这类行也抽成 chip。
