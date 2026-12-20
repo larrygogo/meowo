@@ -341,10 +341,11 @@ export const LeadPanel = memo(function LeadPanel({ task, onClose, onOpenInPanel,
         </span>
       </div>
       <div className="lead-overview">
+        {/* 当前阶段和最近进展是打开面板后最先要确认的状态，放在迁移提示与错误信息之前。 */}
+        <LeadStages phase={task.phase} />
+        {latest && <p className="lead-latest lead-current" title={latest}><span className="lead-latest-label">{t.chat.leadLatest}</span>{latest}</p>}
         {(task.issues ?? []).map((issue) => <p key={issue} className="lead-gate-error" role="status">{formatBackendError(issue, t.locale)}</p>)}
         {task.legacyKept && <p className="lead-latest" title={task.legacyKept}>{t.chat.leadLegacyKept(task.legacyKept)}</p>}
-        <LeadStages phase={task.phase} />
-        {latest && <p className="lead-latest" title={latest}><span className="lead-latest-label">{t.chat.leadLatest}</span>{latest}</p>}
       </div>
       {task.delivery && task.gate?.status !== "pending" && (
         <div className="lead-delivery" role="status">

@@ -94,7 +94,6 @@ describe("Lead 面板在侧边面板打开", () => {
     expect(document.querySelector(".side-panel.is-collapsed")).toBeTruthy();
 
     fireEvent.click(pill);
-    fireEvent.click(dock().getByRole("button", { name: "在侧边面板打开" }));
 
     const tab = side().getByRole("tab", { name: "Lead" });
     expect(tab.getAttribute("aria-selected")).toBe("true");
@@ -122,7 +121,6 @@ describe("Lead 面板在侧边面板打开", () => {
     snapshot.mockResolvedValue(task({ gate: gateA }));
     render(<Harness />);
     fireEvent.click(await dock().findByRole("button", { name: /Lead/ }));
-    fireEvent.click(dock().getByRole("button", { name: "在侧边面板打开" }));
 
     fireEvent.click(side().getByRole("button", { name: "收起面板" }));
     expect(document.querySelector(".side-panel.is-collapsed")).toBeTruthy();
@@ -149,7 +147,6 @@ describe("Lead 面板在侧边面板打开", () => {
     render(<Harness />);
     const pill = await dock().findByRole("button", { name: /Lead/ });
     fireEvent.click(pill);
-    fireEvent.click(dock().getByRole("button", { name: "在侧边面板打开" }));
     // 「+」菜单里也不再列 Lead。
     fireEvent.click(side().getByRole("button", { name: "新建页签" }));
     expect(screen.queryByRole("menuitem", { name: /Lead/ })).toBeNull();
@@ -158,11 +155,10 @@ describe("Lead 面板在侧边面板打开", () => {
     expect(side().getAllByRole("tab", { name: "Lead" })).toHaveLength(1);
   });
 
-  it("关掉 Lead 页签：停靠区恢复原样（胶囊重新弹停靠浮层，卡片在浮层里）", async () => {
+  it("关掉 Lead 页签：胶囊重新打开同一个 Lead 页签", async () => {
     snapshot.mockResolvedValue(task({ gate: gateA }));
     render(<Harness />);
     fireEvent.click(await dock().findByRole("button", { name: /Lead/ }));
-    fireEvent.click(dock().getByRole("button", { name: "在侧边面板打开" }));
     expect(screen.getByTestId("dock").querySelector(".lead-gate-card")).toBeNull();
 
     const tab = side().getByRole("tab", { name: "Lead" });
@@ -172,7 +168,9 @@ describe("Lead 面板在侧边面板打开", () => {
     const pill = dock().getAllByRole("button").find((b) => b.classList.contains("ui-pill")) as HTMLElement;
     expect(pill.getAttribute("data-tip")).toBeNull();
     fireEvent.click(pill);
-    expect(screen.getByTestId("dock").querySelector(".dock-work-panel .lead-gate-card")).toBeTruthy();
+    expect(side().getByRole("tab", { name: "Lead" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("dock").querySelector(".dock-work-panel")).toBeNull();
+    expect(side().getByRole("button", { name: "确认，开工" })).toBeTruthy();
   });
 
   it("有任务时面板的「+」菜单也能开 Lead 页签", async () => {

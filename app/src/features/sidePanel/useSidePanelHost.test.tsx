@@ -1,5 +1,5 @@
 // 面板宿主（useSidePanelHost）：快捷键开关面板 / 切页签、手机不注册快捷键、信息栏开关持久化、
-// 页面盖住时收起、Lead 任务只在用得着时取。后端调用换成桩，usePanel / useSessionChanges 等用真的。
+// 页面盖住时收起、Lead 任务按当前会话取。后端调用换成桩，usePanel / useSessionChanges 等用真的。
 import { act, cleanup, fireEvent, render, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GitDiffSummaryDto } from "../../api";
@@ -231,10 +231,9 @@ describe("useSessionLead", () => {
     sessionId: 1, cwd: CWD, ccSessionId: "cc-1", chatShown: false, panelState: EMPTY_PANEL, panelVisible: false, openLeadTab: () => {},
   };
 
-  it("对话视图不显示、面板里也没开 Lead 页签时不取", async () => {
+  it("终端视图也取 Lead 任务，避免入口依赖先打开 Lead 页签", async () => {
     renderHook(() => useSessionLead(leadBase));
-    await act(async () => { await Promise.resolve(); });
-    expect(api.leadTaskSnapshot).not.toHaveBeenCalled();
+    await waitFor(() => expect(api.leadTaskSnapshot).toHaveBeenCalledWith(CWD, "cc-1"));
   });
 
   it("对话视图显示时取一次；会话 0 不取", async () => {

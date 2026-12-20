@@ -7123,6 +7123,9 @@ button.chat-user-file:hover { background: var(--fill-hover); }
 .lead-stage-flag.is-blocked { background: color-mix(in srgb, var(--cc-err) 14%, transparent); color: var(--cc-fail-text); }
 .lead-latest { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text-dim); font-size: var(--text-xs); line-height: var(--leading-normal); }
 .lead-latest-label { color: var(--cc-text-faint); }
+/* 最近进展是概览里的唯一摘要，给它一层轻底，和验收卡的待处理状态形成清楚层级。 */
+.lead-latest.lead-current { padding: var(--sp-6) var(--sp-8); border-radius: var(--radius-md); background: var(--fill-hover); color: var(--cc-text); }
+.lead-latest.lead-current .lead-latest-label { margin-right: var(--sp-4); color: var(--cc-text-dim); font-weight: var(--fw-medium); }
 /* 「附加意见」入口与「展开全部」同一种文字链接；单独一行，不和选项挤在一起。 */
 .chat-approval .lead-gate-add-note { align-self: flex-start; margin-top: var(--sp-2); }
 .lead-phase::before { content: "· "; }
