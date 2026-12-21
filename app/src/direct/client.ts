@@ -1,33 +1,18 @@
 import {
   BULK_CHANNEL_ID,
   BULK_CHANNEL_LABEL,
-  DISCONNECTED_GRACE_MS,
-  acceptAnswer,
-  candidateCounts,
-  connection,
   connectionRoute,
   encodeBinaryUpload,
-  gather,
-  signalOrigins,
-  signalUrl,
   wireMux,
   type Priority,
   type WireHandle,
 } from "./channel";
-import { directKeyFromLink, hex, openSignal, sealSignal, signalKeys } from "./pairing";
+import { directKeyFromLink, hex } from "./pairing";
+import { RELAY_KEY, startAttempt, type Attempt, type Diagnostic, type Failure } from "./attempt";
+export { loadRelay, relayServers, saveRelay, waitForRelay } from "./attempt";
 
 export const directMode = import.meta.env.MODE === "direct";
 type Status = "empty" | "connecting" | "connected" | "failed";
-type Failure = "directBrowser" | "directService" | "directOffline" | "directNoAnswer" | "directFailed"
-  | "directAnswer" | "directHandshake";
-type AddressCounts = ReturnType<typeof candidateCounts>;
-type Diagnostic = {
-  phone: AddressCounts;
-  desktop: AddressCounts;
-  accepted: number | null;
-  phase: "SDP" | "ICE" | "DTLS" | "SCTP";
-  relay: boolean;
-};
 type Capabilities = { v?: number; mux?: boolean; bulk?: boolean; upload?: boolean; cancel?: boolean };
 
 const MAX_BULK_INFLIGHT = 4;
@@ -40,11 +25,6 @@ let lastSteps = "";
 /** 上次连接各步骤的耗时（page 是打开网页到开始连接用的时间），截图即可看出慢在哪一步。 */
 export const directSteps = () => lastSteps;
 
-// 中转凭据按配对房间缓存，下次扫码不用再等电脑回复。电脑没配中转也记一小时，免得每次空等。
-const RELAY_KEY = "meowo.direct.relay";
-const RELAY_WAIT_MS = 1500;
-const SOCKETS = 2;
-const EXTRA_SOCKETS_AT = [3000, 6000, 10000, 15000];
 // 连接耗时报给电脑写进它的诊断日志，不经第三方。失败那次没有通道可走，先存着，下次连上补报。
 const FAILED_KEY = "meowo.direct.failed";
 const DEVICE_KEY = "meowo.direct.device";
@@ -123,50 +103,6 @@ function sendMetric({ kind, ok, stage, via, route, steps, up }: Metric) {
 
 const describe = (id: string) => `${new Date().toISOString()} ${id.slice(0, 6) || "------"} ${navigator.userAgent.slice(-80)}`;
 
-export function relayServers(text: string): RTCIceServer[] {
-  const parsed: unknown = JSON.parse(text);
-  const list = (parsed as { iceServers?: unknown })?.iceServers;
-  if (!Array.isArray(list)) return [];
-  return list.slice(0, 2).filter((item): item is RTCIceServer => {
-    const { urls, username, credential } = (item ?? {}) as Record<string, unknown>;
-    return Array.isArray(urls) && urls.length > 0 && urls.length <= 4 &&
-      urls.every(url => typeof url === "string" && /^turns?:/.test(url)) &&
-      typeof username === "string" && typeof credential === "string";
-  });
-}
-
-function relayUntil(servers: RTCIceServer[]) {
-  if (!servers.length) return Date.now() + 3600_000;
-  const expires = Math.min(...servers.map(s => Number(String(s.username).split(":")[0]) * 1000));
-  return Number.isFinite(expires) ? expires - 600_000 : 0;
-}
-
-export function saveRelay(room: string, servers: RTCIceServer[]) {
-  try { localStorage.setItem(RELAY_KEY, JSON.stringify({ room, servers, until: relayUntil(servers) })); } catch { /* 隐私模式 */ }
-}
-
-// 只在电脑始终没回时记下「没有中转」。回复晚到也照样覆盖，不能被超时反过来抹掉。
-export function waitForRelay(room: string, reply: Promise<RTCIceServer[]>): Promise<RTCIceServer[]> {
-  let answered = false;
-  void reply.then(() => { answered = true; });
-  return Promise.race([
-    reply,
-    new Promise<RTCIceServer[]>(resolve => setTimeout(() => {
-      if (!answered) saveRelay(room, []);
-      resolve([]);
-    }, RELAY_WAIT_MS)),
-  ]);
-}
-
-export function loadRelay(room: string): RTCIceServer[] | null {
-  try {
-    const saved = JSON.parse(localStorage.getItem(RELAY_KEY) ?? "null") as { room?: string; servers?: RTCIceServer[]; until?: number } | null;
-    if (saved?.room !== room || !Array.isArray(saved.servers) || !(Number(saved.until) > Date.now())) return null;
-    return saved.servers;
-  } catch {
-    return null;
-  }
-}
 export const directFailure = () => lastFailure;
 let status: Status = "empty";
 const listeners = new Set<() => void>();
@@ -293,12 +229,10 @@ export function connectDirect(key = activeKey, retry = true) {
   activeKey = key;
   if (!key) return report("empty");
   report("connecting");
-  let stage: Failure = "directBrowser";
-  let diagnostic: Diagnostic | undefined;
-  let pc: RTCPeerConnection | undefined;
-  const sockets: WebSocket[] = [];
-  let signalId = "";
-  let signalVia = "";
+  let first: Attempt;
+  let second: Attempt | undefined;
+  let selected: Attempt | undefined;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let route = "";
   let openedAt = 0;
   let closed = false;
@@ -306,24 +240,25 @@ export function connectDirect(key = activeKey, retry = true) {
   const started = performance.now();
   const steps = [`page ${(started / 1000).toFixed(1)}s`];
   const mark = (name: string) => steps.push(`${name} ${((performance.now() - started) / 1000).toFixed(1)}s`);
-  let disconnectTimer: ReturnType<typeof setTimeout> | undefined;
   const dispose = () => {
     if (closed) return;
     closed = true;
     clearTimeout(timer);
-    clearTimeout(disconnectTimer);
+    clearTimeout(retryTimer);
     controlWire = undefined;
     bulkWire = undefined;
     bulkOpen = false;
     capabilities = {};
-    for (const socket of sockets) socket.close();
-    pc?.close();
+    first.close();
+    second?.close();
     rejectAll(new Error("remote/unreachable"));
   };
   // why 是断开的直接原因（通道关闭、探活超时、ICE 状态），事件回调传进来的 Event 不算。
   const failed = (why?: unknown) => {
     if (closed) return;
     const cause = typeof why === "string" ? why : "";
+    // 补试若卡在信令，仍保留第一次收到的电脑地址和 ICE 结果。
+    const { id: signalId, via: signalVia, stage, diagnostic } = selected ?? (second?.diagnostic ? second : first);
     lastDiagnostic = diagnostic;
     lastFailure = stage;
     mark(cause ? "✗ " + cause : "✗");
@@ -398,83 +333,31 @@ export function connectDirect(key = activeKey, retry = true) {
     }
   }
 
-  async function establish() {
-    const keys = await signalKeys(key);
-    if (closed) return;
-    stage = "directService";
-    // 出境线路丢包时，建连的包丢一个就要多等约 1 秒重发。同时开两条，用先连上的那条。
-    let id = "";
-    let via = "";
-    const origins = signalOrigins(location.origin);
-    let attempts = 0;
-    const link = new Promise<WebSocket>((resolve, reject) => {
-      let left = SOCKETS + EXTRA_SOCKETS_AT.length;
-      const attempt = () => {
-        if (closed || id) return;
-        const tag = hex(crypto.getRandomValues(new Uint8Array(16)));
-        // 主站和近处节点轮流开，两条首发各走一边。
-        const origin = origins[attempts++ % origins.length];
-        const candidate = new WebSocket(signalUrl(origin, keys.room, tag));
-        sockets.push(candidate);
-        candidate.onopen = () => {
-          for (const other of sockets) {
-            if (other === candidate) continue;
-            other.onopen = other.onclose = null;
-            other.close();
-          }
-          id = signalId = tag;
-          via = signalVia = new URL(origin).hostname.split(".")[0];
-          resolve(candidate);
-        };
-        candidate.onclose = () => { if (--left === 0) reject(new Error("remote/unreachable")); };
-      };
-      for (let i = 0; i < SOCKETS; i++) attempt();
-      // 4G 到境外时好时坏，迟迟连不上时再补几条新连接，换个时机重走一遍握手。
-      for (const delay of EXTRA_SOCKETS_AT) setTimeout(() => { if (closed || id) left--; else attempt(); }, delay);
-    });
-    let relayed: (servers: RTCIceServer[]) => void = () => {};
-    const relayReply = new Promise<RTCIceServer[]>(resolve => { relayed = resolve; });
-    let answered: (sealed: string) => void = () => {};
-    // 每次都问电脑有没有自建中转，结果留到下次用。旧版电脑不回，等一会儿按没有处理。
-    // 信令服务只认「问询在邀请之前」，邀请必须等问询发出后再发，否则连接会被断开。
-    const asked = link.then(async socket => {
-      mark(`ws ${via}`);
-      socket.onclose = event => {
-        mark(`close ${event.code}`);
-        if (event.code === 4004) stage = "directOffline";
-        failed();
-      };
-      socket.onmessage = ({ data }) => {
-        if (typeof data !== "string" || !data.startsWith(id)) return failed();
-        if (data[32] === "~") {
-          void openSignal(keys, "relay:" + id, data.slice(33))
-            .then(text => {
-              const servers = relayServers(text);
-              mark(`relay ${servers.length}`);
-              saveRelay(keys.room, servers);
-              relayed(servers);
-            })
-            .catch(() => relayed([]));
-          return;
-        }
-        mark("answer");
-        socket.onclose = socket.onmessage = null;
-        socket.close();
-        answered(data.slice(32));
-      };
-      const hello = await sealSignal(keys, "hello:" + id, "relay");
-      if (closed) return;
-      socket.send(id + "~" + hello);
-      mark("hello");
-    }).catch(() => {});
-    const cached = loadRelay(keys.room);
-    const relays = cached ?? await waitForRelay(keys.room, relayReply);
-    if (cached) mark(`cached ${cached.length}`);
-    if (closed) return;
-    const peer = pc = connection(relays);
-    const dc = peer.createDataChannel("meowo-v1");
-    dc.onopen = () => {
-      if (closed) return;
+  // 5G 实拍里电脑 1.2 秒就已回应，ICE 却到 16.3 秒才报错。给另一组端口一次机会，
+  // 保留首轮仍在检查的路径，共用原来的总超时，任一数据通道打开后再交给业务层。
+  function retryIce() {
+    if (closed || selected || second || !retry || document.hidden || first.diagnostic?.phase !== "ICE") return;
+    mark("retry");
+    second = startAttempt(key, true, events);
+  }
+  const events = {
+    mark,
+    checking(attempt: Attempt) {
+      if (attempt === first) retryTimer = setTimeout(retryIce, 2500);
+    },
+    fail(attempt: Attempt, why?: unknown) {
+      if (selected) return failed(why);
+      attempt.close();
+      if (attempt === first) retryIce();
+      if (first.closed && (!second || second.closed)) failed(why);
+    },
+    open(attempt: Attempt, peer: RTCPeerConnection, dc: RTCDataChannel) {
+      if (closed || selected) return;
+      selected = attempt;
+      clearTimeout(retryTimer);
+      if (attempt === first) second?.close();
+      else first.close();
+      const { id, via } = attempt;
       clearTimeout(timer);
       mark("open");
       openedAt = performance.now();
@@ -491,73 +374,9 @@ export function connectDirect(key = activeKey, retry = true) {
         reportSteps(`${describe(id)} ${found ?? "?"} ${lastSteps}`);
         sendMetric({ kind: "connect", ok: true, stage: "", via, route, steps });
       }).catch(() => {});
-    };
-    dc.onerror = () => failed("channel error");
-    dc.onclose = () => failed("channel closed");
-    peer.oniceconnectionstatechange = () => {
-      if (closed || !diagnostic) return;
-      if (["connected", "completed"].includes(peer.iceConnectionState) && diagnostic.phase !== "SCTP") {
-        mark("ice");
-        diagnostic.phase = "DTLS";
-        stage = "directHandshake";
-      }
-    };
-    peer.onconnectionstatechange = () => {
-      if (closed) return;
-      if (peer.connectionState === "connected") {
-        clearTimeout(disconnectTimer);
-        disconnectTimer = undefined;
-        if (diagnostic) {
-          diagnostic.phase = "SCTP";
-          stage = "directHandshake";
-        }
-      } else if (peer.connectionState === "disconnected" && status === "connected") {
-        // 移动网络短时抖动可能自动恢复，给足宽限期再判失联。
-        if (!disconnectTimer) {
-          disconnectTimer = setTimeout(failed, DISCONNECTED_GRACE_MS);
-        }
-      } else if (peer.connectionState === "failed" || peer.connectionState === "closed") {
-        failed("peer " + peer.connectionState);
-      }
-    };
-    let local: string;
-    answered = sealed => {
-      void openSignal(keys, "answer:" + id, sealed)
-        .then(async sdp => {
-          if (closed) return;
-          stage = "directAnswer";
-          diagnostic = {
-            phone: candidateCounts(local), desktop: candidateCounts(sdp), phase: "SDP", accepted: null, relay: relays.length > 0,
-          };
-          const accepted = await acceptAnswer(peer, sdp);
-          if (closed) return;
-          diagnostic.accepted = accepted;
-          if (diagnostic.phase === "SDP") {
-            stage = "directFailed";
-            diagnostic.phase = "ICE";
-          }
-        })
-        .catch(failed);
-    };
-    try {
-      local = await gather(peer, await peer.createOffer());
-      mark("gather");
-    } catch {
-      stage = "directBrowser";
-      return failed();
-    }
-    if (closed) return;
-    const socket = await link;
-    const offer = await sealSignal(keys, "offer:" + id, local);
-    await asked;
-    if (closed) return;
-    stage = "directNoAnswer";
-    try {
-      socket.send(id + offer);
-      mark("offer");
-    } catch { failed(); }
-  }
-  void establish().catch(failed);
+    },
+  };
+  first = startAttempt(key, false, events);
 }
 
 function waitForPeer(signal: AbortSignal) {

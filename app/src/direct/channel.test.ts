@@ -20,7 +20,7 @@ it("分别统计 Wi-Fi 和移动网络探测到的 IPv4 和 IPv6 映射，避免
     "a=candidate:2 1 udp 9 203.0.113.9 12000 typ srflx raddr 0.0.0.0 rport 0",
     "a=candidate:3 1 udp 8 2001:db8::1 13000 typ srflx raddr :: rport 0",
   ].join("\r\n");
-  expect(candidateCounts(sdp)).toEqual({ hosts: 1, ipv4: 1, ipv6: 1 });
+  expect(candidateCounts(sdp)).toEqual({ hosts: 1, ipv4: 1, ipv6: 1, relays: 0 });
 });
 
 it("代理把 STUN 域名解析到另一出口时，两端仍可探测直连出口", () => {

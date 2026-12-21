@@ -4,6 +4,7 @@ import {
   BULK_CHANNEL_ID,
   BULK_CHANNEL_LABEL,
   DISCONNECTED_GRACE_MS,
+  ICE_RETRY_ATTRIBUTE,
   connection,
   decodeBinaryUpload,
   gather,
@@ -313,7 +314,7 @@ export function hostDirect(
       const local = await pc.createAnswer();
       // 网关不支持映射时要等应答超时，和地址收集同时进行，不叠加等待。
       mapped = mapDirectPort(pc, config.key, sdp, local.sdp ?? "");
-      const answer = await gather(pc, local);
+      const answer = await gather(pc, local, sdp.split(/\r?\n/).includes(ICE_RETRY_ATTRIBUTE));
       mapping = await mapped;
       if (peers.get(id) !== close) return mapping?.close();
       const sealed = await sealSignal(
