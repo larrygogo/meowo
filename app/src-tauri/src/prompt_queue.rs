@@ -156,9 +156,6 @@ pub(crate) async fn prompt_queue_dispatch_chat(
             |input| crate::acp::send_prompt_input_blocking(app.clone(), session_id, input),
         )
     }).await.map_err(|e| e.to_string())??;
-    if sent {
-        crate::device_context::record_input(session_id);
-    }
     Ok(sent)
 }
 
