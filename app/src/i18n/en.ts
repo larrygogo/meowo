@@ -2488,10 +2488,10 @@ export const en: Dict = {
     directNoAnswer: "Your computer did not respond. Turn P2P off and on, then scan again.",
     directAnswer: "The browser could not process the computer’s reply. Try scanning in another browser.",
     directHandshake: "The computer was reachable, but the secure channel could not open. Try connecting again.",
-    directFailed: "Your computer replied, but the direct connection failed. Switch to cellular data or scan the Tailscale code.",
+    directFailed: "Your computer replied, but the direct connection failed. Try another network or scan the Tailscale code.",
     directDetails: (phase: string, phone: { ipv4: number; ipv6: number }, pc: { ipv4: number; ipv6: number }, accepted: number | null, relay: boolean) =>
       `${phase} · IPv4 / IPv6 · Phone ${phone.ipv4}/${phone.ipv6} · PC ${pc.ipv4}/${pc.ipv6}` +
-      (accepted === null ? "" : ` · Accepted ${accepted}`) + (relay ? " · Relay on" : " · No relay"),
+      (accepted === null ? "" : ` · Accepted ${accepted}`) + (relay ? " · Relay address found" : " · No relay address"),
     relayTitle: "Relay server",
     relayDesc: "Forwards traffic when a direct connection fails",
     relayOn: (address: string) => `On · ${address}`,

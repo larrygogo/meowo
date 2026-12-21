@@ -2763,10 +2763,10 @@ export const zh = {
     directNoAnswer: "电脑未回应。请在电脑上重新开启直连后再扫码",
     directAnswer: "浏览器无法处理电脑的连接信息。请改用其他浏览器扫码",
     directHandshake: "已找到电脑，加密通道未能建立。请重新连接",
-    directFailed: "电脑已回应，当前网络直连失败。可切换到手机流量，或改扫 Tailscale 二维码",
+    directFailed: "电脑已回应，但直连失败。请切换网络后重试，或改扫 Tailscale 二维码",
     directDetails: (phase: string, phone: { ipv4: number; ipv6: number }, pc: { ipv4: number; ipv6: number }, accepted: number | null, relay: boolean) =>
       `${phase} · IPv4 / IPv6 · 手机 ${phone.ipv4}/${phone.ipv6} · 电脑 ${pc.ipv4}/${pc.ipv6}` +
-      (accepted === null ? "" : ` · 接受 ${accepted}`) + (relay ? " · 有中转" : " · 无中转"),
+      (accepted === null ? "" : ` · 接受 ${accepted}`) + (relay ? " · 有中转地址" : " · 无中转地址"),
     relayTitle: "中转服务器",
     relayDesc: "直连不通时经这台服务器转发",
     relayOn: (address: string) => `已启用 · ${address}`,

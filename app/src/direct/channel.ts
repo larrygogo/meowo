@@ -314,8 +314,11 @@ const SETTLE_MS = 600;
 // 一个公网映射都没有时也不再久等：同网候选已就绪，电脑还能从手机的检查里发现对方地址。
 const GATHER_LIMIT_MS = 3000;
 
+// 受限网络下第二次协商给两端都留足收集时间。旧版电脑会忽略不认识的 SDP 属性。
+export const ICE_RETRY_ATTRIBUTE = "a=x-meowo-ice-retry:1";
+
 // 一次交换完整 SDP，避免逐个候选占用信令请求。STUN 无响应时仍可用同网候选。
-export async function gather(pc: RTCPeerConnection, desc: RTCSessionDescriptionInit): Promise<string> {
+export async function gather(pc: RTCPeerConnection, desc: RTCSessionDescriptionInit, retry = false): Promise<string> {
   // 只建一个数据通道。补齐浏览器已通过事件交付、尚未写进本地 SDP 的候选。
   // Chromium 事件里会多出 ufrag 和网络开销，用候选的前八个标准字段去重。
   const identity = (line: string) => line.split(/\s+/, 8).join(" ").toLowerCase();
@@ -327,7 +330,7 @@ export async function gather(pc: RTCPeerConnection, desc: RTCSessionDescriptionI
     if (!candidate?.candidate) return;
     const line = "a=" + candidate.candidate;
     candidates.set(identity(line), line);
-    if (!settle && line.split(/\s+/)[7] === "srflx") settle = setTimeout(finish, SETTLE_MS);
+    if (!retry && !settle && line.split(/\s+/)[7] === "srflx") settle = setTimeout(finish, SETTLE_MS);
   };
   pc.onicegatheringstatechange = () => {
     if (pc.iceGatheringState === "complete") finish();
@@ -349,7 +352,9 @@ export async function gather(pc: RTCPeerConnection, desc: RTCSessionDescriptionI
   // 电脑可从收到的检查中发现手机的地址，不能在发出邀请前就判定失败。
   if (!sdp) throw new Error("remote/unreachable");
   for (const line of sdp.split(/\r?\n/)) candidates.delete(identity(line));
-  return withCandidates(sdp, [...candidates.values()]);
+  const extra = [...candidates.values()];
+  if (retry && desc.type === "offer") extra.push(ICE_RETRY_ATTRIBUTE);
+  return withCandidates(sdp, extra);
 }
 
 // 候选放在 end-of-candidates 之前，否则对端会忽略。
@@ -362,11 +367,12 @@ export function withCandidates(sdp: string, lines: string[]) {
 }
 
 export function candidateCounts(sdp: string) {
-  const counts = { hosts: 0, ipv4: 0, ipv6: 0 };
+  const counts = { hosts: 0, ipv4: 0, ipv6: 0, relays: 0 };
   for (const line of sdp.split(/\r?\n/)) {
     if (!line.startsWith("a=candidate:")) continue;
     const fields = line.split(/\s+/);
     if (fields[7] === "host") counts.hosts++;
+    if (fields[7] === "relay") counts.relays++;
     if (fields[7] === "srflx") {
       if (fields[4].includes(":")) counts.ipv6++;
       else counts.ipv4++;
