@@ -44,6 +44,7 @@ export function FilesTab({ model, files, live, reveal = null, onRevealed }: {
   return (
     <LazyFilesView
       key={files.root}
+      onChanged={model.onChanged}
       cwd={files.root}
       rootPicker={rootPicker}
       sessionCwd={model.cwd}

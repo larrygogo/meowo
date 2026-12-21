@@ -30,6 +30,9 @@ import {
   type ImagePreviewDto,
   type SearchResultDto,
 } from "../../api";
+import { EntryDialog, workspaceMenu, type EntryRequest, type HistoryRequest } from "./WorkspaceActions";
+import { PlainTextPreview, TextEditor, type EditRequest } from "./WorkspaceTextEditor";
+import { GitHistory } from "./GitHistory";
 import { FileMarkdown } from "./FileMarkdown";
 import { useMenuPopup } from "../menu";
 import { folderName } from "../../paths";
@@ -46,10 +49,11 @@ import {
 import { FileIcon, FolderIcon, LineCounts, readDiffLayout, saveDiffLayout, touchedInRoot } from "./diffShared";
 import { registerDiffModule } from "./lazyDiff";
 import { workspaceFileClient, type WorkspaceFileClient } from "../../features/workspace/fileClient";
+import { usePathReads } from "../../features/workspace/usePathReads";
 import { moveAmongRows } from "./listKeys";
 import { Icon } from "../../icons/Icon";
-import { icChevronLeft, icGitBranch, icMenu, icSidebarLeft, icSidebarRight } from "../../icons/glyphs.chat";
-import { icCheck, icChevronDown, icCircleCheck, icRefresh, icSettings } from "../../icons/glyphs";
+import { icChevronLeft, icFilePlus, icFolderPlus, icGitBranch, icMenu, icSidebarLeft, icSidebarRight } from "../../icons/glyphs.chat";
+import { icCheck, icChevronDown, icCircleCheck, icPencil, icRefresh, icSettings } from "../../icons/glyphs";
 import { icTree, icWrap } from "../../icons/glyphs.scm";
 
 // 拆到 pathMenu / diffShared 之前这些都从这里导出，老调用方（含测试）照旧能从这里拿。
@@ -212,15 +216,22 @@ function useStaleWatch<T>(
   const [fresh, setFresh] = useState<{ key: string; base: T; data: T } | null>(null);
   const latest = useRef({ key, current, fetcher, same, live });
   latest.current = { key, current, fetcher, same, live };
+  const checking = useRef<{ key: string; base: T } | null>(null);
   const check = useCallback(() => {
     const { key: k, current: base, fetcher: fetch, same: eq, live: on } = latest.current;
     if (!on || !k || base == null || document.hidden) return;
+    if (checking.current?.key === k && checking.current.base === base) return;
+    const request = { key: k, base };
+    checking.current = request;
     fetch()
       .then((data) => {
         const now = latest.current;
-        if (now.key === k && now.current === base && !eq(base, data)) setFresh({ key: k, base, data });
+        if (checking.current !== request || now.key !== k || now.current !== base) return;
+        // 文件改过又还原时，刷新按钮不能继续指向中间版本。
+        setFresh(eq(base, data) ? null : { key: k, base, data });
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => { if (checking.current === request) checking.current = null; });
   }, []);
   useEffect(() => {
     if (!live || !key || current == null) return;
@@ -287,7 +298,8 @@ function clampTreeWidth(width: number): number {
 }
 
 /** 「更改」页签：可搜索的变更目录树 + 单文件 diff（返回行 + 着色行）。 */
-export function ChangesView({ cwd, summary, comments, touchedPaths, turnTouchedPaths, onAddComment, onRemoveComment, escOverrideRef, live = false, diffBase = null, sessionCwd = null, initialPath = null, onBack, onSelectPath, fetchDiff = null }: {
+export function ChangesView({ cwd, summary, comments, touchedPaths, turnTouchedPaths, onAddComment, onRemoveComment, escOverrideRef, live = false, diffBase = null, staged, sessionCwd = null, initialPath = null, onBack, onSelectPath, fetchDiff = null, readOnly = false }: {
+  readOnly?: boolean;
   cwd: string;
   summary: GitDiffSummaryDto;
   comments: readonly ReviewComment[];
@@ -300,6 +312,8 @@ export function ChangesView({ cwd, summary, comments, touchedPaths, turnTouchedP
   live?: boolean;
   /** 「已提交未合并」段：单文件 diff 看 diffBase..HEAD（见 SourceControl）。 */
   diffBase?: string | null;
+  /** 分组决定比较范围。未指定时保留整体差异。 */
+  staged?: boolean;
   /** cwd 不是会话目录本身时的会话目录（手机远程页收口用）。 */
   sessionCwd?: string | null;
   /** 进来就打开的文件（从多仓库分组列表点进来）。 */
@@ -322,15 +336,17 @@ export function ChangesView({ cwd, summary, comments, touchedPaths, turnTouchedP
   // 但图片完全可以直接把工作区当前版本渲染出来——「二进制文件,无法显示 diff」对一张
   // 刚生成的截图毫无帮助(实拍反馈)。
   const [images, setImages] = useState<Map<string, FetchEntry<ImagePreviewDto>>>(new Map());
+  // 部分暂存时磁盘上的图片已经不是索引里的版本，不能拿它冒充待提交的内容。
+  const previewWorktree = !fetchDiff && !diffBase && !(staged && summary.files.some((file) => file.path === selectedPath && file.worktreeStatus));
   useEffect(() => {
-    if (fetchDiff || !selectedPath || previewKindOf(selectedPath) !== "image" || images.has(selectedPath)) return;
+    if (!previewWorktree || !selectedPath || previewKindOf(selectedPath) !== "image" || images.has(selectedPath)) return;
     const rel = selectedPath;
     setImages((prev) => new Map(prev).set(rel, { loading: true, error: null, data: null }));
     // 手机「更改」切到 worktree / 子仓库时 cwd 不是会话目录，桥要凭会话目录认这个仓库（不带会被拒）。
     readImagePreview(cwd, rel, sessionCwd)
       .then((data) => setImages((prev) => new Map(prev).set(rel, { loading: false, error: null, data })))
       .catch((error) => setImages((prev) => new Map(prev).set(rel, { loading: false, error: formatBackendError(error, t.locale), data: null })));
-  }, [selectedPath, images, cwd, sessionCwd, t.locale, fetchDiff]);
+  }, [selectedPath, images, cwd, sessionCwd, t.locale, previewWorktree]);
   const [search, setSearch] = useState("");
   // 目录树默认全部展开，这里只记录被手动折叠的目录路径。
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
@@ -406,20 +422,25 @@ export function ChangesView({ cwd, summary, comments, touchedPaths, turnTouchedP
   const [layout, setLayoutState] = useState<"list" | "tree">(readDiffLayout);
   const setLayout = (next: "list" | "tree") => { setLayoutState(next); saveDiffLayout(next); };
 
+  const readDiff = useCallback((path: string) => {
+    if (fetchDiff) return fetchDiff(path);
+    const file = fileByPath.get(path);
+    const untracked = !diffBase && (file?.worktreeStatus === "U" || (file?.worktreeStatus === undefined && file?.status === "U"));
+    return getGitFileDiff(cwd, path, untracked, diffBase, sessionCwd, staged);
+  }, [cwd, diffBase, sessionCwd, staged, fileByPath, fetchDiff]);
+
   // 按需拉单文件 diff：一次会话改动可以很大，不随摘要预取全部。
   // 已缓存（含加载中/失败）的路径跳过，失败结果回树后重新点开即重试。
   useEffect(() => {
     if (!selectedPath || entries.has(selectedPath)) return;
     // 清单里可能已经没有它了（看着的时候被提交了，点了「刷新」）：照样拉，拉回空 diff
     // 就是「已是最新」的提示，不能停在加载中。
-    const file = fileByPath.get(selectedPath);
     const path = selectedPath;
     setEntries((prev) => new Map(prev).set(path, { loading: true, error: null, data: null }));
-    (fetchDiff ? fetchDiff(path) : getGitFileDiff(cwd, path, !diffBase && file?.status === "U", diffBase, sessionCwd))
+    readDiff(path)
       .then((data) => setEntries((prev) => new Map(prev).set(path, { loading: false, error: null, data })))
       .catch((error) => setEntries((prev) => new Map(prev).set(path, { loading: false, error: formatBackendError(error, t.locale), data: null })));
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- 组件按仓库与分段 key 挂载，diffBase/sessionCwd 随 key 一起换；t.locale 只用来格式化报错文案
-  }, [selectedPath, entries, cwd, fileByPath]);
+  }, [selectedPath, entries, readDiff, t.locale]);
 
   const toggleDir = (path: string) => {
     setCollapsed((prev) => {
@@ -482,7 +503,7 @@ export function ChangesView({ cwd, summary, comments, touchedPaths, turnTouchedP
     () => (activeDiff && activeDiff.diff.trim() !== BINARY_PLACEHOLDER ? estimateMaxColumns(activeDiff.diff.split("\n")) : 0),
     [activeDiff],
   );
-  const anchors = useMemo(() => (activeDiff ? diffLineAnchors(activeDiff.diff) : []), [activeDiff]);
+  const anchors = useMemo(() => (activeDiff && !readOnly ? diffLineAnchors(activeDiff.diff) : []), [activeDiff, readOnly]);
   // 旧/新两列行号（照 Kimi Code 的改动视图），槽宽按最大行号的位数。
   const lineNos = useMemo(() => (activeDiff ? diffLineNumbers(activeDiff.diff) : []), [activeDiff]);
   // 能评论的第一行：「+」的 Tab 停靠点默认落在这里（P-9）。
@@ -496,7 +517,7 @@ export function ChangesView({ cwd, summary, comments, touchedPaths, turnTouchedP
   const staleDiff = useStaleWatch(
     selectedPath,
     activeDiff,
-    () => fetchDiff ? fetchDiff(selectedPath ?? "") : getGitFileDiff(cwd, selectedPath ?? "", !diffBase && fileByPath.get(selectedPath ?? "")?.status === "U", diffBase, sessionCwd),
+    () => readDiff(selectedPath ?? ""),
     (a, b) => a.diff === b.diff && a.truncated === b.truncated,
     live,
     summary,
@@ -624,7 +645,7 @@ export function ChangesView({ cwd, summary, comments, touchedPaths, turnTouchedP
       // 做不了(git 不给二进制 diff),看得到现状已经回答了「这张图是什么」。
       // 已删除的文件工作区没有内容,才落回二进制占位文案。
       const status = summary.files.find((file) => file.path === selectedPath)?.status;
-      if (selectedPath && previewKindOf(selectedPath) === "image" && status !== "D") {
+      if (previewWorktree && selectedPath && previewKindOf(selectedPath) === "image" && status !== "D") {
         const entry = images.get(selectedPath);
         if (!entry || entry.loading) return <div className="chat-diff-empty">{t.chat.diffLoading}</div>;
         if (entry.error) return <div className="chat-diff-empty is-error">{entry.error}</div>;
@@ -640,7 +661,7 @@ export function ChangesView({ cwd, summary, comments, touchedPaths, turnTouchedP
     // 空 diff ≠ 出错:清单快照落后于 agent 的提交/撤销时就会出现——给明确解释,
     // 不再渲染成一片看似坏掉的空白(实拍反馈)。
     if (fileDiff.diff.trim() === "") {
-      return <div className="chat-diff-empty">{t.chat.diffFileUpToDate}</div>;
+      return <div className="chat-diff-empty">{staged == null ? t.chat.diffFileUpToDate : t.chat.diffGroupEmpty}</div>;
     }
     return (
       <>
@@ -741,7 +762,7 @@ export function ChangesView({ cwd, summary, comments, touchedPaths, turnTouchedP
 
   if (!summary.gitAvailable) return <div className="chat-diff-empty">{t.chat.diffNoGit}</div>;
   if (!summary.isRepo) return <div className="chat-diff-empty">{t.chat.diffNoRepo}</div>;
-  if (summary.files.length === 0) {
+  if (!selectedPath && summary.files.length === 0) {
     return (
       <div className="chat-diff-empty">
         <div className="chat-diff-clean">
@@ -762,7 +783,7 @@ export function ChangesView({ cwd, summary, comments, touchedPaths, turnTouchedP
             {activeDiff && activeDiff.diff.trim() !== BINARY_PLACEHOLDER && <WrapButton wrap={wrap} onToggle={toggleWrap} />}
             <RefreshButton stale={!!staleDiff} onClick={refreshSelected} />
           </span>
-          {selected && selected.status !== "D" && !remoteUi() && <OpenSplitButton cwd={cwd} rel={selectedPath} />}
+          {!readOnly && selected && selected.status !== "D" && !remoteUi() && <OpenSplitButton cwd={cwd} rel={selectedPath} />}
         </div>
         {fileView}
       </>
@@ -858,22 +879,9 @@ export function ChangesView({ cwd, summary, comments, touchedPaths, turnTouchedP
 /// 1.33 倍体积的 base64 data URL）。20 条足够覆盖「来回对照几个文件」的实际用法。
 const FILE_CACHE_MAX = 20;
 
-/// 写入并按 LRU 裁剪：命中/重写都挪到队尾，超限从队首淘汰。Map 保持插入序，
-/// 先 delete 再 set 即可把它变成访问序。
-function cappedCache<T>(prev: Map<string, T>, key: string, value: T): Map<string, T> {
-  const next = new Map(prev);
-  next.delete(key);
-  next.set(key, value);
-  while (next.size > FILE_CACHE_MAX) {
-    const oldest = next.keys().next().value;
-    if (oldest === undefined) break;
-    next.delete(oldest);
-  }
-  return next;
-}
-
 /** 「文件」页签：可搜索（文件名 + 内容）的懒加载目录树 + 单文件文本查看（返回行 + pre 文本）。 */
-export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, reveal = null, onRevealed, client = workspaceFileClient }: {
+export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, reveal = null, onRevealed, onChanged, client = workspaceFileClient }: {
+  onChanged?: () => void;
   rootPicker?: ReactNode;
   cwd: string;
   /** 会话原始目录：远程端用它授权虚拟工作区的实体目录。 */
@@ -932,7 +940,9 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
   const [wrap, toggleWrap] = useWrapPref();
   const { shown: copied, flash: flashCopied, fx: copiedFx } = useFlash();
   // 目录清单与文件文本都按 rel 路径缓存：折叠/回退再展开不重复拉取。
-  const [dirs, setDirs] = useState<Map<string, FetchEntry<DirEntryDto[]>>>(new Map());
+  const { entries: dirs, load: fetchDir, invalidate: clearDir } = usePathReads<DirEntryDto[]>(
+    (rel) => client.list(cwd, rel, sessionCwd), t.locale,
+  );
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   // 从文件页返回树：焦点回到刚才打开的那一行（P-12：以前 Enter 打开、返回后焦点都落到 body）。
@@ -953,15 +963,23 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
     });
     return () => cancelAnimationFrame(frame);
   }, [selectedPath]);
-  const [files, setFiles] = useState<Map<string, FetchEntry<FileTextDto>>>(new Map());
+  const { entries: files, load: fetchText, accept: acceptText, invalidate: clearText } = usePathReads<FileTextDto>(
+    (rel) => client.readText(cwd, rel, sessionCwd), t.locale, FILE_CACHE_MAX,
+  );
   // 图片预览按路径缓存（data URL）；与文本缓存分开——同一 svg 两种形态都可能要。
-  const [images, setImages] = useState<Map<string, FetchEntry<ImagePreviewDto>>>(new Map());
+  const { entries: images, load: fetchImage, invalidate: clearImage } = usePathReads<ImagePreviewDto>(
+    (rel) => client.readImage(cwd, rel, sessionCwd), t.locale, FILE_CACHE_MAX,
+  );
   // 预览形态文件（md/svg）的「源码」切换；打开新文件回到预览态。
+  const [request, setRequest] = useState<EntryRequest | null>(null);
+  const [editor, setEditor] = useState<EditRequest | null>(null);
+  const [history, setHistory] = useState<HistoryRequest | null>(null);
   const [sourceMode, setSourceMode] = useState(false);
-  // 名称+内容搜索：防抖后发后端，seq 挡乱序回包；查询清空即回树形态（结果状态一并清）。
+  // 同一面板只允许一轮内容搜索在读盘，前一轮完成后仅最新的关键词可以继续。
+  const activeSearch = useRef<Promise<void> | null>(null);
   const [search, setSearch] = useState("");
   const [searchState, setSearchState] = useState<FetchEntry<SearchResultDto>>({ loading: false, error: null, data: null });
-  const searchSeq = useRef(0);
+  const [searchRevision, setSearchRevision] = useState(0);
   // markdown 预览里相对路径图片 → data URL（logo/截图等仓库内引用；http(s) 由
   // FileMarkdown 直用）。按打开的 md 文件所在目录做基准。
   const resolveMdImage = useCallback(
@@ -975,7 +993,7 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
     },
     [cwd, selectedPath, sessionCwd, client],
   );
-  // 内容命中组的折叠状态（按 rel 路径记被折叠的组；换关键词后旧路径残留无害）。
+  // 换关键词时重新展开各组，不让上一轮收起的文件遮住新的命中行。
   const [collapsedHits, setCollapsedHits] = useState<Set<string>>(new Set());
   const toggleHitGroup = (rel: string) => {
     setCollapsedHits((prev) => {
@@ -1004,30 +1022,52 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
 
   useEffect(() => {
     if (!searchActive) {
-      searchSeq.current += 1;
       setSearchState({ loading: false, error: null, data: null });
       return;
     }
-    const seq = ++searchSeq.current;
-    setSearchState((prev) => ({ ...prev, loading: true }));
-    const timer = window.setTimeout(() => {
-      client.search(cwd, query, sessionCwd)
+    let cancelled = false;
+    setSearchState({ loading: true, error: null, data: null });
+    setCollapsedHits(new Set());
+    const timer = window.setTimeout(async () => {
+      if (activeSearch.current) await activeSearch.current;
+      if (cancelled) return;
+      const pending = client.search(cwd, query, sessionCwd)
         .then((data) => {
-          if (searchSeq.current === seq) setSearchState({ loading: false, error: null, data });
+          if (!cancelled) setSearchState({ loading: false, error: null, data });
         })
         .catch((error) => {
-          if (searchSeq.current === seq) setSearchState({ loading: false, error: formatBackendError(error, t.locale), data: null });
+          if (!cancelled) setSearchState({ loading: false, error: formatBackendError(error, t.locale), data: null });
         });
+      activeSearch.current = pending;
+      await pending;
+      if (activeSearch.current === pending) activeSearch.current = null;
     }, 250);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps -- t.locale 只用来格式化报错文案，切语言不该重跑
-  }, [cwd, query, searchActive, sessionCwd, client]);
+  }, [cwd, query, searchActive, sessionCwd, client, searchRevision]);
 
   // 打开文件的逐行高亮 HTML（useMemo 按文件对象缓存；二进制/未打开为 null）。
   const selectedFile = selectedPath ? files.get(selectedPath)?.data ?? null : null;
+  const paged = useMemo(() => {
+    if (!selectedFile || selectedFile.binary) return false;
+    if (selectedFile.truncated) return true;
+    // 很多空行的文件体积很小，逐行挂载节点仍会卡住窗口。
+    let cursor = -1;
+    for (let n = 0; n < 8192; n++) {
+      cursor = selectedFile.text.indexOf("\n", cursor + 1);
+      if (cursor < 0) return false;
+    }
+    return true;
+  }, [selectedFile]);
   const displayText = useMemo(
-    () => (selectedFile && !selectedFile.binary ? prettyJson(selectedFile.relPath, selectedFile.text, selectedFile.truncated) : null),
-    [selectedFile],
+    () => {
+      if (!selectedFile || selectedFile.binary || paged) return null;
+      return target ? selectedFile.text : prettyJson(selectedFile.relPath, selectedFile.text, selectedFile.truncated);
+    },
+    [selectedFile, target, paged],
   );
   // hljs 懒加载（见 highlight.ts）：就绪与否进依赖，引擎到了重算出带颜色的行。
   const highlighterReady = useHighlighter(displayText != null);
@@ -1042,23 +1082,15 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
     selectedFile,
     () => client.readText(cwd, selectedPath ?? "", sessionCwd),
     (a, b) => a.text === b.text && a.binary === b.binary && a.truncated === b.truncated,
-    live,
+    live && !editor,
     null,
   );
 
   // 跳行滚动：等文件加载 + 高亮渲染完成后再滚（children 与行号一一对应）。
   useEffect(() => {
     if (!target || selectedPath !== target.rel || !highlightedFile) return;
-    preRef.current?.children[target.line - 1]?.scrollIntoView({ block: "center" });
-  }, [target, selectedPath, highlightedFile]);
-
-  // quiet：刷新已经显示着的目录时不先切回「加载中」，免得整棵树闪一下。
-  const fetchDir = (rel: string, quiet = false) => {
-    if (!quiet) setDirs((prev) => new Map(prev).set(rel, { loading: true, error: null, data: null }));
-    client.list(cwd, rel, sessionCwd)
-      .then((data) => setDirs((prev) => new Map(prev).set(rel, { loading: false, error: null, data })))
-      .catch((error) => setDirs((prev) => new Map(prev).set(rel, { loading: false, error: formatBackendError(error, t.locale), data: null })));
-  };
+    preRef.current?.children[target.line - 1]?.scrollIntoView?.({ block: "center" });
+  }, [target, selectedPath, highlightedFile, sourceMode]);
 
   // 根目录进面板即拉。
   useEffect(() => {
@@ -1078,35 +1110,22 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
     });
   };
 
-  // 根目录和展开着的目录都重拉一遍（agent 新建/删掉的文件）。
   const refreshTree = () => {
-    for (const rel of ["", ...expanded]) fetchDir(rel, !!dirs.get(rel)?.data);
-  };
-
-  // force：手动刷新。已经有内容的不先切回「加载中」，拉回来直接换。
-  const fetchText = (rel: string, force = false) => {
-    if (files.has(rel) && !force) return;
-    if (!force || !files.get(rel)?.data) setFiles((prev) => cappedCache(prev, rel, { loading: true, error: null, data: null }));
-    client.readText(cwd, rel, sessionCwd)
-      .then((data) => setFiles((prev) => cappedCache(prev, rel, { loading: false, error: null, data })))
-      .catch((error) => setFiles((prev) => cappedCache(prev, rel, { loading: false, error: formatBackendError(error, t.locale), data: null })));
-  };
-
-  const fetchImage = (rel: string, force = false) => {
-    if (images.has(rel) && !force) return;
-    if (!force || !images.get(rel)?.data) setImages((prev) => cappedCache(prev, rel, { loading: true, error: null, data: null }));
-    client.readImage(cwd, rel, sessionCwd)
-      .then((data) => setImages((prev) => cappedCache(prev, rel, { loading: false, error: null, data })))
-      .catch((error) => setImages((prev) => cappedCache(prev, rel, { loading: false, error: formatBackendError(error, t.locale), data: null })));
+    if (searchActive) {
+      setSearchRevision((revision) => revision + 1);
+      return;
+    }
+    for (const rel of ["", ...expanded]) fetchDir(rel, true);
   };
 
   const openFile = (rel: string, line: number | null = null) => {
     setTarget(line ? { rel, line } : null);
-    setSourceMode(false);
+    // 内容命中和对话里的行号都以磁盘源码为准，渲染 Markdown、SVG 或重新排版 JSON 会错行。
+    const source = !!line && (previewKindOf(rel) === "markdown" || extKeyOf(rel) === "svg");
+    setSourceMode(source);
     setSelectedPath(rel);
-    // 图片走预览通道（读盘转 data URL），其余（含 markdown）走文本通道。
-    if (previewKindOf(rel) === "image") fetchImage(rel);
-    else fetchText(rel);
+    if (!source && previewKindOf(rel) === "image") fetchImage(rel);
+    else fetchText(rel, !!line && !!files.get(rel)?.data);
   };
 
   // 点中目录命中：回树形态并逐级展开到该目录（沿途未拉取/拉取失败的目录顺手补拉）。
@@ -1129,18 +1148,47 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
     }
   };
 
+  const finishEntry = (entry: EntryRequest, name: string) => {
+    setRequest(null);
+    setSearch("");
+    const { action, rel } = entry;
+    const creating = action === "file" || action === "folder";
+    const parent = creating ? rel : rel.slice(0, Math.max(0, rel.lastIndexOf("/")));
+    const dest = parent ? parent + "/" + name : name;
+    const affected = (path: string) => path === rel || path.startsWith(rel + "/");
+    if (!creating) {
+      clearDir(rel);
+      clearText(rel);
+      clearImage(rel);
+      setExpanded((prev) => new Set([...prev].filter((path) => !affected(path))));
+    }
+    if (parent) revealDirFromSearch(parent);
+    fetchDir(parent, true);
+    if (action === "file") openFile(dest);
+    if (!creating && selectedPath && affected(selectedPath)) {
+      if (action === "trash") setSelectedPath(null);
+      else {
+        const next = dest + selectedPath.slice(rel.length);
+        if (entry.isDir) revealDirFromSearch(next.slice(0, next.lastIndexOf("/")));
+        openFile(next);
+      }
+    }
+    onChanged?.();
+  };
+
   // 对话里点过来的文件：树逐级展开到它所在的目录（返回树时看得到它在哪），再打开它。每个请求只处理一次。
   useEffect(() => {
     if (!reveal) return;
+    setHistory(null);
     const slash = reveal.rel.lastIndexOf("/");
     if (slash > 0) revealDirFromSearch(reveal.rel.slice(0, slash));
     else setSearch("");
     openFile(reveal.rel, reveal.line ?? null);
-    // 带行号点过来的 markdown 直接看源码：预览里没有行，定位不到那一行。
-    if (reveal.line && previewKindOf(reveal.rel) === "markdown") setSourceMode(true);
     onRevealed?.(reveal.nonce);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- 只按请求号触发，openFile 等每次渲染新建
   }, [reveal?.nonce]);
+
+  if (history) return <GitHistory cwd={cwd} path={history.path} initialBlame={history.blame} onClose={() => setHistory(null)} />;
 
   const indent = (depth: number) => ({ paddingLeft: `calc(var(--sp-8) + ${depth * 14}px)` });
   // 手机页没有路径菜单（全是在桌面上开程序/定位文件的动作），也就不出「…」。
@@ -1220,7 +1268,7 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
     }
     return (
       <>
-        <div className="chat-diff-tree">
+        <div className="chat-diff-tree" onKeyDown={(event) => moveAmongRows(event, ".chat-diff-tree-file, .chat-diff-hit-row")}>
           {groups.map((group) => {
             const hasLines = group.lines.length > 0;
             const collapsed = collapsedHits.has(group.relPath);
@@ -1230,6 +1278,9 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
                 <button
                   type="button"
                   className="chat-diff-tree-file"
+                  aria-expanded={hasLines ? !collapsed : undefined}
+                  data-path={group.relPath}
+                  data-depth={0}
                   onClick={() =>
                     group.isDir
                       ? revealDirFromSearch(group.relPath)
@@ -1256,6 +1307,7 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
                       key={lineHit.line}
                       type="button"
                       className="chat-diff-hit-row"
+                      data-depth={1}
                       onClick={() => openFile(group.relPath, lineHit.line)}
                       onContextMenu={(event) => openCtxMenu(event, group.relPath, false)}
                     >
@@ -1278,17 +1330,18 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
   if (selectedPath) {
     const kind = previewKindOf(selectedPath);
     // md 与 svg 提供「预览/源码」切换（svg 本质是文本）；位图没有可读源码，不出切换。
-    const showModeToggle = kind === "markdown" || extKeyOf(selectedPath) === "svg";
+    const showModeToggle = (kind === "markdown" && !paged) || extKeyOf(selectedPath) === "svg";
     const setMode = (source: boolean) => {
       setSourceMode(source);
       if (source) fetchText(selectedPath);
       else if (kind === "image") fetchImage(selectedPath);
     };
     // 源码视图（高亮 + 行号）才有换行和复制全文；图片、md 渲染没有。
-    const codeView = !!selectedFile && !selectedFile.binary && (sourceMode || kind === null);
+    const codeView = !!selectedFile && !selectedFile.binary && (sourceMode || kind === null || (paged && kind === "markdown"));
+    const copyLabel = selectedFile?.truncated ? t.chat.filesPreviewCopy : t.chat.filesCopyAll;
     const refreshFile = () => {
       if (staleFile) {
-        setFiles((prev) => cappedCache(prev, selectedPath, { loading: false, error: null, data: staleFile }));
+        acceptText(selectedPath, staleFile);
         return;
       }
       if (kind === "image" && !sourceMode) fetchImage(selectedPath, true);
@@ -1313,6 +1366,14 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
       if (entry.error) return <div className="chat-diff-empty is-error">{entry.error}</div>;
       const file = entry.data;
       if (!file || file.binary) return <div className="chat-diff-empty">{t.chat.diffBinary}</div>;
+      if (paged) {
+        return (
+          <>
+            <PlainTextPreview text={file.text} wrap={wrap} line={target?.rel === selectedPath ? target.line : null} />
+            {file.truncated && <div className="chat-diff-truncated">{remoteUi() ? t.chat.diffTruncated : t.chat.filesPreviewPartial}</div>}
+          </>
+        );
+      }
       // markdown 预览：FileMarkdown（渲染内嵌 HTML + sanitize 白名单 + 仓库内图片
       // 转 data URL），排版样式复用对话区 .chat-md 全套。
       if (kind === "markdown" && !sourceMode) {
@@ -1323,7 +1384,6 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
                 <FileMarkdown text={file.text} resolveImage={resolveMdImage} />
               </div>
             </div>
-            {file.truncated && <div className="chat-diff-truncated">{t.chat.diffTruncated}</div>}
           </>
         );
       }
@@ -1345,7 +1405,6 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
               ))}
             </pre>
           </div>
-          {file.truncated && <div className="chat-diff-truncated">{t.chat.diffTruncated}</div>}
         </>
       );
     })();
@@ -1380,8 +1439,8 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
               <button
                 type="button"
                 className={"chat-diff-iconbtn fb-press" + copiedFx}
-                aria-label={copied ? t.chat.codeCopied : t.chat.filesCopyAll}
-                data-tip={copied ? t.chat.codeCopied : t.chat.filesCopyAll}
+                aria-label={copied ? t.chat.codeCopied : copyLabel}
+                data-tip={copied ? t.chat.codeCopied : copyLabel}
                 onClick={() => {
                   if (!selectedFile) return;
                   navigator.clipboard?.writeText(selectedFile.text).then(flashCopied, () => {});
@@ -1389,6 +1448,10 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
               >
                 {copied ? <CheckIcon /> : <CopyIcon />}
               </button>
+            )}
+            {!remoteUi() && selectedFile && !selectedFile.binary && (
+              <button type="button" className="chat-diff-iconbtn" aria-label={t.chat.filesEdit} data-tip={t.chat.filesEdit}
+                onClick={() => setEditor({ rel: selectedPath, original: paged ? null : selectedFile.text })}><Icon glyph={icPencil} size={14} /></button>
             )}
             <RefreshButton stale={!!staleFile} onClick={refreshFile} />
           </span>
@@ -1408,6 +1471,12 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
       <div className="chat-files-head">
         <FolderIcon />
         {rootPicker ?? <span className="chat-files-root" data-tip={cwd}>{folderName(cwd)}</span>}
+        {!remoteUi() && <>
+          <button type="button" className="chat-diff-iconbtn" aria-label={t.chat.filesNewFile} data-tip={t.chat.filesNewFile}
+            onClick={() => setRequest({ action: "file", rel: "", isDir: true })}><Icon glyph={icFilePlus} size={14} /></button>
+          <button type="button" className="chat-diff-iconbtn" aria-label={t.chat.filesNewFolder} data-tip={t.chat.filesNewFolder}
+            onClick={() => setRequest({ action: "folder", rel: "", isDir: true })}><Icon glyph={icFolderPlus} size={14} /></button>
+        </>}
         <button type="button" className="chat-diff-iconbtn" aria-label={t.chat.filesRefreshTree} data-tip={t.chat.filesRefreshTree} onClick={refreshTree}>
           <RefreshIcon />
         </button>
@@ -1434,7 +1503,16 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
         type="text"
         className="chat-diff-search"
         placeholder={t.chat.diffSearchFilesPlaceholder}
+        aria-label={t.chat.diffSearchFilesPlaceholder}
         value={search}
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowDown" || event.nativeEvent.isComposing) return;
+          const first = filesRootRef.current?.querySelector<HTMLElement>(TREE_ROWS);
+          if (first) {
+            event.preventDefault();
+            first.focus();
+          }
+        }}
         // IME 合成守卫：与侧栏搜索框同款，拼音中间态不下发。
         onChange={(event) => {
           if ((event.nativeEvent as InputEvent).isComposing) return;
@@ -1471,10 +1549,21 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
           onClose={() => setPosMenu(null)}
         />
       )}
+      {request && <EntryDialog cwd={cwd} request={request} onClose={() => setRequest(null)} onDone={(name) => finishEntry(request, name)} />}
+      {editor && <TextEditor cwd={cwd} request={editor} onClose={() => setEditor(null)} onSaved={(text) => {
+        const rel = editor.rel;
+        setEditor(null);
+        if (text === null) fetchText(rel, true);
+        else acceptText(rel, { relPath: rel, text, binary: false, truncated: false });
+        if (previewKindOf(rel) === "image") fetchImage(rel, true);
+        setSearchRevision((revision) => revision + 1);
+        onChanged?.();
+      }} />}
       {ctxMenu && (
         <PathContextMenu
           cwd={cwd}
           rel={ctxMenu.rel}
+          extraItems={workspaceMenu(t, ctxMenu, setRequest, setHistory)}
           isDir={ctxMenu.isDir}
           x={ctxMenu.x}
           y={ctxMenu.y}

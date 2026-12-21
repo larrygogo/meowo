@@ -64,11 +64,11 @@ fn summary_counts_untracked_lines_from_subdir_session() {
 fn untracked_file_diff_reads_from_subdir_session() {
     let repo = subdir_repo("diff");
     for cwd in cwd_forms(&repo.0.join("sub")) {
-        let diff = git_file_diff_blocking(&cwd, "sub/new.txt", true, None).unwrap_or_else(|e| panic!("cwd={cwd}: {e}"));
+        let diff = git_file_diff_blocking(&cwd, "sub/new.txt", true, None, None).unwrap_or_else(|e| panic!("cwd={cwd}: {e}"));
         assert!(diff.diff.contains("+x\n+y\n+z"), "cwd={cwd}: {}", diff.diff);
-        let root_file = git_file_diff_blocking(&cwd, "root.txt", true, None).unwrap_or_else(|e| panic!("cwd={cwd}: {e}"));
+        let root_file = git_file_diff_blocking(&cwd, "root.txt", true, None, None).unwrap_or_else(|e| panic!("cwd={cwd}: {e}"));
         assert!(root_file.diff.contains("+a\n+b"), "cwd={cwd}: {}", root_file.diff);
         // 仍挡住爬出仓库根。
-        assert!(git_file_diff_blocking(&cwd, "../../outside.txt", true, None).is_err());
+        assert!(git_file_diff_blocking(&cwd, "../../outside.txt", true, None, None).is_err());
     }
 }

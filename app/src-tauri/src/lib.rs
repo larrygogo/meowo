@@ -112,10 +112,12 @@ use chat::{
 };
 use chat_search::search_chat_transcripts;
 use fsutil::{
+    workspace_entry, open_workspace_text, read_workspace_page, save_workspace_pages, save_workspace_text,
     file_mention_candidates, list_dir_entries, list_file_openers, open_path_with, read_file_text,
     read_image_preview, reveal_path_in_file_manager, reveal_terminal_path, search_project_files, terminal_paths_exist,
 };
 use git::{
+    git_history, git_history_files, git_history_diff, git_blame, git_branches, git_branch_action,
     git_changes_overview, git_commit, git_diff_summary, git_discard, git_file_diff, git_ignore_dir,
     git_pull_request, git_pull_request_by_url, git_stage, git_unstage, git_untracked_dir_files,
 };
@@ -1917,6 +1919,12 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             macos::notify::open_notification_settings,
             git_diff_summary,
+            git_history,
+            git_history_files,
+            git_history_diff,
+            git_blame,
+            git_branches,
+            git_branch_action,
             git_changes_overview,
             lead_task_snapshot,
             delegation::delegation_capabilities,
@@ -2004,6 +2012,11 @@ pub fn run() {
             island::island_set_visible,
             island::set_menubar_status,
             diaglog::export_diag_log,
+            workspace_entry,
+            open_workspace_text,
+            read_workspace_page,
+            save_workspace_pages,
+            save_workspace_text,
             file_mention_candidates,
             list_file_openers,
             open_path_with,

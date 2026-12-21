@@ -113,7 +113,11 @@ export function locateChange(repos: readonly RepoChangesDto[], path: string): Ch
   // 先认大小写完全一致的，再退到不分大小写（Windows 上工具记录里的大小写可能和 git 给的不同）。
   const pick = (files: readonly GitChangedFileDto[]) => files.find((file) => file.path === rel) ?? files.find((file) => normPath(file.path) === key);
   const files = repo.summary.files as (GitChangedFileDto & { indexStatus?: string | null; worktreeStatus?: string | null })[];
-  const hit = pick(files.filter((file) => !file.path.endsWith("/")));
+  const match = pick(files.filter((file) => !file.path.endsWith("/")));
+  // 暂存删除后又有同名文件，工具记录指向的是磁盘上的新文件，不能跳到删除前的版本。
+  const hit = match?.indexStatus === "D"
+    ? files.find((file) => file.path === match.path && file.worktreeStatus) ?? match
+    : match;
   if (hit) {
     // 旧后端不分暂存区（两个字段都不给），一律当未暂存（同 SourceControl.workRows）。
     const staged = !!hit.indexStatus && !hit.worktreeStatus;

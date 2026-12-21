@@ -26,6 +26,16 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("useSessionChanges", () => {
+  it("清单已含当前仓库的完整摘要时，打开面板和写后刷新都不重复跑 git status", async () => {
+    api.getGitDiffSummary.mockResolvedValue(repoSummary);
+    api.getGitChangesOverview.mockResolvedValue([{ ...repo("C:/w", true), detailed: true }]);
+    const { result } = renderHook(() => useSessionChanges({ ...base, panelVisible: true }));
+    await waitFor(() => expect(result.current.summary).toEqual(repoSummary));
+    act(() => result.current.refresh());
+    await waitFor(() => expect(api.getGitChangesOverview).toHaveBeenCalledTimes(2));
+    expect(api.getGitDiffSummary).not.toHaveBeenCalled();
+  });
+
   it("工作目录不是仓库时自己拉多仓库清单，effectiveSummary 取第一个仓库、prCwd 指向它", async () => {
     api.getGitDiffSummary.mockResolvedValue(notRepo);
     api.getGitChangesOverview.mockResolvedValue([repo("C:/w/a"), repo("C:/w/b")]);

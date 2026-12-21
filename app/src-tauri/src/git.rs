@@ -5,6 +5,38 @@ pub(crate) use meowo_git::git::*;
 
 use meowo_protocol::ipc::{GitChangedFileDto, GitDiffSummaryDto, GitFileDiffDto, PullRequestDto, RepoChangesDto};
 
+use meowo_protocol::ipc::{GitHistoryEntryDto, GitBlamePageDto, GitBranchDto};
+
+#[tauri::command]
+pub(crate) async fn git_history(cwd: String, anchor: Option<String>, offset: u32, path: Option<String>) -> Result<Vec<GitHistoryEntryDto>, String> {
+    meowo_git::git::git_history(cwd, anchor, offset, path).await
+}
+
+#[tauri::command]
+pub(crate) async fn git_history_files(cwd: String, oid: String) -> Result<Vec<GitChangedFileDto>, String> {
+    meowo_git::git::git_history_files(cwd, oid).await
+}
+
+#[tauri::command]
+pub(crate) async fn git_history_diff(cwd: String, oid: String, path: String) -> Result<GitFileDiffDto, String> {
+    meowo_git::git::git_history_diff(cwd, oid, path).await
+}
+
+#[tauri::command]
+pub(crate) async fn git_blame(cwd: String, path: String, anchor: Option<String>, offset: u32) -> Result<GitBlamePageDto, String> {
+    meowo_git::git::git_blame(cwd, path, anchor, offset).await
+}
+
+#[tauri::command]
+pub(crate) async fn git_branches(cwd: String) -> Result<Vec<GitBranchDto>, String> {
+    meowo_git::git::git_branches(cwd).await
+}
+
+#[tauri::command]
+pub(crate) async fn git_branch_action(cwd: String, action: String, branch: String, name: String) -> Result<(), String> {
+    meowo_git::git::git_branch_action(cwd, action, branch, name).await
+}
+
 #[tauri::command]
 pub(crate) async fn git_diff_summary(cwd: String) -> Result<GitDiffSummaryDto, String> {
     meowo_git::git::git_diff_summary(cwd).await
@@ -36,8 +68,9 @@ pub(crate) async fn git_file_diff(
     path: String,
     untracked: bool,
     base: Option<String>,
+    staged: Option<bool>,
 ) -> Result<GitFileDiffDto, String> {
-    meowo_git::git::git_file_diff(cwd, path, untracked, base).await
+    meowo_git::git::git_file_diff(cwd, path, untracked, base, staged).await
 }
 
 #[tauri::command]

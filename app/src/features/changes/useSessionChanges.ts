@@ -61,6 +61,26 @@ export function useSessionChanges({ sessionId, cwd, touchedKey, commandsKey, pan
     ? summaryState.data
     : (cwd ? summaryCacheRef.current.get(cwd) ?? null : null);
 
+  // 仓库清单已经带回工作目录的完整摘要时，不再额外跑一次 status 和 numstat。
+  // 选中其他仓库时工作目录只有简版，或没有仓库时，再用单独的命令补齐。
+  const summarySeq = useRef(0);
+  const saveSummary = useCallback((dir: string, data: GitDiffSummaryDto) => {
+    if (dir !== cwdRef.current || !mountedRef.current) return;
+    ++summarySeq.current;
+    setSummaryState((prev) => {
+      if (prev.cwd === dir && sameJson(prev.data, data) === prev.data) return prev;
+      return { cwd: dir, data };
+    });
+  }, []);
+  const loadSummary = useCallback((dir: string) => {
+    const seq = ++summarySeq.current;
+    getGitDiffSummary(dir)
+      .then((data) => {
+        if (seq === summarySeq.current) saveSummary(dir, data);
+      })
+      .catch(() => {});
+  }, [saveSummary]);
+
   // 多仓库「更改」（用户要求 2026-11-09）：会话改过的文件可能在别的仓库 / 新开的 worktree 里，
   // 工作目录也可能是父目录。面板可见时拉一次、「更改」开着时随 5 秒轮询一起刷新；内容没变不换对象。
   const cacheRef = useRef(new Map<string, CacheEntry>());
@@ -127,7 +147,10 @@ export function useSessionChanges({ sessionId, cwd, touchedKey, commandsKey, pan
       .then((result) => {
         // 必须精确核对 (sessionId, cwd)：此前只比 cwd 且被 `!cancelled()` 放行，切会话时
         // 旧会话晚到的结果会覆盖新会话清单，或把旧会话的仓库永久粘进新会话（2026-12-14 客户反馈）。
-        if (forKey !== cacheKeyRef.current) return;
+        if (forKey !== cacheKeyRef.current || !mountedRef.current) return;
+        const full = result.find((repo) => repo.isCwdRepo && repo.detailed !== false);
+        if (full) saveSummary(cwd, full.summary);
+        else loadSummary(cwd);
         if (usedRootsRef.current.key !== forKey) usedRootsRef.current = { key: forKey, roots: new Set() };
         for (const repo of result) if (!repo.isCwdRepo) usedRootsRef.current.roots.add(repo.root);
         setState((prev) => {
@@ -138,7 +161,9 @@ export function useSessionChanges({ sessionId, cwd, touchedKey, commandsKey, pan
           return { key: forKey, repos: nextRepos, selectedRoot: baseSelected };
         });
       })
-      .catch(() => {})
+      .catch(() => {
+        if (forKey === cacheKeyRef.current && mountedRef.current) loadSummary(cwd);
+      })
       .finally(() => {
         inflightRef.current = false;
         if (againRef.current && mountedRef.current) {
@@ -146,7 +171,7 @@ export function useSessionChanges({ sessionId, cwd, touchedKey, commandsKey, pan
           loadReposRef.current();
         }
       });
-  }, [cacheKey, cwd, touchedKey, commandsKey]);
+  }, [cacheKey, cwd, touchedKey, commandsKey, loadSummary, saveSummary]);
   loadReposRef.current = loadRepos;
 
   // 换了选中的仓库：它多半还只有分支和文件清单（没选中的仓库后端不算行数和已提交段），立刻补拉完整的。
@@ -155,78 +180,42 @@ export function useSessionChanges({ sessionId, cwd, touchedKey, commandsKey, pan
     loadReposRef.current();
   }, [selectedRoot]);
 
-  const refresh = useCallback(() => {
-    if (!cwd) return;
-    const forCwd = cwd;
-    getGitDiffSummary(forCwd)
-      .then((result) => {
-        if (forCwd === cwdRef.current) {
-          setSummaryState((prev) => ({ cwd: forCwd, data: prev.cwd === forCwd ? sameJson(prev.data, result) : result }));
-        }
-      })
-      .catch(() => {});
-    loadReposRef.current();
-  }, [cwd]);
+  const refresh = useCallback(() => loadReposRef.current(), []);
 
-  // 工作目录不是仓库（会话开在 workspace 这种父目录）时，面板没开也先拉一次：标题栏胶囊、Ctrl+Shift+G、
-  // 面板「+」菜单这些入口都靠它才知道有没有改动可看（做空复现：此前全只认工作目录本身是不是仓库，
-  // 这种会话根本打不开「更改」）。会话又改了文件（touched 变了）隔 2 秒再拉。
+  // 工作目录不是仓库（会话开在父目录）时，面板没开也要给标题栏、快捷键找改动入口。
   const cwdNotRepo = !!summary && !summary.isRepo;
   useEffect(() => {
-    if (!cwdNotRepo) return;
-    const timer = window.setTimeout(() => loadRepos(), 2000);
+    if (!cwdNotRepo || panelVisible) return;
+    const timer = window.setTimeout(loadRepos, 2000);
     loadRepos();
-    return () => { window.clearTimeout(timer); };
-  }, [cwdNotRepo, loadRepos]);
+    return () => window.clearTimeout(timer);
+  }, [cwdNotRepo, loadRepos, panelVisible]);
 
-  // 摘要只跟工作目录有关：按目录记住上一次的，换会话时先显示该目录自己的旧摘要，不先露出上一个目录的。
   useEffect(() => {
-    if (summary && cwd) summaryCacheRef.current.set(cwd, summary);
+    if (!summary || !cwd) return;
+    const cache = summaryCacheRef.current;
+    cache.delete(cwd);
+    cache.set(cwd, summary);
+    while (cache.size > 20) cache.delete(cache.keys().next().value as string);
   }, [cwd, summary]);
   useEffect(() => {
-    if (!cwd) { setSummaryState({ cwd: null, data: null }); return; }
-    setSummaryState({ cwd, data: summaryCacheRef.current.get(cwd) ?? null });
-    let cancelled = false;
-    getGitDiffSummary(cwd)
-      .then((result) => {
-        if (!cancelled) {
-          setSummaryState((prev) => ({ cwd, data: prev.cwd === cwd ? sameJson(prev.data, result) : result }));
-        }
-      })
-      .catch(() => { if (!cancelled) setSummaryState({ cwd, data: null }); });
-    return () => { cancelled = true; };
-  }, [cwd]);
-  // 面板每次转为可见都重拉摘要:agent 随时在提交/改文件,进窗时拉的那份清单会过期
-  // ——点开「更改」看到的是已提交文件的空 diff(实拍反馈)。git status 毫秒级,不设节流。
+    ++summarySeq.current;
+    setSummaryState({ cwd, data: cwd ? summaryCacheRef.current.get(cwd) ?? null : null });
+    // 切换目录时只选一个入口。展开面板的那次由下面的清单请求负责。
+    if (cwd && !panelVisible) loadSummary(cwd);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 收起面板本身不需要重新读盘
+  }, [cwd, loadSummary]);
   useEffect(() => {
-    if (!cwd || !panelVisible) return;
-    let cancelled = false;
-    getGitDiffSummary(cwd)
-      .then((result) => { if (!cancelled) setSummaryState({ cwd, data: result }); })
-      .catch(() => {});
-    loadRepos();
-    return () => { cancelled = true; };
-  }, [cwd, panelVisible, loadRepos]);
-  // 「更改」页签开着时每 5 秒重拉一次摘要（照 Kimi Code 的改动面板：agent 一边改，列表一边动）。
-  // 内容没变就不换对象，免得 ChangesView 每 5 秒作废一遍缓存。
+    if (panelVisible) loadRepos();
+  }, [panelVisible, loadRepos]);
   useEffect(() => {
     if (!cwd || !diffTabShown) return;
-    let cancelled = false;
     const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      getGitDiffSummary(cwd)
-        .then((result) => {
-          if (!cancelled) {
-            setSummaryState((prev) => ({ cwd, data: prev.cwd === cwd ? sameJson(prev.data, result) : result }));
-          }
-        })
-        .catch(() => {});
+      // 定时器不用排队，写操作和切换仓库仍由 loadRepos 记住补拉。
+      if (document.hidden || inflightRef.current) return;
       loadRepos();
     }, 5000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
+    return () => window.clearInterval(timer);
   }, [cwd, diffTabShown, loadRepos]);
 
   // 不是仓库时取选中的那个（只有它带增删行数），没选过就是第一个。

@@ -1,8 +1,8 @@
 /// 「更改」页签：照 VS Code 源代码管理做（用户要求 2026-11-09，附 VS Code 截图）。
 ///
 /// 此前按仓库分组、每组再分「未提交 / 已提交未合并 · 相对 main」两段，用户看不懂在分什么，
-/// 也不能直接操作。现在顶部是「存储库」列表（只显示分支与 ↑↓，不同步、不切分支——推送是对外
-/// 动作、切分支会换掉 agent 脚下的文件，用户定），点选一个仓库，下面是它的提交框、「暂存的更改」、
+/// 也不能直接操作。现在顶部是「存储库」列表，点选仓库只切换视图。桌面端单独进入分支管理，
+/// 确认后才会切分支或拉取。列表下面是所选仓库的提交框、「暂存的更改」、
 /// 「更改」，最下面是折叠的「本分支已提交（未合入 main）」（agent 多半自己提交，去掉它就看不到
 /// 这一轮改了什么，用户定）。选中的仓库与「文件」页签共用（会话开在主目录、改动在 worktree 里，
 /// 两个页签要一起切过去）。
@@ -14,7 +14,7 @@
 /// 点开才拉其中的文件（不进 5 秒轮询）。列表做虚拟滚动：用户实测一个没进 .gitignore 的构建目录有
 /// 一万五千多个文件，整份平铺挂进 DOM 面板就卡死了。
 
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject, type ReactNode } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject, type ReactNode } from "react";
 import { observeElementRect, useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import { discardPartialOf, getUntrackedDirFiles, gitCommit, gitDiscard, gitDiscardUndo, gitIgnoreDir, gitStage, gitUnstage, openPathWith, type RepoChangesDto } from "../../api";
 import type { GitChangedFileDto } from "../../generated/contracts/GitChangedFileDto";
@@ -28,6 +28,8 @@ import { FileIcon, FolderIcon, LineCounts, readDiffLayout, saveDiffLayout, touch
 import { OpenIcon, PathContextMenu, RowMore } from "./pathMenu";
 // ChangesView 住在 GitDiffView 里，静态引会把整个改动面板并进 SidePanel / 对话窗 chunk（见 lazyDiff.tsx）。
 import { LazyChangesView as ChangesView } from "./lazyDiff";
+import { GitHistory } from "./GitHistory";
+import { GitBranches } from "./GitBranches";
 import { ForgeBar } from "./ForgeBar";
 import { CheckpointPanel } from "./CheckpointPanel";
 import { IdentityDialog } from "./IdentityDialog";
@@ -36,7 +38,7 @@ import { errorCode, PanelMessage, type PanelAction } from "./PanelMessage";
 import { PanelPromptContext } from "./panelPrompt";
 import type { ChangeTarget } from "./panelReveal";
 import { Icon } from "../../icons/Icon";
-import { icChevronRight, icGitBranch, icMenu, icMinus, icUndo } from "../../icons/glyphs.chat";
+import { icChevronRight, icClock, icGitBranch, icMenu, icMinus, icUndo } from "../../icons/glyphs.chat";
 import { icCheck, icPlus } from "../../icons/glyphs";
 import { icBan, icBook, icTree } from "../../icons/glyphs.scm";
 
@@ -130,6 +132,7 @@ export function SourceControl({ cwd, repos, selectedRoot, onSelectRoot, onChange
   // nonce：从对话里点过来的那次打开。进单文件 diff 的 key 带上它——已经开着同一组的另一个文件时，
   // ChangesView 只在挂载时读 initialPath，不换 key 就停在原来那个文件上。
   // file：定位到折叠的未跟踪目录里的文件时补的那一条（它不在摘要里，ChangesView 靠清单认未跟踪）。
+  const [tool, setTool] = useState<{ root: string; view: "history" | "branches" } | null>(null);
   const [open, setOpen] = useState<{ root: string; kind: GroupKind; path: string; nonce?: number; file?: ScmFile } | null>(null);
   const [search, setSearch] = useState("");
   const [scopeChoice, setScope] = useState<"all" | "session" | "turn" | "checkpoints">("all");
@@ -195,6 +198,7 @@ export function SourceControl({ cwd, repos, selectedRoot, onSelectRoot, onChange
   // 打开的给个按钮（用户要求：不能点了没反应）。每个请求只处理一次，处理完让面板清掉，切走再回来不会再跳。
   useEffect(() => {
     if (!reveal) return;
+    setTool(null);
     const { target, nonce, openInFiles } = reveal;
     if (target.found) {
       onSelectRoot(target.root);
@@ -241,8 +245,31 @@ export function SourceControl({ cwd, repos, selectedRoot, onSelectRoot, onChange
     next?.focus();
   });
 
+  // 一条路径可能在两组中的状态不同，甚至是「暂存删除 + 同名未跟踪」两条记录。
+  // 按组取清单，避免另一组的同名文件覆盖状态。只有清单真的变化才触发差异刷新。
+  const openSummary = useMemo(() => {
+    if (!repo || !open || !sameRoot(repo.root, open.root)) return null;
+    if (open.kind === "committed") {
+      return { ...repo.summary, files: repo.committed, ahead: null, behind: null };
+    }
+    const rows = open.kind === "staged" ? stagedRows(repo.summary.files) : workRows(repo.summary.files);
+    const group = rows.filter(({ file }) => !isDirEntry(file)).map(({ file, letter }) => ({ ...file, status: letter }));
+    if (open.kind === "work" && !group.some((file) => file.path === open.path)) {
+      const parent = repo.summary.files.find((file) => isDirEntry(file) && open.path.startsWith(file.path));
+      const item = parent && dirFiles.get(dirKey(repo.root, parent.path))?.files.find((file) => file.path === open.path);
+      const fallback = item ?? (parent ? open.file : undefined);
+      if (fallback) group.push(fallback);
+    }
+    return { ...repo.summary, files: group };
+  }, [repo, open, dirFiles]);
+
   if (!repo) return <p className="side-panel-empty">{t.chat.diffNoRepo}</p>;
   const root = repo.root;
+  if (tool && tool.root === root && !remoteUi()) {
+    return tool.view === "history"
+      ? <GitHistory key={root} cwd={root} branch={repo.summary.branch} onClose={() => setTool(null)} />
+      : <GitBranches key={root} cwd={root} onClose={() => setTool(null)} onChanged={onChanged} />;
+  }
   const key = normPath(root).toLowerCase();
   // 手机桥逐字校验会话目录：仓库根不是会话目录本身时带上它（同 RepoChanges 的做空结论）。
   const sessionCwd = root === cwd ? null : cwd;
@@ -257,20 +284,13 @@ export function SourceControl({ cwd, repos, selectedRoot, onSelectRoot, onChange
   const hasSession = touchedPaths.length > 0;
   const scope = scopeChoice === "checkpoints" || hasSession ? scopeChoice : "all";
 
-  if (open && sameRoot(open.root, root)) {
-    // 目录条目不是文件，不进单文件 diff 的清单；从折叠目录里点开的文件不在摘要里，补进去（ChangesView 靠清单认
-    // 未跟踪、决定读盘）。只补点开的这一个：目录里可能有上万个文件，整份塞进去它的文件列表又要卡。
-    const fromDir = open.kind === "work" && !files.some((file) => file.path === open.path)
-      ? [...dirFiles.values()].flatMap((state) => state.files).find((file) => file.path === open.path) ?? open.file
-      : undefined;
-    const summary = open.kind === "committed"
-      ? { ...repo.summary, files: repo.committed, ahead: null, behind: null }
-      : { ...repo.summary, files: [...files.filter((file) => !isDirEntry(file)), ...(fromDir ? [fromDir] : [])] };
+  if (open && openSummary) {
     return (
       <ChangesView
         key={`open\u0000${key}\u0000${open.kind}\u0000${open.nonce ?? 0}`}
         cwd={root}
-        summary={summary}
+        summary={openSummary}
+        staged={open.kind === "committed" ? undefined : open.kind === "staged"}
         diffBase={open.kind === "committed" ? repo.base : null}
         sessionCwd={sessionCwd}
         initialPath={open.path}
@@ -279,7 +299,7 @@ export function SourceControl({ cwd, repos, selectedRoot, onSelectRoot, onChange
           focusPlan.current = { kind: open.kind, path: open.path, index: 0, until: Date.now() + 8000, back: true };
           setOpen(null);
         }}
-        onSelectPath={(path) => { if (path) setOpen({ root, kind: open.kind, path }); }}
+        onSelectPath={(path) => { if (path && path !== open.path) setOpen({ root, kind: open.kind, path }); }}
         comments={repoComments}
         touchedPaths={touchedPaths}
         turnTouchedPaths={turnTouchedPaths}
@@ -492,7 +512,8 @@ export function SourceControl({ cwd, repos, selectedRoot, onSelectRoot, onChange
           <RowMore label={t.chat.filesMore} open={ctxMenu?.rel === row.file.path} onOpen={(x, y) => setCtxMenu({ x, y, rel: row.file.path })} />
         )}
         <span className="scm-letters">
-          <LineCounts file={row.file} />
+          {/* 部分暂存时摘要的净增删行数不属于任一组，不能在两组重复显示。 */}
+          {!(row.file.indexStatus && row.file.worktreeStatus) && <LineCounts file={row.file} />}
           <span className={`scm-status is-${row.letter === "!" ? "conflict" : row.letter.toLowerCase()}`} data-tip={t.chat.diffStatusName[row.letter] ?? row.letter}>{row.letter}</span>
         </span>
       </div>
@@ -615,7 +636,15 @@ export function SourceControl({ cwd, repos, selectedRoot, onSelectRoot, onChange
   return (
     <div className="scm" data-testid="source-control" ref={setScrollEl}>
       <section className="scm-repos" aria-label={t.chat.scmRepos}>
-        <div className="scm-section-title">{t.chat.scmRepos}</div>
+        <div className="scm-section-title workspace-toolbar">
+          <span>{t.chat.scmRepos}</span>
+          {!remoteUi() && <>
+            <button type="button" className="git-tool-action" aria-label={t.chat.gitHistory} data-tip={t.chat.gitHistory}
+              onClick={() => setTool({ root, view: "history" })}><Icon glyph={icClock} size={14} /><span>{t.chat.gitHistoryShort}</span></button>
+            <button type="button" className="git-tool-action" aria-label={t.chat.gitBranches} data-tip={t.chat.gitBranches} aria-disabled={busyAttr}
+              onClick={() => { if (!busy) setTool({ root, view: "branches" }); }}><Icon glyph={icGitBranch} size={14} /><span>{t.chat.gitBranchesShort}</span></button>
+          </>}
+        </div>
         {repos.map((item) => {
           const selected = sameRoot(item.root, root);
           const dirty = item.summary.files.length > 0;

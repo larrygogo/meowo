@@ -1,0 +1,6 @@
+.workspace-path { font: var(--text-xs)/1.5 var(--cc-mono); color: var(--cc-text); overflow-wrap: anywhere; }
+.chat-modal.workspace-editor { width: min(900px, 90vw); max-height: 90vh; overflow-y: auto; }
+.workspace-editor .workspace-source { flex: 0 1 60vh; min-height: 20vh; resize: none; overflow: auto; font: var(--text-sm)/1.5 var(--cc-mono); tab-size: 4; }
+.workspace-pages { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-6); color: var(--cc-text-dim); font-size: var(--text-xs); }
+.workspace-editor .workspace-pages .ns-input { flex: none; width: 10ch; }
+.workspace-pages > span:last-child { margin-left: auto; }

@@ -785,10 +785,7 @@ describe("ChatWindow", () => {
     });
     const base = invoke.getMockImplementation()!;
     invoke.mockImplementation((command: string, args?: Record<string, unknown>) => {
-      if (command === "list_dir_entries") return Promise.resolve([
-        { name: "src", relPath: "src", isDir: true },
-        { name: "README.md", relPath: "README.md", isDir: false },
-      ]);
+      if (command === "file_mention_candidates") return Promise.resolve(["src/", "README.md"]);
       return base(command, args);
     });
     render(<ChatWindow />);
