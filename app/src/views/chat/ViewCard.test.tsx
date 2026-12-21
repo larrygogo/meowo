@@ -30,9 +30,9 @@ const receipt = (extra: Record<string, unknown> = {}) => `视图已显示给用�
 
 function mount(text = receipt(), actions: Partial<ChatActions> = {}) {
   const value: ChatActions = { sendText: vi.fn(async () => true), fillPrompt: vi.fn(), ...actions };
-  render(<ChatActionsContext.Provider value={value}><ViewMessage item={call()} result={result(text)} /></ChatActionsContext.Provider>);
+  const { container } = render(<ChatActionsContext.Provider value={value}><ViewMessage item={call()} result={result(text)} /></ChatActionsContext.Provider>);
   const frame = document.querySelector("iframe.chat-view-frame") as HTMLIFrameElement;
-  return { value, frame };
+  return { value, frame, container };
 }
 
 /** 用户点进 iframe：焦点落到 iframe 上、父窗口失焦（宿主在这一刻给这块页面一次动作机会）。 */
@@ -90,6 +90,45 @@ describe("视图卡沙箱与消息", () => {
     const { frame } = mount(receipt({ height: 260 }));
     post(frame.contentWindow, { jsonrpc: "2.0", method: "ui/notifications/size-changed", params: { height: 120 } });
     expect(frame.style.height).toBe("260px");
+  });
+
+  it("预览滑到边后，当前对话接着滚；浏览器已接手、放大、手势结束时不补滚", () => {
+    const { frame, container: chat } = mount();
+    chat.classList.add("chat-scroll");
+    chat.scrollTop = 300;
+    Object.defineProperty(chat, "clientHeight", { value: 600 });
+    chat.scrollBy = (options) => { if (typeof options === "object") chat.scrollTop += options.top ?? 0; };
+    const port = new MessageChannel().port1;
+    const send = (data: unknown) => port.onmessage?.(new MessageEvent("message", { data }));
+    const connect = (source: MessageEventSource | null, channel: MessagePort) => act(() => {
+      window.dispatchEvent(new MessageEvent("message", {
+        source, ports: [channel], data: { jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} },
+      }));
+    });
+    const other = new MessageChannel().port1;
+    connect(window, other);
+    connect(frame.contentWindow, port);
+    connect(frame.contentWindow, other);
+    send("start");
+    send(-25);
+    send(-15);
+    send(NaN);
+    send("end");
+    send(-80);
+    expect(chat.scrollTop).toBe(260);
+    send("start");
+    chat.scrollTop += 10;
+    send(20);
+    expect(chat.scrollTop).toBe(270);
+    fireEvent.click(screen.getByLabelText("放大"));
+    send("start");
+    send(25);
+    expect(chat.scrollTop).toBe(270);
+    fireEvent.keyDown(document, { key: "Escape" });
+    send("start");
+    send(30);
+    expect(chat.scrollTop).toBe(300);
+    other.close();
   });
 
   it("meowo.send 只放进输入框，不替用户发送；超长截断；太快的第二次排队放进去、不丢，连发只留最新一句", () => {
