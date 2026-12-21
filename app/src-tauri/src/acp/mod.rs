@@ -590,7 +590,6 @@ pub(crate) async fn send_acp_prompt(
     })
     .await
     .map_err(|e| e.to_string())?
-    .inspect(|_| crate::device_context::record_input(session_id))
 }
 
 /// 后端自己替用户发一句（换账号前的压缩），和对话页发送同一条路。

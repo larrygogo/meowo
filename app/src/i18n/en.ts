@@ -1665,6 +1665,8 @@ export const en: Dict = {
     fileSaveAs: "Save as…",
     fileSaved: "Saved",
     fileDownload: "Download",
+    filePreview: "Content preview",
+    filePreviewTruncated: "Only the beginning is shown. Save the original for the full file",
     fileMissing: "This file was cleaned up automatically. Ask the agent to send it again",
     fileKinds: {
       installer: "Installer",
