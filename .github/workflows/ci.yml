@@ -25,7 +25,9 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         if: github.event_name == 'pull_request'
         with:
-          fetch-depth: 2
+          # The PR merge ref can have a different first-parent shape from the base.
+          # Fetch the base explicitly so the path comparison never sees a missing object.
+          fetch-depth: 0
       - id: paths
         if: github.event_name == 'pull_request'
         env:
