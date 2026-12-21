@@ -796,7 +796,7 @@ mod tests {
             all_with_account().map(|p| p.id().as_str()).collect();
         // antigravity 的账号能力只在 Windows 声明：它的 token 在系统凭据库，Windows 凭据管理器能静默读；
         // macOS 读别家 Keychain 条目会弹授权框，不接。
-        let mut expected = vec!["claude", "codex", "kimi", "opencode"];
+        let mut expected = vec!["claude", "codex", "grok", "kimi", "opencode"];
         if cfg!(target_os = "windows") {
             expected.push("antigravity");
         }

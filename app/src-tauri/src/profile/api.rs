@@ -241,6 +241,10 @@ pub mod test_api {
         let agent = meowo_agent::by_id(provider).expect("已注册的 agent").id();
         super::super::env_of(agent, id)
     }
+    pub fn logged_in_as(provider: &str, id: Option<&str>) -> bool {
+        let agent = meowo_agent::by_id(provider).expect("已注册的 agent").id();
+        crate::install::logged_in_as(agent, id)
+    }
     /// 和对话、终端恢复共用账号选择，直接检查下次启动要注入的变量，不起真实进程。
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     pub fn resume_env(native_id: &str) -> Result<Vec<(String, String)>, String> {

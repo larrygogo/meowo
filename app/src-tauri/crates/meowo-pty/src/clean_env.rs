@@ -53,6 +53,7 @@ pub const PARENT_AGENT_SESSION_STAMP_ENV_KEYS: &[&str] = &[
 pub const INHERITED_PROFILE_DIR_ENV_KEYS: &[&str] = &[
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
+    "GROK_HOME",
     "KIMI_CODE_HOME",
     "OPENCODE_CONFIG_DIR",
     "XDG_DATA_HOME",
@@ -235,6 +236,7 @@ mod tests {
             "MEOWO_RESUME",
             "CLAUDE_CONFIG_DIR",
             "CODEX_HOME",
+            "GROK_HOME",
             "KIMI_CODE_HOME",
             "OPENCODE_CONFIG_DIR",
             "XDG_DATA_HOME",
