@@ -267,7 +267,7 @@ export function SourceControl({ cwd, repos, selectedRoot, onSelectRoot, onChange
   const root = repo.root;
   if (tool && tool.root === root && !remoteUi()) {
     return tool.view === "history"
-      ? <GitHistory key={root} cwd={root} onClose={() => setTool(null)} />
+      ? <GitHistory key={root} cwd={root} branch={repo.summary.branch} onClose={() => setTool(null)} />
       : <GitBranches key={root} cwd={root} onClose={() => setTool(null)} onChanged={onChanged} />;
   }
   const key = normPath(root).toLowerCase();
@@ -639,10 +639,10 @@ export function SourceControl({ cwd, repos, selectedRoot, onSelectRoot, onChange
         <div className="scm-section-title workspace-toolbar">
           <span>{t.chat.scmRepos}</span>
           {!remoteUi() && <>
-            <button type="button" className="scm-icon-btn" aria-label={t.chat.gitHistory} data-tip={t.chat.gitHistory}
-              onClick={() => setTool({ root, view: "history" })}><Icon glyph={icClock} size={14} /></button>
-            <button type="button" className="scm-icon-btn" aria-label={t.chat.gitBranches} data-tip={t.chat.gitBranches} aria-disabled={busyAttr}
-              onClick={() => { if (!busy) setTool({ root, view: "branches" }); }}><Icon glyph={icGitBranch} size={14} /></button>
+            <button type="button" className="git-tool-action" aria-label={t.chat.gitHistory} data-tip={t.chat.gitHistory}
+              onClick={() => setTool({ root, view: "history" })}><Icon glyph={icClock} size={14} /><span>{t.chat.gitHistoryShort}</span></button>
+            <button type="button" className="git-tool-action" aria-label={t.chat.gitBranches} data-tip={t.chat.gitBranches} aria-disabled={busyAttr}
+              onClick={() => { if (!busy) setTool({ root, view: "branches" }); }}><Icon glyph={icGitBranch} size={14} /><span>{t.chat.gitBranchesShort}</span></button>
           </>}
         </div>
         {repos.map((item) => {

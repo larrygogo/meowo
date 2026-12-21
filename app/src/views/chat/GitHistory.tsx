@@ -1,56 +1,47 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { gitBlame, gitHistory, gitHistoryDiff, gitHistoryFiles } from "../../api";
 import type { GitHistoryEntryDto } from "../../generated/contracts/GitHistoryEntryDto";
 import type { GitBlameLineDto } from "../../generated/contracts/GitBlameLineDto";
 import type { GitChangedFileDto } from "../../generated/contracts/GitChangedFileDto";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
+import { restoreFocus } from "../../focusRestore";
+import { folderName } from "../../paths";
 import { Icon } from "../../icons/Icon";
-import { icRefresh } from "../../icons/glyphs";
-import { icArrowLeft } from "../../icons/glyphs.scm";
-import { LineCounts } from "./diffShared";
+import { icChevronRight, icClock, icGitBranch } from "../../icons/glyphs.chat";
+import { FileIcon, LineCounts } from "./diffShared";
 import { LazyChangesView } from "./lazyDiff";
-import "./workspaceTools.css";
+import { moveAmongRows } from "./listKeys";
+import { CommitId, GitMore, GitSearch, GitToolHeader } from "./GitToolPanel";
 
-export function GitToolHeader({ title, onBack, refresh }: { title: string; onBack: () => void; refresh: () => void }) {
-  const t = useT();
-  return (
-    <div className="chat-diff-filehead">
-      <button type="button" className="chat-diff-iconbtn" aria-label={t.chat.diffBack} data-tip={t.chat.diffBack} onClick={onBack}>
-        <Icon glyph={icArrowLeft} size={14} />
-      </button>
-      <span className="chat-diff-path" data-tip={title}>{title}</span>
-      <button type="button" className="chat-diff-iconbtn" aria-label={t.chat.gitRefresh} data-tip={t.chat.gitRefresh} onClick={refresh}>
-        <Icon glyph={icRefresh} size={14} />
-      </button>
-    </div>
-  );
+type Commit = Pick<GitHistoryEntryDto, "oid" | "author"> & Partial<Pick<GitHistoryEntryDto, "subject" | "date">>;
+
+// 打开详情时保留上一层列表，返回时把键盘焦点交还给原来的行。
+function useGitSelection<T>() {
+  const [selected, setSelected] = useState<T | null>(null);
+  const origin = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (selected === null && origin.current) {
+      restoreFocus(origin.current);
+      origin.current = null;
+    }
+  }, [selected]);
+  const open = (item: T) => {
+    origin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setSelected(item);
+  };
+  return [selected, open, () => setSelected(null)] as const;
 }
 
-// 大提交或分支很多的仓库分批渲染，搜索仍覆盖完整清单。
-export function useGitList<T>(items: readonly T[] | null, name: (item: T) => string, label: string) {
+function CommitFiles({ cwd, commit, onBack }: { cwd: string; commit: Commit; onBack: () => void }) {
   const t = useT();
-  const [search, setSearch] = useState("");
-  const [limit, setLimit] = useState(120);
-  const needle = search.trim().toLowerCase();
-  const matches = needle ? items?.filter((item) => name(item).toLowerCase().includes(needle)) : items;
-  const searchBox = items && (items.length > 12 || search) ? (
-    <input type="search" className="chat-diff-search" value={search} aria-label={label} placeholder={label}
-      onChange={(e) => { setSearch(e.target.value); setLimit(120); }} />
-  ) : null;
-  const footer = matches && matches.length > limit
-    ? <button type="button" className="scm-repo" onClick={() => setLimit((count) => count + 120)}>{t.chat.gitLoadMore}</button>
-    : needle && matches?.length === 0 ? <div className="scm-empty">{t.chat.searchNoMatch}</div> : null;
-  return { rows: matches?.slice(0, limit), searchBox, footer };
-}
-
-function CommitFiles({ cwd, oid, onBack }: { cwd: string; oid: string; onBack: () => void }) {
-  const t = useT();
+  const { oid, subject, author, date } = commit;
   const [files, setFiles] = useState<GitChangedFileDto[] | null>(null);
   const [error, setError] = useState("");
-  const [path, setPath] = useState<string | null>(null);
+  const [path, openFile, closeFile] = useGitSelection<string>();
   const [revision, setRevision] = useState(0);
-  const list = useGitList(files, (file) => file.path, t.chat.diffSearchPlaceholder);
+  const [search, setSearch] = useState("");
+  const [limit, setLimit] = useState(120);
   const escape = useRef<(() => void) | null>(null);
   useEffect(() => {
     let current = true;
@@ -61,39 +52,84 @@ function CommitFiles({ cwd, oid, onBack }: { cwd: string; oid: string; onBack: (
     );
     return () => { current = false; };
   }, [cwd, oid, revision, t.locale]);
-  if (path && files) {
-    return <LazyChangesView cwd={cwd} initialPath={path} onBack={() => setPath(null)} readOnly
-      summary={{ gitAvailable: true, isRepo: true, branch: null, ahead: null, behind: null, files }}
-      comments={[]} touchedPaths={[]} turnTouchedPaths={[]} onAddComment={() => {}} onRemoveComment={() => {}}
-      escOverrideRef={escape} fetchDiff={(rel) => gitHistoryDiff(cwd, oid, rel)} />;
-  }
-  return (
-    <div className="workspace-panel">
-      <GitToolHeader title={oid} onBack={onBack} refresh={() => setRevision((r) => r + 1)} />
-      {list.searchBox}
-      <div className="workspace-list">
+  const needle = search.trim().toLowerCase();
+  const matches = needle ? files?.filter((file) => file.path.toLowerCase().includes(needle)) : files;
+  const totals = matches?.reduce((sum, file) => ({
+    additions: sum.additions + (file.additions ?? 0), deletions: sum.deletions + (file.deletions ?? 0),
+  }), { additions: 0, deletions: 0 });
+  // 浏览差异时保留清单的位置、搜索词和加载进度，返回后可继续审阅相邻文件。
+  return <>
+    <div className="git-panel" hidden={!!path}>
+      <GitToolHeader title={t.chat.gitCommitTitle} context={folderName(cwd)} onBack={onBack} refresh={() => setRevision((r) => r + 1)} />
+      <div className="git-tool-list" onKeyDown={(e) => moveAmongRows(e, ".git-file-row")}>
+        <div className="git-commit-summary">
+          {subject && <h3>{subject}</h3>}
+          <div className="git-commit-meta">
+            <span data-tip={author}>{author}</span>
+            {date && <time dateTime={date} data-tip={date}>{date.slice(0, 10)} {date.slice(11, 16)}</time>}
+            <CommitId oid={oid} />
+          </div>
+        </div>
+        {!!files && (files.length > 12 || search) && <GitSearch label={t.chat.diffSearchPlaceholder} value={search}
+          onChange={(value) => { setSearch(value); setLimit(120); }} />}
         {error ? <div role="alert" className="scm-empty is-error">{error}</div> : !files?.length &&
           <div className="scm-empty">{files ? t.chat.gitNoFiles : t.chat.gitLoading}</div>}
-        {list.rows?.map((file) => (
-          <button key={file.path} type="button" className="scm-repo workspace-file" onClick={() => setPath(file.path)}>
-            <span>{file.status}</span><span className="workspace-path">{file.path}</span><LineCounts file={file} />
+        {!!files?.length && <div className="git-files-count">
+          {t.chat.gitFilesChanged}<span className="scm-count">{matches?.length}</span><LineCounts file={totals} />
+        </div>}
+        {matches?.slice(0, limit).map((file) => (
+          <button key={file.path} type="button" className="git-file-row" onClick={() => openFile(file.path)} data-tip={file.path}>
+            <FileIcon /><span className="git-file-name">{file.path}</span><LineCounts file={file} />
+            <span className={"scm-status is-" + file.status.toLowerCase()} aria-label={t.chat.diffStatusName[file.status]}>{file.status}</span>
           </button>
         ))}
-        {list.footer}
+        {needle && !matches?.length && <div className="scm-empty is-clean">{t.chat.searchNoMatch}</div>}
+        {matches && matches.length > limit && <GitMore onClick={() => setLimit((n) => n + 120)} />}
       </div>
     </div>
-  );
+    {path && files && <LazyChangesView cwd={cwd} initialPath={path} onBack={closeFile} readOnly
+      summary={{ gitAvailable: true, isRepo: true, branch: null, ahead: null, behind: null, files }}
+      comments={[]} touchedPaths={[]} turnTouchedPaths={[]} onAddComment={() => {}} onRemoveComment={() => {}}
+      escOverrideRef={escape} fetchDiff={(rel) => gitHistoryDiff(cwd, oid, rel)} />}
+  </>;
+}
+
+function BlameLines({ lines, open }: { lines: GitBlameLineDto[]; open: (commit: Commit) => void }) {
+  const t = useT();
+  const groups = [];
+  for (let start = 0; start < lines.length;) {
+    const line = lines[start];
+    let end = start + 1;
+    while (end < lines.length && lines[end].oid === line.oid) end++;
+    const first = start;
+    groups.push(
+      <button key={first} type="button" className="git-blame-block" onClick={() => open(line)}
+        aria-label={[line.author, line.oid.slice(0, 8), t.chat.gitBlameLines, (first + 1) + "–" + end].join(" ")}>
+        <span className="git-blame-source">
+          <span data-tip={line.author}>{line.author}</span><code>{line.oid.slice(0, 8)}</code><Icon glyph={icChevronRight} size={12} />
+        </span>
+        {lines.slice(first, end).map((row, i) => (
+          <span className="git-blame-line" key={first + i}>
+            <span>{first + i + 1}</span><code>{row.text || " "}</code>
+          </span>
+        ))}
+      </button>,
+    );
+    start = end;
+  }
+  return groups;
 }
 
 const COMMITS = 40;
 const LINES = 200;
 type Page = { revision?: string; commits: GitHistoryEntryDto[]; lines: GitBlameLineDto[]; more: boolean };
 
-function HistoryList({ cwd, path, blame, open }: {
-  cwd: string; path: string | null; blame: boolean; open: (oid: string) => void;
+function HistoryList({ cwd, path, blame, open, branch }: {
+  cwd: string; path: string | null; blame: boolean; open: (commit: Commit) => void; branch: string | null;
 }) {
   const t = useT();
   const [page, setPage] = useState<Page>({ commits: [], lines: [], more: false });
+  const [search, setSearch] = useState("");
   const [query, setQuery] = useState<{ offset: number; anchor: string | null }>({ offset: 0, anchor: null });
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -115,51 +151,73 @@ function HistoryList({ cwd, path, blame, open }: {
       .finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
   }, [blame, cwd, path, query, t.locale]);
-  return (
-    <div className="workspace-list">
-      {blame && <div className="scm-empty">{t.chat.gitBlameHint}</div>}
-      {page.commits.map((commit) => (
-        <button type="button" key={commit.oid} className="scm-repo workspace-commit" onClick={() => open(commit.oid)}>
-          <span>{commit.subject || commit.oid.slice(0, 8)}</span>
-          <span>{commit.author} · {commit.date.slice(0, 10)} · {commit.oid.slice(0, 8)}</span>
-        </button>
-      ))}
-      {page.lines.length > 0 && <div className="workspace-lines">
-        {page.lines.map((line, i) => (
-          <button key={i} type="button" className="scm-repo workspace-line" onClick={() => open(line.oid)}>
-            <span>{i + 1}</span><span>{line.oid.slice(0, 8)}</span><span data-tip={line.author}>{line.author}</span><code>{line.text}</code>
-          </button>
-        ))}
+  // 维持 Git 的提交顺序。日期沿用作者时区，避免与同一行显示的时间错开。
+  const needle = search.trim().toLowerCase();
+  const commits = needle ? page.commits.filter((item) =>
+    [item.subject, item.author, item.oid].some((field) => field.toLowerCase().includes(needle))) : page.commits;
+  return <>
+    {!blame && !!page.commits.length &&
+      <GitSearch label={t.chat.gitCommitFilter} placeholder={t.chat.gitCommitPlaceholder} value={search} onChange={setSearch} />}
+    <div className="git-tool-list" aria-busy={loading} onKeyDown={(e) => moveAmongRows(e, ".git-commit-row, .git-blame-block")}>
+      {blame && page.revision && <div className="git-blame-revision">
+        <span>{t.chat.gitBlameRevision}</span><CommitId oid={page.revision} />
+        <span className="git-blame-hint">{t.chat.gitBlameHint}</span>
       </div>}
+      {commits.map((commit, i) => {
+        const date = commit.date.slice(0, 10);
+        const dateStart = date !== commits[i - 1]?.date.slice(0, 10);
+        const dateEnd = date !== commits[i + 1]?.date.slice(0, 10);
+        return <Fragment key={commit.oid}>
+          {dateStart && <div className="git-day">
+            <Icon glyph={icClock} size={12} /><time dateTime={date}>{date}</time>
+            {!i && branch && <span data-tip={branch}><Icon glyph={icGitBranch} size={12} /><span>{branch}</span></span>}
+          </div>}
+          <button type="button" className="git-commit-row" onClick={() => open(commit)}>
+            <span aria-hidden className={"git-timeline" + (dateStart ? " is-first" : "") + (dateEnd ? " is-last" : "")} />
+            <span className="git-commit-info">
+              <span data-tip={commit.subject}>{commit.subject || commit.oid.slice(0, 8)}</span>
+              <span className="git-commit-meta">
+                <span data-tip={commit.author}>{commit.author}</span><code>{commit.oid.slice(0, 8)}</code>
+              </span>
+            </span>
+            <time dateTime={commit.date} data-tip={commit.date}>{commit.date.slice(11, 16)}</time>
+            <Icon glyph={icChevronRight} size={12} />
+          </button>
+        </Fragment>;
+      })}
+      {needle && commits.length === 0 && <div className="scm-empty is-clean">{t.chat.gitHistoryEmpty}</div>}
+      {!!page.lines.length && <BlameLines lines={page.lines} open={open} />}
       {error && <div role="alert" className="scm-empty is-error">{error}</div>}
-      {loading ? <div className="scm-empty">{t.chat.gitLoading}</div> : page.more ? (
-        <button type="button" className="scm-repo" onClick={() => setQuery({
+      {loading ? <div role="status" className="scm-empty">{t.chat.gitLoading}</div> : page.more ? (
+        <GitMore onClick={() => setQuery({
           offset: blame ? page.lines.length : page.commits.length, anchor: page.revision ?? page.commits[0]?.oid ?? null,
-        })}>{t.chat.gitLoadMore}</button>
+        })} />
       ) : !error && !page.commits.length && !page.lines.length &&
-        <div className="scm-empty">{blame ? t.chat.gitNoLines : t.chat.gitNoHistory}</div>}
+        <div className="scm-empty is-clean">{blame ? t.chat.gitNoLines : t.chat.gitNoHistory}</div>}
     </div>
-  );
+  </>;
 }
 
-export function GitHistory({ cwd, path = null, initialBlame = false, onClose }: {
-  cwd: string; path?: string | null; initialBlame?: boolean; onClose: () => void;
+export function GitHistory({ cwd, path = null, initialBlame = false, branch = null, onClose }: {
+  cwd: string; path?: string | null; initialBlame?: boolean; branch?: string | null; onClose: () => void;
 }) {
   const t = useT();
   const [blame, setBlame] = useState(initialBlame);
   const [revision, setRevision] = useState(0);
-  const [oid, setOid] = useState<string | null>(null);
+  const [commit, openCommit, closeCommit] = useGitSelection<Commit>();
+  const directory = path?.includes("/") ? path.slice(0, path.lastIndexOf("/")) : folderName(cwd);
   return (
     <>
-      <div className="workspace-panel" hidden={!!oid}>
-        <GitToolHeader title={path ?? t.chat.gitHistory} onBack={onClose} refresh={() => setRevision((r) => r + 1)} />
-        {path && <div className="chat-diff-tabs workspace-tabs">
+      <div className="git-panel" hidden={!!commit}>
+        <GitToolHeader title={path ? folderName(path) : t.chat.gitHistoryTitle} context={directory}
+          onBack={onClose} refresh={() => setRevision((r) => r + 1)} />
+        {path && <div className="chat-diff-tabs git-file-tabs">
           <button type="button" className={blame ? "" : "is-active"} aria-pressed={!blame} onClick={() => setBlame(false)}>{t.chat.gitFileHistory}</button>
           <button type="button" className={blame ? "is-active" : ""} aria-pressed={blame} onClick={() => setBlame(true)}>{t.chat.gitBlame}</button>
         </div>}
-        <HistoryList key={String(blame) + revision} cwd={cwd} path={path} blame={blame} open={setOid} />
+        <HistoryList key={String(blame) + revision} branch={branch} cwd={cwd} path={path} blame={blame} open={openCommit} />
       </div>
-      {oid && <CommitFiles cwd={cwd} oid={oid} onBack={() => setOid(null)} />}
+      {commit && <CommitFiles cwd={cwd} commit={commit} onBack={closeCommit} />}
     </>
   );
 }
