@@ -228,6 +228,32 @@ fn api_profiles_end_to_end() {
     assert_eq!(get(&api::resume_env("agy-conv").unwrap(), "MEOWO_PROFILE"), None);
     assert!(api::launch_env("antigravity", Some(&g)).is_empty());
 
+    // Grok 的登录凭据优先于 API Key，因此 API 账号也要有独立的 GROK_HOME。
+    let grok_home = meowo_dir.join("grok-default");
+    std::fs::create_dir_all(&grok_home).unwrap();
+    std::env::set_var("GROK_HOME", &grok_home);
+    let xai = api::create("grok", "Grok API", "https://example.test/v1/", "fixture-two", "bearer", "test-xai-key").unwrap();
+    let xai_env = api::launch_env("grok", Some(&xai));
+    let xai_root = meowo_dir.join("profiles").join("grok").join(&xai);
+    assert_eq!(PathBuf::from(get(&xai_env, "GROK_HOME").unwrap()), xai_root);
+    assert_eq!(get(&xai_env, "XAI_API_KEY"), Some("test-xai-key"));
+    assert_eq!(get(&xai_env, "GROK_XAI_API_BASE_URL"), Some("https://example.test/v1"));
+    assert_eq!(get(&xai_env, "GROK_DEFAULT_MODEL"), Some("fixture-two"));
+    assert_eq!(api::chat_row_profile("grok", &cwd, "grok-api", &xai_env).as_deref(), Some(xai.as_str()));
+    assert!(!settings(&meowo_dir).to_string().contains("test-xai-key"));
+    assert!(!xai_root.join("auth.json").exists());
+    assert!(api::launch_env("grok", None).is_empty());
+    // 选中 API 账号时点「系统默认 → 登录」，轮询必须检查刚登录的目录。
+    api::set_active("grok", &xai).unwrap();
+    assert!(!api::logged_in_as("grok", None));
+    std::fs::write(grok_home.join("auth.json"), r#"{"https://auth.x.ai::client":{"key":"test-login"}}"#).unwrap();
+    assert!(api::logged_in_as("grok", None));
+    assert!(!api::logged_in_as("grok", Some(&xai)));
+    api::remove("grok", &xai).unwrap();
+    assert!(api::logged_in_as("grok", None));
+    assert!(api::secret(&api::secret_key("grok", &xai)).is_none());
+    assert!(!xai_root.exists());
+
     let _ = std::fs::remove_dir_all(&claude_dir);
     let _ = std::fs::remove_dir_all(&meowo_dir);
 }

@@ -1412,7 +1412,7 @@ mod tests {
         // antigravity 走模型网关变量（AGY_LLM_GATEWAY_*，取证见 plugins/antigravity/relay.rs）。
         assert_eq!(
             with,
-            ["claude", "kimi", "codex", "antigravity", "opencode"],
+            ["claude", "kimi", "codex", "antigravity", "opencode", "grok"],
             "中转覆盖面变了——新加的那家取证记录写进插件注释了吗？"
         );
         let kimi = by_id("kimi").unwrap().relay().unwrap();

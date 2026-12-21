@@ -207,8 +207,8 @@ mod tests {
             ("codex", "stable", Some((sub(&["login"]), &["logout"]))),
             ("antigravity", "stable", None),
             ("opencode", "stable", Some((sub(&["auth", "login"]), &[]))),
-            // 本任务不接账号：grok 的登录在它自己的 TUI / `grok login`，qwen 0.29.1 的 `qwen auth` 已移除。
-            ("grok", "stable", None),
+            ("grok", "stable", Some((sub(&["login"]), &["logout"]))),
+            // qwen 0.29.1 的 `qwen auth` 已移除。
             ("qwen-code", "stable", None),
         ];
         assert_eq!(got, expected);

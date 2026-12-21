@@ -337,15 +337,12 @@ pub(crate) async fn cancel_login(
 
 /// 这次登录的目标账号（None = 默认账号）当前解析到的身份；没登录为 None。
 fn account_as(key: meowo_agent::AgentId, profile: Option<&str>) -> Option<meowo_agent::Account> {
-    match profile {
-        Some(p) => {
-            crate::profile::installation_of(key, p).and_then(|inst| account::account_in(key, &inst))
-        }
-        None => account::account_of(key),
-    }
+    // 登录目标在打开终端前就已选定。此时 None 明确指系统默认，不能再按当前活跃账号查。
+    let inst = account::installation_for_profile(key, profile)?;
+    account::account_in(key, &inst)
 }
 
-fn logged_in_as(key: meowo_agent::AgentId, profile: Option<&str>) -> bool {
+pub(crate) fn logged_in_as(key: meowo_agent::AgentId, profile: Option<&str>) -> bool {
     account_as(key, profile).is_some()
 }
 
@@ -397,6 +394,7 @@ pub(crate) fn watch_login(
     provider: String,
     profile: Option<String>,
     operation_id: String,
+    baseline: Option<meowo_agent::Account>,
     // 出生代次。由 login_agent 在 spawn 终端**之前**注册（否则冷启动的几秒里用户点取消，
     // cancel_login 查不到 operationId 只能报错，而随后注册的 watcher 又白等 5 分钟）。
     // 被 cancel_login 或下一次 login_agent 递增后，本线程静默退出、不 emit——
@@ -408,7 +406,6 @@ pub(crate) fn watch_login(
     std::thread::spawn(move || {
         use tauri::Emitter;
         let start = std::time::Instant::now();
-        let baseline = account_as(key, profile.as_deref());
         let mut seen_signed_out = false;
         // 先查再睡：账号若已就绪（用户很快登完，或本就登录着）立刻 emit，不白等一个轮询周期。
         // 每轮只是本地读一个 JSON——三家的 account() 都不联网、不 spawn 子进程（claude 读
@@ -516,16 +513,20 @@ pub(crate) async fn login_agent(
     // 递增，watcher 线程第一轮比对就会静默退出，不会复活已取消的操作。
     let epoch = begin_login_operation(key, &operation_id, profile.clone());
     // 冷启动首次 spawn 控制台子进程可达数秒；放 blocking 池不挡事件循环。
-    let ok =
-        tauri::async_runtime::spawn_blocking(move || spawn_in_terminal(&argv, None, &term, &env))
-            .await
-            .map_err(|e| e.to_string())?;
+    let (ok, baseline) = tauri::async_runtime::spawn_blocking(move || {
+        // Grok 等可由外部登录程序立即写入凭据。先记录原身份，免得把刚登录的账号当成旧账号一直等。
+        let baseline = account::account_in(key, &inst);
+        let ok = spawn_in_terminal(&argv, None, &term, &env);
+        (ok, baseline)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     if !ok {
         // 终端没拉起来就没有可等的登录；注销操作，别让一个查不到进展的 watcher 挂着。
         let _ = cancel_login_operation(key, &operation_id);
         return Err("启动终端失败：无法拉起登录流程".into());
     }
-    watch_login(app, key, provider, profile, operation_id, epoch);
+    watch_login(app, key, provider, profile, operation_id, baseline, epoch);
     Ok(())
 }
 
