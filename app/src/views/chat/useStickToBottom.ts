@@ -12,11 +12,18 @@ import { NO_SESSION_SCOPE, useSessionReset, type SessionScope } from "./sessionS
 import type { ChatItem } from "../../api";
 import { anchorAtEnd, anchorFrom, unseenSince, type UnseenAnchor, type UnseenKind, type UnseenView } from "./unseen";
 
-/** 吸底判定：距底 ≤64px 算「跟着最新消息」（取自 Kimi 桌面版 ChatPane 的同名阈值）。 */
+/** 距底 ≤64px 时隐藏「回到最新」，已在跟随时也容许这点布局变化。 */
 export const FOLLOW_PX = 64;
-/** 前插「更早历史」落位后的重算用这个宽窗：补 scrollHeight 差有一两像素的取整误差，
- *  按 FOLLOW_PX 判会把刚落好位的人误判成脱离底部，之后新消息再也不自动跟随。 */
-export const ANCHOR_PX = 160;
+/** 前插历史后只给原本贴底的人放宽误差，避免补高度差后意外断掉跟随。 */
+const ANCHOR_PX = 160;
+
+// Chromium 实测：每次上翻 20px，scroll 若按 64px 重新开启跟随，运行条下一帧就会把人拉回底部。
+// 已经上翻的人要真正滚到底才恢复跟随。scrollTop 有小数，另外两个高度是整数，容许不足 1px 的误差。
+export function bottomState(el: HTMLElement, following: boolean, afterPrepend = false) {
+  const gap = el.scrollHeight - el.clientHeight - el.scrollTop;
+  const near = gap <= (afterPrepend && following ? ANCHOR_PX : FOLLOW_PX);
+  return { near, follow: gap < 1 || (following && near) };
+}
 
 /** 这一层自己有没有纵向滚动条（可滚 = overflow-y 允许 + 确有内容余量）。
  *  Kimi 的嵌套滚动判据同款：scrollHeight<=clientHeight+1 的盒子根本不接管滚动。 */
@@ -90,7 +97,7 @@ export function useStickToBottom<T>({ scrollRef, visible, view, scope = NO_SESSI
   // 手指按在滚动区上（含松手后的惯性滑动）期间为 true：自动吸底一律让路。人在滚的时候
   // 程序再写 scrollTop，就是跟手指抢位置——手机上表现为滚动条一下下抽（用户实拍）。
   const touchingRef = useRef(false);
-  // 是否贴在底部（followRef 的渲染镜像）：驱动「回到最新」悬浮钮显隐。
+  // 悬浮钮仍按距离显隐，避免轻滚几像素就插入一个占高度的按钮。
   const [atBottom, setAtBottom] = useState(true);
   // 悬浮钮未读徽章的起点：脱离底部那一刻读到的最后一条（null = 正贴底/无须计数）。记位置不记总数：
   // 前插的「加载更早」、接续会话的前序段落在它前面，不会被算成未读，调用方不用再各自补偿（对话会话页曾漏补，徽章越翻越大）。
@@ -105,7 +112,28 @@ export function useStickToBottom<T>({ scrollRef, visible, view, scope = NO_SESSI
   // 时间线的实时镜像：只挂载一次的滚轮监听里读得到当前值。
   const viewRef = useRef(view);
   viewRef.current = view;
-  const leaveBottom = () => { if (awayRef.current === null) awayRef.current = anchorAtEnd(viewRef.current); };
+  const leaveBottom = useCallback(() => {
+    if (awayRef.current === null) awayRef.current = anchorAtEnd(viewRef.current);
+  }, []);
+
+  const onScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el || el.hidden) return;
+    // 键盘和触摸上翻没有 wheel 事件，也要及时暂停跟随。切去终端后 scrollTop 会清零，只记可见时的位置。
+    const goingUp = el.scrollTop < lastScrollTopRef.current;
+    const { near, follow } = bottomState(el, followRef.current && !goingUp);
+    lastScrollTopRef.current = el.scrollTop;
+    setAtBottom(near);
+    followRef.current = follow;
+    if (follow) awayRef.current = null;
+    else leaveBottom();
+  }, [scrollRef, leaveBottom]);
+
+  // 「回到最新」占着文档流的高度。等量滚回原位时，按钮收起后才真正到底，
+  // scrollTop 没变，浏览器不会再派发 scroll（Chromium 实测还差 28px）。
+  useLayoutEffect(() => {
+    if (atBottom && !followRef.current) onScroll();
+  }, [atBottom, onScroll]);
 
   // compose 进入文档流后不再浮在滚动区上：textarea 变高、审批卡出现/消失都会改变
   // .chat-scroll 的视口高度。用户停在底部时 scrollTop 不变、视口变矮，尾条消息会
@@ -164,12 +192,17 @@ export function useStickToBottom<T>({ scrollRef, visible, view, scope = NO_SESSI
     const settle = () => {
       window.clearTimeout(release);
       release = window.setTimeout(() => {
+        release = 0;
         touchingRef.current = false;
-        followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_PX;
-        setAtBottom(followRef.current);
+        onScroll();
       }, 180);
     };
-    const onTouchStart = () => { window.clearTimeout(release); touchingRef.current = true; };
+    const onTouchStart = () => {
+      window.clearTimeout(release);
+      release = 0;
+      touchingRef.current = true;
+      lastScrollTopRef.current = el.scrollTop;
+    };
     const onScrollWhileTouching = () => { if (touchingRef.current && release) settle(); };
     const onTouchEnd = () => settle();
     el.addEventListener("load", schedule, true);
@@ -188,7 +221,7 @@ export function useStickToBottom<T>({ scrollRef, visible, view, scope = NO_SESSI
       el.removeEventListener("touchcancel", onTouchEnd);
       el.removeEventListener("scroll", onScrollWhileTouching);
     };
-  }, [scrollRef]);
+  }, [scrollRef, onScroll]);
 
   // 新消息到达 / 视图切换：离开对话视图时记下位置，回来时放回；平时吸着底就钉回底部。
   useLayoutEffect(() => {
@@ -203,26 +236,26 @@ export function useStickToBottom<T>({ scrollRef, visible, view, scope = NO_SESSI
     if (saved) {
       savedScrollRef.current = null;
       followRef.current = saved.follow;
-      setAtBottom(saved.follow);
       if (!saved.follow) {
         const behavior = el.style.scrollBehavior;
         el.style.scrollBehavior = "auto";
         el.scrollTop = saved.top;
         el.style.scrollBehavior = behavior;
         lastScrollTopRef.current = saved.top;
+        setAtBottom(bottomState(el, false).near);
         return;
       }
+      setAtBottom(true);
     }
     if (touchingRef.current) return;
     if (!followRef.current) {
       // 自动跟随关着（比如滚轮刚落在内层容器上）时来了新内容：主区没有滚动事件，「在不在底部」
       // 得在这里重量一次。不量的话内容已经长出视口，「回到最新」却不出现，新消息悄悄堆在下面。
-      syncAtBottom(el);
+      setAtBottom(bottomState(el, false).near);
       return;
     }
     if (timelineItems.length === 0) return;
     stickToBottom(el);
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- syncAtBottom 只读 ref 与 setState，不随渲染变
   }, [timelineItems, visible, scrollRef]);
 
   // 主区可上翻时，向上滚轮要立即关掉自动跟随：浏览器先改滚动位置、稍后派发 scroll，运行中的新内容若赶在
@@ -249,7 +282,7 @@ export function useStickToBottom<T>({ scrollRef, visible, view, scope = NO_SESSI
     };
     el.addEventListener("wheel", onWheelCapture, { passive: true });
     return () => el.removeEventListener("wheel", onWheelCapture);
-  }, [scrollRef]);
+  }, [scrollRef, leaveBottom]);
 
   // 对话里有地方要把人带到上面某处（回复末尾的检查行跳回那条命令）：先关掉自动跟随，
   // 不然展开折叠引起的尺寸变化会触发吸底，把刚滚上去的视口又钉回底部（做空第一轮实测）。
@@ -262,29 +295,8 @@ export function useStickToBottom<T>({ scrollRef, visible, view, scope = NO_SESSI
     };
     el.addEventListener(RELEASE_FOLLOW_EVENT, release);
     return () => el.removeEventListener(RELEASE_FOLLOW_EVENT, release);
-  }, [scrollRef]);
+  }, [scrollRef, leaveBottom]);
 
-  /// 「在不在底部」的唯一量法：量一次滚动区，更新悬浮钮的显隐。主区滚动（onScroll）与
-  /// 「自动跟随关着时来了新内容」共用——此前只有前者会量，两个状态（跟不跟随 / 在不在底部）
-  /// 各管各的，会出现不跟随、也不提示的静默（走查 A6）。
-  const syncAtBottom = (el: HTMLElement): boolean => {
-    const at = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_PX;
-    // 驱动「回到最新」悬浮钮的显隐；同值短路避免滚动过程反复重渲染。
-    setAtBottom((prev) => (prev === at ? prev : at));
-    return at;
-  };
-  const onScroll = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const at = syncAtBottom(el);
-    followRef.current = at;
-    // 7C-7：切去终端页时 main 变 display:none，scrollTop 被浏览器清零，等 layout effect
-    // 跑到时已经量不到了。唯一可靠的时机是「还看得见的时候」——每次滚动都记一份，切回时直接用。
-    lastScrollTopRef.current = el.scrollTop;
-    // 脱离底部的瞬间记下读到哪，贴回底部即清：悬浮钮的未读徽章从这里往后数。
-    if (at) awayRef.current = null;
-    else leaveBottom();
-  };
   // 上翻后回到底部的唯一出口（此前只能手动滚回去，新消息静默追加在视口外）。
   const jumpToLatest = () => {
     const el = scrollRef.current;
