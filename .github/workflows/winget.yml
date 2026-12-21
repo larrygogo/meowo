@@ -1,23 +1,12 @@
-# winget 收录自动更新：release 从 draft 点 Publish 后，用微软官方 wingetcreate
-# 向 microsoft/winget-pkgs 自动发版本更新 PR。人工闸门就是「点 Publish」本身。
-#
-# manifest 指向 NSIS 安装器（-setup.exe），与官网/GitHub 下载的是同一个包；winget 本来就是
-# 静默安装（installerType: nsis 自动识别 /S）。
-#
-# ── 一次性准备（没做完之前本 workflow 会失败，属预期）──
-# 1. 建 GitHub PAT（classic，勾 public_repo），存为仓库 secret：WINGET_PAT。
-#    PR 以该账号名义从其 winget-pkgs fork 发出（wingetcreate 自动建 fork）。
-# 2. 首个版本必须手动提交一次（update 只能更新已收录的包）。本地跑：
-#      wingetcreate new https://github.com/larrygogo/meowo/releases/download/vX.Y.Z/Meowo_X.Y.Z_x64-setup.exe
-#    交互里填：PackageIdentifier = larrygogo.Meowo，Publisher = larrygogo，
-#    License = MIT，主页 https://meowo.io，短描述见 README 首行；最后 --submit。
-#    合并进 winget-pkgs 后，本 workflow 即接管后续所有版本。
-# 详见 docs/winget.md。
+# 正式版发布后，向 microsoft/winget-pkgs 提交版本更新。首次收录和补交步骤见 docs/winget.md。
 name: winget
 
 on:
   release:
     types: [published]
+
+permissions:
+  contents: read
 
 jobs:
   submit:
@@ -25,29 +14,47 @@ jobs:
     if: ${{ !github.event.release.prerelease }}
     runs-on: windows-latest
     steps:
-      - name: 提交版本更新 PR 到 winget-pkgs
+      - name: 检查首次收录 PR
+        id: initial
         shell: pwsh
         env:
-          WINGET_PAT: ${{ secrets.WINGET_PAT }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if (-not $env:WINGET_PAT) {
-            Write-Host "::error::缺少 WINGET_PAT secret（见本 workflow 头部注释的一次性准备），跳过提交。"
-            exit 1
+          # 首次收录合并前没有可供 update 读取的清单。PR 关闭后仍应暴露提交失败。
+          $pr = gh pr list --repo microsoft/winget-pkgs --author larrygogo --state open `
+            --search '"larrygogo.Meowo" in:title' --json title,url `
+            --jq '.[] | select(.title | startswith("New package: larrygogo.Meowo ")) | .url'
+          if ($LASTEXITCODE -ne 0) { throw "查询 WinGet 首次收录 PR 失败" }
+          if ($pr) {
+            Write-Host "::warning::WinGet 首次收录仍在审核，本次跳过版本更新。请跟进 $pr"
+            "pending=true" >> $env:GITHUB_OUTPUT
           }
-          $tag = "${{ github.event.release.tag_name }}"
+
+      - name: 提交版本更新 PR 到 winget-pkgs
+        if: steps.initial.outputs.pending != 'true'
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_PAT }}
+          # 1.28.1.0 面向 .NET 9，也允许在仅提供更新版运行时的 runner 上运行。
+          DOTNET_ROLL_FORWARD: Major
+        run: |
+          if (-not $env:WINGET_CREATE_GITHUB_TOKEN) { throw "缺少 WINGET_PAT secret，见 docs/winget.md" }
+          $tag = $env:RELEASE_TAG
+          if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw "正式版标签无效" }
           $ver = $tag.TrimStart("v")
-          $url = "https://github.com/${{ github.repository }}/releases/download/$tag/Meowo_${ver}_x64-setup.exe"
+          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/Meowo_${ver}_x64-setup.exe"
           # 资产必须已在 release 上（tauri-action 上传后才 Publish，正常恒成立）。
           Invoke-WebRequest -Method Head -Uri $url | Out-Null
           # 供应链纪律：wingetcreate 钉版本 + SHA-256 校验（风格同 scripts/fetch-conpty.mjs），
           # 不用 aka.ms/wingetcreate/latest（无校验裸奔，且本 step 持有 WINGET_PAT）。
           # 升级 wingetcreate 时，版本与哈希须一并更新（重算发布资产 wingetcreate.exe 的 SHA-256）。
-          $wcVersion = "1.12.13.0"
-          $wcSha256 = "24042bd37915805615e6cf969ac57c6439124c3fe85823327f5f3fb24bd9ffea"
+          $wcVersion = "1.28.1.0"
+          $wcSha256 = "63d980ba79e97042395bd6eb5992c2db9e01e9e7a8a22958a95c288f27310413"
           Invoke-WebRequest "https://github.com/microsoft/winget-create/releases/download/v$wcVersion/wingetcreate.exe" -OutFile wingetcreate.exe
           $actual = (Get-FileHash wingetcreate.exe -Algorithm SHA256).Hash.ToLower()
           if ($actual -ne $wcSha256) {
             Write-Host "::error::wingetcreate.exe 哈希不符（供应链告警）`n  期望 $wcSha256`n  实际 $actual"
             exit 1
           }
-          .\wingetcreate.exe update larrygogo.Meowo --version $ver --urls $url --submit --token $env:WINGET_PAT
+          .\wingetcreate.exe update larrygogo.Meowo --version $ver --urls $url --submit --no-open
