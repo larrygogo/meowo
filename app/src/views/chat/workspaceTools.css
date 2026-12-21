@@ -1,0 +1,23 @@
+.workspace-toolbar { display: flex; align-items: center; gap: var(--sp-4); }
+.workspace-toolbar > span { flex: 1; }
+.workspace-panel:not([hidden]) { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; }
+.workspace-list { flex: 1; min-height: 0; overflow: auto; padding: var(--sp-4); }
+.workspace-tabs { align-self: flex-start; margin: var(--sp-6) var(--sp-10); }
+.workspace-path { font: var(--text-xs)/1.5 var(--cc-mono); color: var(--cc-text); overflow-wrap: anywhere; }
+.workspace-list .workspace-commit, .workspace-list .workspace-file { width: 100%; height: auto; padding-block: var(--sp-8); }
+.workspace-file .workspace-path { flex: 1; }
+.workspace-list .workspace-commit { flex-direction: column; align-items: flex-start; gap: var(--sp-4); color: var(--cc-text); overflow-wrap: anywhere; }
+.workspace-commit > span:last-child, .workspace-branch { font-size: var(--text-xs); color: var(--cc-text-dim); }
+.workspace-lines { width: max-content; min-width: 100%; }
+.workspace-lines .workspace-line { width: 100%; height: auto; padding-block: var(--sp-2); font: var(--text-xs)/1.5 var(--cc-mono); }
+.workspace-line > span:first-child { width: 5ch; text-align: right; color: var(--cc-text-faint); }
+.workspace-line > span:nth-child(3) { width: 12ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.workspace-line > code { font: inherit; white-space: pre; color: var(--cc-text); tab-size: 4; }
+.workspace-branch { padding: var(--sp-10); border-bottom: var(--hairline) solid var(--cc-border); }
+.workspace-branch > span { margin-right: var(--sp-8); }
+.workspace-actions { display: flex; flex-wrap: wrap; gap: var(--sp-12); margin-top: var(--sp-6); }
+.chat-modal.workspace-editor { width: min(900px, 90vw); max-height: 90vh; overflow-y: auto; }
+.workspace-editor .workspace-source { flex: 0 1 60vh; min-height: 20vh; resize: none; overflow: auto; font: var(--text-sm)/1.5 var(--cc-mono); tab-size: 4; }
+.workspace-pages { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-6); color: var(--cc-text-dim); font-size: var(--text-xs); }
+.workspace-editor .workspace-pages .ns-input { flex: none; width: 10ch; }
+.workspace-pages > span:last-child { margin-left: auto; }

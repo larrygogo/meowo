@@ -1,0 +1,75 @@
+import { useState } from "react";
+import { workspaceEntry, type WorkspaceAction } from "../../api";
+import { useT } from "../../i18n";
+import { formatBackendError } from "../../i18n/errors";
+import type { Dict } from "../../i18n/zh";
+import { Icon } from "../../icons/Icon";
+import { icClock, icFilePlus, icFileText, icFolderPlus } from "../../icons/glyphs.chat";
+import { icPencil, icTrash } from "../../icons/glyphs";
+import { AppModal } from "../AppModal";
+import type { PathMenuItem } from "./pathMenu";
+import "./workspaceTools.css";
+
+export type EntryRequest = { action: WorkspaceAction; rel: string; isDir: boolean };
+export type HistoryRequest = { path: string; blame: boolean };
+
+export function workspaceMenu(t: Dict, { rel, isDir }: { rel: string; isDir: boolean },
+  request: (entry: EntryRequest) => void, history: (request: HistoryRequest) => void): (PathMenuItem | "sep")[] {
+  const change = (action: WorkspaceAction) => () => request({ action, rel, isDir });
+  return [
+    ...(isDir ? [
+      { key: "file", label: t.chat.filesNewFile, icon: <Icon glyph={icFilePlus} size={14} />, onSelect: change("file") },
+      { key: "folder", label: t.chat.filesNewFolder, icon: <Icon glyph={icFolderPlus} size={14} />, onSelect: change("folder") },
+    ] : [
+      { key: "history", label: t.chat.gitFileHistory, icon: <Icon glyph={icClock} size={14} />, onSelect: () => history({ path: rel, blame: false }) },
+      { key: "blame", label: t.chat.gitBlame, icon: <Icon glyph={icFileText} size={14} />, onSelect: () => history({ path: rel, blame: true }) },
+    ]),
+    { key: "rename", label: t.chat.filesRename, icon: <Icon glyph={icPencil} size={14} />, onSelect: change("rename") },
+    { key: "trash", label: t.chat.filesTrash, icon: <Icon glyph={icTrash} size={14} />, onSelect: change("trash") },
+    "sep",
+  ];
+}
+
+export function EntryDialog({ cwd, request: { action, rel, isDir }, onClose, onDone }: {
+  cwd: string; request: EntryRequest; onClose: () => void; onDone: (name: string) => void;
+}) {
+  const t = useT();
+  const [name, setName] = useState(action === "rename" ? rel.split("/").pop() ?? "" : "");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const label = { file: t.chat.filesNewFile, folder: t.chat.filesNewFolder, rename: t.chat.filesRename, trash: t.chat.filesTrash }[action];
+  const trash = action === "trash";
+  const blocked = busy || (!trash && !name.trim());
+  const close = () => { if (!busy) onClose(); };
+  const submit = async () => {
+    if (blocked) return;
+    setBusy(true);
+    setError("");
+    try {
+      await workspaceEntry(cwd, action, rel, name);
+      onDone(name);
+    } catch (e) {
+      setError(formatBackendError(e, t.locale));
+      setBusy(false);
+    }
+  };
+  return (
+    <AppModal label={label} onClose={close}>
+      <div className="chat-modal-title">{label}</div>
+      <div className="workspace-path">{rel || cwd}</div>
+      {trash ? isDir && <div className="scm-discard-note">{t.chat.filesTrashHint}</div> : (
+        <label className="ns-field">
+          <span className="ns-label">{t.chat.filesName}</span>
+          <input className="ns-input" autoFocus value={name} readOnly={busy} onChange={(e) => setName(e.target.value)}
+            onFocus={(e) => e.target.select()} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void submit(); }} />
+        </label>
+      )}
+      {error && <div role="alert" className="scm-empty is-error">{error}</div>}
+      <div className="chat-modal-actions">
+        <button type="button" className="ns-btn" autoFocus={trash} aria-disabled={busy || undefined} onClick={close}>{t.newSession.cancel}</button>
+        <button type="button" className={trash ? "ns-btn is-danger" : "ns-btn btn-primary"} aria-disabled={blocked || undefined}
+          onClick={() => void submit()}>{action === "file" || action === "folder" ? t.chat.filesCreate : label}</button>
+      </div>
+    </AppModal>
+  );
+}

@@ -48,6 +48,14 @@ describe("对话里的路径换算到「更改」面板（locateChange / filesTa
     expect(locateChange(repos, "C:/repo/.wt/feat/lib/x.ts")).toMatchObject({ found: true, root: "C:/repo/.wt/feat", rel: "lib/x.ts" });
   });
 
+  it("暂存删除后出现同名文件时，从对话打开工作区里的新文件", () => {
+    const mixed = repo("C:/repo", [
+      file("src/a.ts", { status: "D", indexStatus: "D", worktreeStatus: null }),
+      file("src/a.ts", { status: "U", worktreeStatus: "U" }),
+    ]);
+    expect(locateChange([mixed], "C:/repo/src/a.ts")).toMatchObject({ found: true, group: "work", file: { status: "U" } });
+  });
+
   it("折叠的未跟踪目录里的文件补成一条未跟踪文件", () => {
     expect(locateChange(repos, "C:/repo/out/deep/b.js")).toMatchObject({ found: true, group: "work", rel: "out/deep/b.js", file: { status: "U", worktreeStatus: "U" } });
   });

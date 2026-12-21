@@ -160,9 +160,14 @@ import type { GitJobDto } from "./generated/contracts/GitJobDto";
 import type { MergeResultDto } from "./generated/contracts/MergeResultDto";
 import type { PushResultDto } from "./generated/contracts/PushResultDto";
 import type { PullResultDto } from "./generated/contracts/PullResultDto";
+import type { GitBranchDto } from "./generated/contracts/GitBranchDto";
+import type { GitHistoryEntryDto } from "./generated/contracts/GitHistoryEntryDto";
+import type { GitBlamePageDto } from "./generated/contracts/GitBlamePageDto";
 import type { GitFileDiffDto } from "./generated/contracts/GitFileDiffDto";
 import type { RepoChangesDto } from "./generated/contracts/RepoChangesDto";
 import type { DirEntryDto } from "./generated/contracts/DirEntryDto";
+import type { WorkspaceTextIndexDto } from "./generated/contracts/WorkspaceTextIndexDto";
+import type { WorkspaceTextPageDto } from "./generated/contracts/WorkspaceTextPageDto";
 import type { FileTextDto } from "./generated/contracts/FileTextDto";
 import type { FileOpenerDto } from "./generated/contracts/FileOpenerDto";
 import type { ImagePreviewDto } from "./generated/contracts/ImagePreviewDto";
@@ -1157,8 +1162,16 @@ export type { SidebarGitBadgeDto };
 /** 单个文件的 diff（untracked=true 时由后端读盘合成伪 diff，见 GitFileDiffDto 注释）。 */
 /// base：「已提交未合并」段的文件，看 base..HEAD。sessionCwd：cwd 不是会话目录本身（别的仓库、
 /// worktree）时带上会话目录，手机远程页据此收口。两者没有就不传（老桥不认识的字段会被拒）。
-export function getGitFileDiff(cwd: string, path: string, untracked: boolean, base?: string | null, sessionCwd?: string | null): Promise<GitFileDiffDto> {
-  return invoke("git_file_diff", { cwd, path, untracked, ...(base ? { base } : {}), ...(sessionCwd ? { sessionCwd } : {}) } satisfies GitFileDiffArgs);
+export async function getGitFileDiff(cwd: string, path: string, untracked: boolean, base?: string | null, sessionCwd?: string | null, staged?: boolean): Promise<GitFileDiffDto> {
+  const args = { cwd, path, untracked, ...(base ? { base } : {}), ...(sessionCwd ? { sessionCwd } : {}) } satisfies GitFileDiffArgs;
+  if (base || untracked || staged == null) return invoke("git_file_diff", args satisfies GitFileDiffArgs);
+  try {
+    return await invoke("git_file_diff", { ...args, staged } satisfies GitFileDiffArgs);
+  } catch (error) {
+    // 手机页可能先于桌面更新。只有旧桥明确拒绝新字段时，才退回旧版的合并差异。
+    if (!String(error).includes("remote/bad_args") || !String(error).includes("staged")) throw error;
+    return invoke("git_file_diff", args satisfies GitFileDiffArgs);
+  }
 }
 
 /// 「更改」面板的仓库清单（多仓库 + 已提交未合并），见 git.rs 的 git_changes_overview。
@@ -1307,6 +1320,43 @@ export function forgeLoginStart(): Promise<ForgeDeviceCodeDto> {
 }
 export function forgeLoginCancel(): Promise<void> {
   return invoke("forge_login_cancel");
+}
+
+// 桌面端工作区操作。远程桥没有文件写入和分支管理权限。
+export type WorkspaceAction = "file" | "folder" | "rename" | "trash";
+export function workspaceEntry(cwd: string, action: WorkspaceAction, rel: string, name: string): Promise<void> {
+  return invoke("workspace_entry", { cwd, action, rel, name });
+}
+export function openWorkspaceText(cwd: string, rel: string): Promise<WorkspaceTextIndexDto> {
+  return invoke("open_workspace_text", { cwd, rel });
+}
+export function readWorkspacePage(cwd: string, rel: string, page: WorkspaceTextPageDto, gbk: boolean): Promise<string> {
+  return invoke("read_workspace_page", { cwd, rel, page, gbk });
+}
+export function saveWorkspacePages(cwd: string, rel: string, revision: string, gbk: boolean, changes: [number, string][]): Promise<void> {
+  return invoke("save_workspace_pages", { cwd, rel, revision, gbk, changes });
+}
+export function saveWorkspaceText(cwd: string, rel: string, original: string, text: string): Promise<string | null> {
+  return invoke("save_workspace_text", { cwd, rel, original, text });
+}
+export function gitHistory(cwd: string, path: string | null, anchor: string | null, offset: number): Promise<GitHistoryEntryDto[]> {
+  return invoke("git_history", { cwd, path, anchor, offset });
+}
+export function gitHistoryFiles(cwd: string, oid: string): Promise<GitChangedFileDto[]> {
+  return invoke("git_history_files", { cwd, oid });
+}
+export function gitHistoryDiff(cwd: string, oid: string, path: string): Promise<GitFileDiffDto> {
+  return invoke("git_history_diff", { cwd, oid, path });
+}
+export function gitBlame(cwd: string, path: string, anchor: string | null, offset: number): Promise<GitBlamePageDto> {
+  return invoke("git_blame", { cwd, path, anchor, offset });
+}
+export function gitBranches(cwd: string): Promise<GitBranchDto[]> {
+  return invoke("git_branches", { cwd });
+}
+export type BranchAction = "create" | "rename" | "switch" | "track" | "pull" | "delete";
+export function gitBranchAction(cwd: string, action: BranchAction, branch: string, name: string): Promise<void> {
+  return invoke("git_branch_action", { cwd, action, branch, name });
 }
 
 /** 「文件」页签：列出 cwd 下 rel 目录的直接子条目（目录在前，后端已排序并跳过 .git）。 */

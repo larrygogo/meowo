@@ -116,7 +116,8 @@ export function buildPathMenuItems(
 
 /** 树行/结果行右键菜单：按需拉该文件类型的打开方式清单（目录不拉——只有
  *  复制/定位/系统默认三项）；清单异步到位后条目就地补齐（有扩展名缓存，通常瞬时）。 */
-export function PathContextMenu({ cwd, rel, isDir, x, y, onClose }: {
+export function PathContextMenu({ cwd, rel, isDir, x, y, onClose, extraItems = [] }: {
+  extraItems?: (PathMenuItem | "sep")[];
   cwd: string;
   rel: string;
   isDir: boolean;
@@ -127,7 +128,7 @@ export function PathContextMenu({ cwd, rel, isDir, x, y, onClose }: {
   const t = useT();
   const openers = useFileOpeners(cwd, isDir ? null : rel);
   const mention = useContext(PathMentionContext);
-  return <PathMenu x={x} y={y} items={buildPathMenuItems(cwd, rel, openers, t, mention)} onClose={onClose} />;
+  return <PathMenu x={x} y={y} items={[...extraItems, ...buildPathMenuItems(cwd, rel, openers, t, mention)]} onClose={onClose} />;
 }
 
 /** 树行悬停时右端的「…」：和右键同一份路径菜单，照 Kimi Code 的文件树（不知道能右键的人也找得到）。 */

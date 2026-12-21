@@ -22,12 +22,17 @@ percent-encoding = "2"
 ureq = { version = "2", features = ["json", "socks-proxy"] }
 trash = "~5.2.9"
 dunce = "1"
+tempfile = "3"
+encoding_rs = "0.8"
+ring = "0.17"
+memchr = "2"
 regex = "1"
 indexmap = { version = "2", features = ["serde"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # github/credential.rs 的 Windows 凭据库读写（与宿主 windows-sys 同版本）。
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_Storage_FileSystem"] }
+
 # team.rs 查冲突插件的注册表读取（与宿主同版本）。
 winreg = "0.55"
 # 与宿主同版本同特性集（openwith.rs 的「打开方式」枚举 + 图标提取：COM/Shell/GDI/图标）。
@@ -40,16 +45,16 @@ windows = { version = "0.62", features = [
   "Win32_Graphics_Gdi",
 ] }
 
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+# 重命名不能覆盖同时由 Agent 创建的同名文件。
+rustix = { version = "1.1", features = ["fs"] }
+
 [features]
 # 测试沙箱：数据文件落临时目录、开放 workspace::set_test_root 与真机演练账号（forge::live）。
 # cfg(test) 只在本 crate 自己跑测试时生效，宿主跑单测时本 crate 按普通依赖编译，测试专用代码
 # 进不来、db_path 也会落回 ~/.meowo。宿主在 [dev-dependencies] 里开它：resolver 2 下
 # dev-dependencies 的特性不并进 cargo build，发行版不含这些代码。
 test-support = []
-
-[dev-dependencies]
-tempfile = "3"
-
 
 [target.'cfg(target_os = "windows")'.dev-dependencies]
 # git.rs 的 Windows 单测（与宿主同版本）。
