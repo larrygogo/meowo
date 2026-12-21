@@ -51,6 +51,21 @@ it("顶部一直在预加载范围时，离开底部就补历史，同一页只�
   expect(root.querySelector(".chat-jump-latest")).toBeTruthy();
 });
 
+it("短首屏只上翻 20px 也能加载历史，补完后仍停在阅读位置", async () => {
+  const { root, pages, revealEarlier } = await openJournal(120);
+  revealEarlier();
+  fireEvent.wheel(root, { deltaY: -20 });
+  root.scrollTop = 100;
+  fireEvent.scroll(root);
+  expect(pages).toEqual([null, 201]);
+  expect(await screen.findByText("早期的回复")).toBeTruthy();
+  await act(async () => { await new Promise(requestAnimationFrame); });
+  // 历史补完后，图片加载也会触发一次吸底检查。
+  fireEvent.load(root);
+  await act(async () => { await new Promise(requestAnimationFrame); });
+  expect(root.scrollTop).toBe(100);
+});
+
 it("折叠后只溢出 30px，滚到顶仍算贴底，首屏自动补历史", async () => {
   const { root, pages, revealEarlier } = await openJournal(30);
   // 自动吸底派发的 scroll 与观察回调可能发生在同一帧。

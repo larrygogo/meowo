@@ -33,7 +33,7 @@ import { runningPlaceholder } from "../chat/sendCopy";
 import { SessionAliveContext, turnActivityOf } from "../chat/toolState";
 import { TranscriptSearch } from "../chat/TranscriptSearch";
 import { useOverlayMetrics } from "../chat/useOverlayMetrics";
-import { ANCHOR_PX, FOLLOW_PX, useStickToBottom } from "../chat/useStickToBottom";
+import { bottomState, useStickToBottom } from "../chat/useStickToBottom";
 import { useDismissKeyboardOnDrag } from "../chat/useDismissKeyboardOnDrag";
 import { NewRowsContext, useNewRowsMarker } from "../chat/newRows";
 import { UserMessageNav } from "../chat/UserMessageNav";
@@ -459,7 +459,7 @@ export function ChatSessionPage(props: Props) {
       const el = scrollRef.current;
       const distance = el ? el.scrollHeight - el.scrollTop : 0;
       // 只有原本贴底时才放宽误差，否则短首屏刚上翻就会被拉回底部。
-      const threshold = followRef.current ? ANCHOR_PX : FOLLOW_PX;
+      const wasFollowing = followRef.current;
       // 跳过一次自动吸底，否则用户会被弹回最新消息；落位后按位置重算吸底状态（同终端会话的做法）。
       followRef.current = false;
       requestAnimationFrame(() => {
@@ -471,9 +471,9 @@ export function ChatSessionPage(props: Props) {
         node.style.scrollBehavior = "auto";
         node.scrollTop = node.scrollHeight - distance;
         node.style.scrollBehavior = behavior;
-        const at = node.scrollHeight - node.scrollTop - node.clientHeight <= threshold;
-        followRef.current = at;
-        setAtBottom(at);
+        const { near, follow } = bottomState(node, wasFollowing, true);
+        followRef.current = follow;
+        setAtBottom(near);
       });
     } catch {
       if (sessionRef.current === sid) setEarlierError(true);

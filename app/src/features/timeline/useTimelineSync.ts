@@ -12,7 +12,7 @@ import { logChatEvent } from "../../views/chat/chatDiag";
 import { prefetchPending, recallHistory, rememberHistory, takePrefetch, trackPrefetch } from "../../views/chat/historyCache";
 import { sameHistoryMeta } from "../../views/chat/historyMeta";
 import type { PromptAck } from "../../views/chat/outgoingPrompts";
-import { ANCHOR_PX, FOLLOW_PX } from "../../views/chat/useStickToBottom";
+import { bottomState } from "../../views/chat/useStickToBottom";
 import { REMOTE_LAST_SESSION_KEY, takeRestoredSession } from "./restoredSession";
 import { useEarlierSentinel } from "./useEarlierSentinel";
 import type { SessionTimeline } from "./useSessionTimeline";
@@ -277,7 +277,7 @@ export function useTimelineSync({
       // 请求发出后用户还可能从目录跳转，保留前插这一刻距底部的距离。
       const el = scrollRef.current;
       const distance = el ? el.scrollHeight - el.scrollTop : 0;
-      const threshold = followRef.current ? ANCHOR_PX : FOLLOW_PX;
+      const wasFollowing = followRef.current;
       setItemsFor(sessionId, merged);
       earliestRef.current = page.earliest;
       setHasEarlier(page.hasMore);
@@ -293,9 +293,9 @@ export function useTimelineSync({
         node.style.scrollBehavior = behavior;
         // 按落位重算吸底状态。内容不足一屏时 scrollTop 仍是 0，不会有 scroll 事件来
         // 恢复 followRef，漏掉这一步会让之后的新消息再也不自动滚到底。
-        const at = node.scrollHeight - node.scrollTop - node.clientHeight <= threshold;
-        followRef.current = at;
-        setAtBottom(at);
+        const { near, follow } = bottomState(node, wasFollowing, true);
+        followRef.current = follow;
+        setAtBottom(near);
       });
     } catch {
       // 失败不清空已有消息：顶部挂一行错误文案和重试按钮（此前静默吞掉）。
