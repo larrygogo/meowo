@@ -25,7 +25,7 @@ const MARKER = "[Image compare: ";
 /** 从回执里取对照：三张图（差异图可能没有）和摘要。少于两张图返回 null。摘要行丢了或读不出来时
  *  summary 为 null，照样给两张图（做空：Codex 脚本把回执转义输出时只还原了引用行，不该因此判失败）。 */
 export function parseCompareReceipt(text: string): { before: string; after: string; diff: string | null; summary: CompareSummary | null } | null {
-  const images = [...text.matchAll(/\[Image(?: #\d+)?: source: ([^\]]+?)\]/g)].map((match) => match[1].trim());
+  const images = [...text.matchAll(/^[ \t]*\[Image(?: #\d+)?: source: ([^\r\n]*?)\][ \t]*(?:\r?\n|$)/gm)].map((match) => match[1].trim());
   if (images.length < 2) return null;
   return { before: images[0], after: images[1], diff: images[2] ?? null, summary: parseSummary(text) };
 }

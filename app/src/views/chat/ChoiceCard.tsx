@@ -25,7 +25,8 @@ export type ChoiceOption = { label: string; description: string | null; image: s
 export type ChoicesReceipt = { question: string; options: ChoiceOption[] };
 
 const MARKER = "[Choices: ";
-const IMAGE_REF = /\[Image(?: #\d+)?: source: ([^\]]+?)\]/g;
+// 只接受独占一行的图片引用，避免选项正文里的解析代码被当成附件。
+const IMAGE_REF = /^[ \t]*\[Image(?: #\d+)?: source: ([^\r\n]*?)\][ \t]*(?:\r?\n|$)/gm;
 
 export function parseChoicesReceipt(text: string): ChoicesReceipt | null {
   const line = text.split("\n").map((entry) => entry.trim()).reverse().find((entry) => entry.startsWith(MARKER) && entry.endsWith("]"));
