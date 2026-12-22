@@ -124,6 +124,7 @@ fn switch_blocking(
     let previous = store.session_launch_args(sid).map_err(|_| CHANGED)?.unwrap_or_else(|| "{}".into());
     let mut args: HashMap<String, String> = serde_json::from_str(&previous).map_err(|_| CHANGED)?;
     retarget(&mut args, model);
+    model_sources::remember_used(&mut args, header.profile.as_deref());
     // 校验目标账号可用、模型在它的清单里。可能要现问 CLI，所以放在占用会话之前。
     let target = model_sources::select(agent, source, &mut args, std::path::Path::new(&dir))?;
     let next = serde_json::to_string(&args).map_err(|_| UNAVAILABLE)?;

@@ -256,6 +256,16 @@ pub mod test_api {
         let agent = meowo_agent::by_id(&provider).expect("已注册的 agent");
         Ok(crate::terminal::launch_env_for_exact_profile(agent, target.as_deref()))
     }
+    /// 对话里给这条会话单独选了账号（只写标记和账号，不起进程）。
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    pub fn pin(native_id: &str, id: &str) {
+        let store = crate::open_store(&crate::db_path()).unwrap();
+        let sid = store.find_session_id_pub(native_id).unwrap().expect("已有会话");
+        let mut args = crate::session_settings::stored_selections(&store, sid);
+        let source = crate::model_sources::ModelSource { id: Some(id.into()), relay: true };
+        crate::model_sources::pin_source(&mut args, &source).unwrap();
+        store.set_session_source(sid, Some(id), &serde_json::to_string(&args).unwrap(), crate::now_ms()).unwrap();
+    }
     /// 用该账号启动时的参数（base 是不带中转参数的原始 argv）。
     pub fn launch_argv(provider: &str, id: Option<&str>, base: &[&str]) -> Vec<String> {
         let agent = meowo_agent::by_id(provider).expect("已注册的 agent").id();

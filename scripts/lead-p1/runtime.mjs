@@ -94,7 +94,7 @@ export async function poll(fn, description, duration = 18000) {
   throw Error('timeout '+description)
 }
 
-export async function desktop(build,output,onModel,run) {
+export async function desktop(build,output,onModel,run,{accounts={},prepare}={}) {
   const root = verify(build)
   const exe = join(root,'probe.exe')
   const fingerprint = JSON.parse(readFileSync(join(root,'fingerprint.json')))
@@ -106,7 +106,7 @@ export async function desktop(build,output,onModel,run) {
   const out = mkdtempSync(join(resolve(output),'run-'))
   console.log({home,out})
   const log = createWriteStream(join(out,'host.log'))
-  const credentials = {default:randomUUID(),probe:randomUUID()}
+  const credentials = {default:randomUUID(),probe:randomUUID(),...accounts}
   let modelError
   const server = createServer(async(req,res)=>{
     const path = req.url.split('?')[0]
@@ -115,7 +115,7 @@ export async function desktop(build,output,onModel,run) {
       try {
         const token = req.headers['x-api-key'] ?? req.headers.authorization?.replace(/^Bearer /,'')
         const account = Object.keys(credentials).find(alias=>credentials[alias]===token)
-        assert.equal(account,'probe','unexpected loopback account')
+        assert.ok(account==='probe' || account in accounts,'unexpected loopback account')
         const chunks = []
         for await (const part of req) chunks.push(part)
         return await onModel(path,JSON.parse(Buffer.concat(chunks)),res,cwd,account)
@@ -145,6 +145,7 @@ export async function desktop(build,output,onModel,run) {
     await once(server,'listening')
     const site = 'http://127.0.0.1:'+server.address().port
     const env = environment(home, site, credentials)
+    prepare?.({env,home,site,credentials})
     const version = cli => execFileSync(cli,['--version'],{cwd,env,windowsHide:true,timeout:12000,encoding:'utf8'}).trim()
     const cli = {claude:version('claude.exe'),codex:version('codex.exe')}
     const ipc = (command,args={})=>page.eval(([cmd,data])=>window.__TAURI_INTERNALS__.invoke(cmd,data),[command,args])
@@ -170,7 +171,7 @@ export async function desktop(build,output,onModel,run) {
       await launch()
       return {first,second:child.pid}
     }
-    await run({ipc,page,shot,home,out,cwd,reboot})
+    await run({ipc,page,shot,home,out,cwd,reboot,site})
     if (modelError) throw modelError
   } catch(e) {
     if (page) await shot('failure').catch(console.error)

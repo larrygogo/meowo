@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 pub(crate) const PIN: &str = "__meowo_model_source";
+pub(crate) const USED: &str = "__meowo_used_sources";
 const UNAVAILABLE: &str = "settings/model_source_unavailable";
 const UNKNOWN: &str = "settings/model_unknown";
 
@@ -84,10 +85,11 @@ pub(crate) async fn model_sources(
         let cwd = cwd
             .as_deref()
             .and_then(|dir| crate::terminal::validate_new_session_cwd(dir).ok());
+        let mut before = Vec::new();
         let current = if let Some(sid) = session_id {
-            let row = crate::open_store(&crate::db_path())?
-                .session_header(sid)
-                .map_err(|_| UNAVAILABLE)?;
+            let store = crate::open_store(&crate::db_path())?;
+            let row = store.session_header(sid).map_err(|_| UNAVAILABLE)?;
+            before = used(&crate::session_settings::stored_selections(&store, sid));
             if row.provider != provider {
                 return Err(UNAVAILABLE.to_owned());
             }
@@ -102,7 +104,8 @@ pub(crate) async fn model_sources(
             let signed_in = match &profile.api {
                 Some(api) => api.has_secret,
                 None => {
-                    agent.account().is_none()
+                    before.contains(&profile.id)
+                        || agent.account().is_none()
                         || profile.account.as_ref().is_some_and(|a| !a.login_expired)
                 }
             };
@@ -166,45 +169,36 @@ fn validate_model(
     }
 }
 
-pub(crate) fn checked_api(
+/// 账号还在、类型没变、API 账号的密钥也在。登录有没有过期不在这里查：重开时交给 CLI 判断，
+/// 对话里会给「去登录」。
+fn matching_api(
     agent: &'static dyn AgentPlugin,
     source: &ModelSource,
 ) -> Result<Option<crate::relay::ProfileApi>, String> {
     let provider = agent.id().as_str();
-    if crate::settings::load_settings()
-        .relay
-        .rule(agent.id())
-        .is_some()
+    if crate::settings::load_settings().relay.rule(agent.id()).is_some() {
+        return Err(UNAVAILABLE.into());
+    }
+    let api = match source.id.as_deref() {
+        Some(id) if crate::profile::slug(id) != id || !crate::profile::exists(provider, id) => {
+            return Err(UNAVAILABLE.into());
+        }
+        Some(id) => crate::profile::api_of(provider, id).map(|api| (id, api)),
+        None => None,
+    };
+    if api.as_ref().is_some_and(|(id, api)| crate::relay::profile_api_env(provider, id, api).is_empty())
+        || api.is_some() != source.relay
     {
         return Err(UNAVAILABLE.into());
     }
-    let api = if let Some(id) = source.id.as_deref() {
-        if crate::profile::slug(id) != id || !crate::profile::exists(provider, id) {
-            return Err(UNAVAILABLE.into());
-        }
-        let api = crate::profile::api_of(provider, id);
-        if api
-            .as_ref()
-            .is_some_and(|api| crate::relay::profile_api_env(provider, id, api).is_empty())
-        {
-            return Err(UNAVAILABLE.into());
-        }
-        api
-    } else {
-        None
-    };
-    if api.is_some() != source.relay {
-        return Err(UNAVAILABLE.into());
-    }
-    if api.is_none() && agent.account().is_some() {
-        let signed_in = crate::account::installation_for_profile(agent.id(), source.id.as_deref())
+    Ok(api.map(|(_, api)| api))
+}
+
+fn signed_in(agent: &'static dyn AgentPlugin, id: Option<&str>) -> bool {
+    agent.account().is_none()
+        || crate::account::installation_for_profile(agent.id(), id)
             .and_then(|inst| crate::account::account_in(agent.id(), &inst))
-            .is_some_and(|account| !account.login_expired);
-        if !signed_in {
-            return Err(UNAVAILABLE.into());
-        }
-    }
-    Ok(api)
+            .is_some_and(|account| !account.login_expired)
 }
 
 pub(crate) fn select(
@@ -213,7 +207,10 @@ pub(crate) fn select(
     selections: &mut HashMap<String, String>,
     cwd: &Path,
 ) -> Result<Option<String>, String> {
-    let api = checked_api(agent, &source)?;
+    let api = matching_api(agent, &source)?;
+    if api.is_none() && !used(selections).contains(&source.id) && !signed_in(agent, source.id.as_deref()) {
+        return Err(UNAVAILABLE.into());
+    }
     let model = selections.get_mut("model").ok_or(UNKNOWN)?;
     let mut models = match api {
         Some(api) => saved_models(agent, api),
@@ -247,12 +244,27 @@ pub(crate) fn pin_source(
 
 pub(crate) fn clear_pin(selections: &mut HashMap<String, String>) {
     selections.remove(PIN);
+    selections.remove(USED);
 }
 
 pub(crate) fn read_pin(args: &HashMap<String, String>) -> Result<Option<ModelSource>, String> {
     args.get(PIN)
         .map(|json| serde_json::from_str(json).map_err(|_| UNAVAILABLE.to_owned()))
         .transpose()
+}
+
+/// 这条会话用过的账号。靠配置文件里的密钥工作的账号读不出登录身份，只按「已登录」筛的话，
+/// 从它换走以后清单里就没有它了，再也换不回来。
+fn used(args: &HashMap<String, String>) -> Vec<Option<String>> {
+    args.get(USED).and_then(|json| serde_json::from_str(json).ok()).unwrap_or_default()
+}
+
+pub(crate) fn remember_used(args: &mut HashMap<String, String>, id: Option<&str>) {
+    let mut ids = used(args);
+    if !ids.iter().any(|known| known.as_deref() == id) {
+        ids.push(id.map(str::to_owned));
+    }
+    args.insert(USED.into(), serde_json::json!(ids).to_string());
 }
 
 pub(crate) fn stored_source(
@@ -266,15 +278,24 @@ pub(crate) fn stored_source(
     read_pin(&args)
 }
 
+/// 仍然有效的标记。那个账号已经删掉时不再算数，会话跟全局账号走：否则它从此打不开，而换账号
+/// 又要求会话开着，用户没有出路。
+fn live_pin(agent: &'static dyn AgentPlugin, args: &HashMap<String, String>) -> Result<Option<ModelSource>, String> {
+    Ok(read_pin(args)?.filter(|source| {
+        source.id.as_deref().is_none_or(|id| crate::profile::exists(agent.id().as_str(), id))
+    }))
+}
+
 pub(crate) fn pending_profile(
     agent: &'static dyn AgentPlugin,
     args: &HashMap<String, String>,
 ) -> Result<Option<String>, String> {
-    if let Some(source) = read_pin(args)? {
-        checked_api(agent, &source)?;
-        Ok(source.id)
-    } else {
-        Ok(crate::profile::active_id(agent.id().as_str()))
+    match live_pin(agent, args)? {
+        Some(source) => {
+            matching_api(agent, &source)?;
+            Ok(source.id)
+        }
+        None => Ok(crate::profile::active_id(agent.id().as_str())),
     }
 }
 
@@ -289,14 +310,13 @@ pub(crate) fn pinned_profile(
     else {
         return Ok(None);
     };
-    let Some(source) = stored_source(&store, sid)? else {
+    let args = crate::session_settings::stored_selections(&store, sid);
+    let id = store.session_profile(sid).map_err(|e| e.to_string())?;
+    // 标记和账号在同一笔事务里写。对不上说明标记的账号删掉后会话已经跟着全局走了。
+    let Some(source) = live_pin(agent, &args)?.filter(|source| source.id == id) else {
         return Ok(None);
     };
-    let id = store.session_profile(sid).map_err(|e| e.to_string())?;
-    if source.id != id {
-        return Err(UNAVAILABLE.into());
-    }
-    checked_api(agent, &source)?;
+    matching_api(agent, &source)?;
     Ok(Some(id))
 }
 
@@ -330,17 +350,15 @@ pub(crate) fn launch_argv(
     selections: &HashMap<String, String>,
     argv: Vec<String>,
 ) -> Result<Vec<String>, String> {
-    let Some(source) = read_pin(selections)? else {
+    // 参数必须和注入的环境变量是同一个账号，标记对不上时以实际启动的账号为准。
+    let Some(source) = read_pin(selections)?.filter(|source| source.id.as_deref() == profile) else {
         return Ok(crate::profile::argv_of(agent.id(), profile, argv));
     };
-    if source.id.as_deref() != profile {
-        return Err(UNAVAILABLE.into());
-    }
     if !source.relay {
         return Ok(argv);
     }
     let id = profile.ok_or(UNAVAILABLE)?;
-    let mut api = checked_api(agent, &source)?.ok_or(UNAVAILABLE)?;
+    let mut api = matching_api(agent, &source)?.ok_or(UNAVAILABLE)?;
     if let Some(model) = selections.get("model") {
         if let Some(entry) = api
             .models
@@ -377,6 +395,17 @@ mod tests {
         assert!(read_pin(&args).is_err());
         clear_pin(&mut args);
         assert!(read_pin(&args).unwrap().is_none());
+    }
+
+    #[test]
+    fn accounts_used_before_are_remembered_once() {
+        let mut args = HashMap::new();
+        for id in [None, Some("work"), None] {
+            remember_used(&mut args, id);
+        }
+        assert_eq!(used(&args), vec![None, Some("work".to_owned())]);
+        clear_pin(&mut args);
+        assert!(used(&args).is_empty());
     }
 
     #[test]

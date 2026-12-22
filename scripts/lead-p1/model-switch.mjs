@@ -1,34 +1,16 @@
 // 切换模型失败时消息不能交给原来的模型。真实产品窗口、真实 Claude Code 与 Kimi Code，模型接口由本机合成。
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
 import { appendFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { reply } from './plain-reply.mjs'
 import { desktop, poll } from './runtime.mjs'
 
 const [root,output,...selected] = process.argv.slice(2)
 const BOX = 'textarea[aria-label="发送消息给 Agent"]'
 const FIRST = '第一句：记住编号 QX1', HELD = '第二句：不能交给旧模型 QX2', QUEUED = '第三句：排队的也不能发 QX3', BACK = '第四句：换回原模型 QX4'
 const REASON = '模型没有切换成功，消息没有发出'
-
-function reply(path,body,res) {
-  const text = '收到'
-  const sse = rows=>{ res.writeHead(200,{'Content-Type':'text/event-stream'}); res.end(rows.join('')) }
-  if (path==='/v1/chat/completions') {
-    const chunk = (delta,finish_reason=null)=>'data: '+JSON.stringify({id:'c1',object:'chat.completion.chunk',created:1,model:body.model,choices:[{index:0,delta,finish_reason}]})+'\n\n'
-    return sse([chunk({role:'assistant',content:text}),chunk({},'stop'),'data: [DONE]\n\n'])
-  }
-  const message = {type:'message',id:'msg_'+randomUUID(),model:body.model,role:'assistant',content:[],stop_reason:null,stop_sequence:null,usage:{input_tokens:5,output_tokens:0}}
-  if (!body.stream) {
-    res.writeHead(200,{'Content-Type':'application/json'})
-    return res.end(JSON.stringify({...message,content:[{type:'text',text}],stop_reason:'end_turn'}))
-  }
-  const emit = (type,data={})=>'event: '+type+'\ndata: '+JSON.stringify({type,...data})+'\n\n'
-  sse([emit('message_start',{message}),emit('content_block_start',{index:0,content_block:{type:'text',text:''}}),
-    emit('content_block_delta',{index:0,delta:{type:'text_delta',text}}),emit('content_block_stop',{index:0}),
-    emit('message_delta',{delta:{stop_reason:'end_turn',stop_sequence:null},usage:{output_tokens:2}}),emit('message_stop')])
-}
 
 const agents = {
   // 内置别名（sonnet）切换时不校验，直接算成功（2.1.354 实测）。不认识的模型 ID 才先发一次校验请求，被拒就不切换。

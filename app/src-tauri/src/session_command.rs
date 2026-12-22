@@ -169,7 +169,7 @@ pub(crate) fn check_launch_key(store: &meowo_store::Store, sid: i64, option: &st
     if option == crate::terminal::CHAT_SESSION_MARKER {
         return crate::delegation::reject_replacement(store, sid);
     }
-    if option == crate::model_sources::PIN {
+    if option == crate::model_sources::PIN || option == crate::model_sources::USED {
         return Err("settings/unsupported".into());
     }
     if option != "effort" {
@@ -207,6 +207,7 @@ mod tests {
         let project = store.upsert_project_by_root("C:/p", "p", 1).unwrap();
         let (sid, _) = store.start_session(project, "s", 2).unwrap();
         assert!(check_launch_key(&store, sid, crate::model_sources::PIN).is_err());
+        assert!(check_launch_key(&store, sid, crate::model_sources::USED).is_err());
         assert!(check_launch_key(&store, sid, "model").is_ok());
     }
 

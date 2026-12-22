@@ -2,7 +2,7 @@
 // 选了交给宿主当场切（acp::apply_selection_change），切不了当场的照实说下次打开生效。存档（启动选项）是用户的
 // 选择，底栏按它显示（chatModeStates）。对话会话没有终端：不按键、不探测 CLI 菜单、不搬 TUI 草稿。
 
-import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import {
   agentDynamicModeChoices, sessionLaunchSelections,
   type AgentDescriptor, type ChatHistory, type ChatUi, type DynamicModeChoice,
@@ -26,11 +26,13 @@ type Options = {
   setSendError: (message: string) => void;
   /** 切换要换到另一条会话时（未建会话重开）。 */
   moveTo: (sessionId: number) => void;
+  /** 正在换账号：换完重读模型清单和各项设置。 */
+  switching?: boolean;
 };
 
-export function useChatSettings({ sessionId, history, setHistory, tone, chatUi, provider, cwd, agents, setSendError, moveTo }: Options) {
+export function useChatSettings({ sessionId, history, setHistory, tone, chatUi, provider, cwd, agents, setSendError, moveTo, switching }: Options) {
   const t = useT();
-  const { modelPresets, modelCatalog, catalogEntries } = useModelPresets(provider, chatUi, sessionId);
+  const { modelPresets, modelCatalog, catalogEntries, reloadCatalog } = useModelPresets(provider, chatUi, sessionId);
   const acpOptions = history?.acp ? history.acpOptions : undefined;
   const acpModels = useMemo(() => acpOptions?.models ?? [], [acpOptions?.models]);
   const descriptor = provider ? agents?.find((agent) => agent.id === provider) ?? null : null;
@@ -67,7 +69,13 @@ export function useChatSettings({ sessionId, history, setHistory, tone, chatUi, 
     let cancelled = false;
     void sessionLaunchSelections(sessionId).then((map) => { if (!cancelled) setStoredSelections(map); }).catch(() => {});
     return () => { cancelled = true; };
-  }, [sessionId, settings.applying, reportedModesKey]);
+  }, [sessionId, settings.applying, reportedModesKey, switching]);
+  // 换完账号，模型清单是新账号的。
+  const wasSwitching = useRef(false);
+  useEffect(() => {
+    if (wasSwitching.current && !switching) reloadCatalog();
+    wasSwitching.current = !!switching;
+  }, [switching, reloadCatalog]);
 
   // 有的栏的档位要问 Agent（Antigravity 的审批模式等，插件声明 switch=dialog）。目录已删时不问。
   const [dynamicModeChoices, setDynamicModeChoices] = useState<DynamicModeChoice[]>([]);
@@ -146,7 +154,7 @@ export function useChatSettings({ sessionId, history, setHistory, tone, chatUi, 
   return {
     settings, storedSelections, dynamicModeChoices, permissionOption, switchable, states, modeControls,
     dimensions: history?.coordinator ? [] : dimensions.filter((dimension) => !fixed.has(dimension)),
-    models, currentModelId, modelLabel, pickModel,
+    models, currentModelId, modelLabel, pickModel, reloadCatalog,
     effortMenu, shownEffort, pickEffort,
     descriptor,
   };

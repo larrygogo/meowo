@@ -9,8 +9,10 @@
 // 5. useModelMenuOrchestration：编排动作本身（没有 effect），排在卡片作答之后——自动选中要用卡片的 chooseTerminalOption。
 // 本模块不 import 卡片或发送模块：sendText、chooseTerminalOption 等都由装配层以参数传进来。
 import { useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
-import { refreshSessionModel, writeManagedTerminal, type AgentDescriptor, type AgentId, type ChatHistory, type ChatUi, type LaunchOption, type ModelPreset } from "../../api";
+import { refreshSessionModel, switchSessionSource, writeManagedTerminal, type AgentDescriptor, type AgentId, type ChatHistory, type ChatUi, type LaunchOption, type ModelPreset } from "../../api";
+import { appConfirm } from "../../confirm";
 import type { useT } from "../../i18n";
+import { formatBackendError } from "../../i18n/errors";
 import { remoteUi } from "../../remoteMode";
 import type { TerminalAttention, TerminalAttentionOption } from "../../terminalAttention";
 import { effortEntry, modelMenuState } from "../../views/chat/availability";
@@ -25,6 +27,7 @@ import { useModelPresets } from "../../views/chat/useModelPresets";
 import type { useSessionSettings } from "../../views/chat/useSessionSettings";
 import { useMenuPopup } from "../../views/menu";
 import type { ModelSelectProps } from "./ModelSelect";
+import type { ModelSwitcher } from "./ModelSources";
 import type { ModeSwitcherProps } from "./ModeSwitcher";
 
 type T = ReturnType<typeof useT>;
@@ -199,7 +202,7 @@ export function useModelModeData({
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- beforePlanRef 是 useRef 对象，引用稳定，依赖同原来
   }, [history?.agentModes]);
-  return { switchTargets, menuWatching, modeControls, permissionDimension };
+  return { switchTargets, currentAgentDescriptor, menuWatching, modeControls, permissionDimension };
 }
 export type ModelModeData = ReturnType<typeof useModelModeData>;
 
@@ -228,6 +231,9 @@ export type ModelMenuOrchestrationDeps = {
   setTerminalAttention: Dispatch<SetStateAction<TerminalAttention | null>>;
   sessionSettings: Pick<SessionSettings, "request">;
   startProviderCopy: (target: AgentDescriptor) => Promise<unknown>;
+  /** 正在换账号：输入区按发送中处理，期间不能发消息。 */
+  setSourceBusy?: (busy: boolean) => void;
+  refreshSource?: () => void;
   selectModel: (preset: ModelPreset) => Promise<void>;
   selectEffort: (level: string) => Promise<void>;
   /** 卡片作答：按下菜单里的一项（自动选中模型时用）。 */
@@ -502,14 +508,48 @@ export function useModelMenuOrchestration(deps: ModelMenuOrchestrationDeps) {
     window.setTimeout(() => void refreshSessionModel(sessionId).catch(() => {}), 900);
     return true;
   };
+  // 换账号要停掉并重开对话进程，后端只支持对话会话；手机桥没有放行这个命令。
+  const current = data.currentAgentDescriptor;
+  const [changingSession, setChangingSession] = useState<number>();
+  const switching = changingSession === sessionId;
+  const switcher: ModelSwitcher | undefined = current?.moves_sessions_across_accounts && chatPage && !remoteUi() && sessionId > 0 ? {
+    switching,
+    provider: current.id, agents: [current], sessionId, cwd: history?.cwd, refresh: probe.reloadCatalog,
+    pick: async (choice) => {
+      if (choice.provider !== current.id || !choice.from || !isCurrentOperation() || switching) return;
+      const busy = () => sending || toneRef.current === "running" || toneRef.current === "blocked";
+      if (busy()) { setSendError(t.chat.modelSourceBusy); return; }
+      // 新账号会收到这段对话的全部内容，换之前要用户确认。
+      const confirmed = await appConfirm(t.chat.modelSourceConfirm([choice.account, choice.label].join(" · ")), {
+        title: t.chat.modelSourceSwitch, confirmLabel: t.chat.modelSourceSwitch,
+      });
+      if (!confirmed || !isCurrentOperation()) return;
+      if (busy()) { setSendError(t.chat.modelSourceBusy); return; }
+      setChangingSession(sessionId);
+      deps.setSourceBusy?.(true);
+      setSendError("");
+      try {
+        await switchSessionSource(sessionId, current.id, choice.from, choice.source, choice.model);
+      } catch (error) {
+        if (isCurrentOperation()) setSendError(formatBackendError(error, t.locale));
+      } finally {
+        setChangingSession((id) => id === sessionId ? undefined : id);
+        if (isCurrentOperation()) {
+          deps.setSourceBusy?.(false);
+          probe.reloadCatalog();
+          deps.refreshSource?.();
+        }
+      }
+    },
+  } : undefined;
   // 模型按钮与就地菜单（ModelSelect）里归模型菜单管的那些 props；页面级的（history、tone、sessionSettings 等）由装配层补。
   const modelSelect = {
     modelPresets, modelCatalog, modelMenuCommand, modelDropdownReady: probe.modelDropdownReady, switchTargets,
     effortMenu, shownEffort, pickEffort, modelMenuAvailability,
     modelPickerOpen: menus.modelPickerOpen, setModelPickerOpen, setModeMenu, setModelMarketOpen,
     modelPickerOpenUi: menus.modelPickerOpenUi, modelButtonRef: menus.modelButtonRef,
-    menuWatching, modelProbing, modelPicking: refs.modelPicking, modelProbeFailed: probe.modelProbeFailed,
-    reloadCatalog: probe.reloadCatalog, endSilentProbe, probeModelMenu, onModelPick,
+    menuWatching, modelProbing, modelPicking: refs.modelPicking || switching, modelProbeFailed: probe.modelProbeFailed,
+    reloadCatalog: probe.reloadCatalog, endSilentProbe, probeModelMenu, onModelPick, switcher,
   } satisfies Partial<ModelSelectProps>;
   // 模式胶囊（ModeSwitcher）里归模式菜单管的那些 props。
   const modeSwitcher = {

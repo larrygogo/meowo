@@ -6,6 +6,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type ReactNode, type SetStateAction, type UIEvent } from "react";
 import { COMPACTING_ACTIVITY } from "../../activity";
+import type { ModelSwitcher } from "../../features/modelMode/ModelSources";
 import { agentName as apiAgentName, clearChatContext, continueChatTurn, historyTone, takeoverChatSession, undoChatTurn, type AgentDescriptor, type ChatHistory, type ChatUi, type SessionTone } from "../../api";
 import { formatBackendError } from "../../i18n/errors";
 import { useEarlierSentinel } from "../../features/timeline/useEarlierSentinel";
@@ -111,6 +112,7 @@ type Props = {
   permissionButtonRef: MutableRefObject<HTMLButtonElement | null>;
   starred?: { id: string; label: string; detail: string }[];
   onModelMore?: () => void;
+  switcher?: ModelSwitcher;
   onPickOther?: (id: string) => void;
   /** 外壳的模型市场选中了这家的模型：交给这里的设置。 */
   pickModelRef: MutableRefObject<((id: string) => void) | null>;
@@ -135,6 +137,7 @@ export function ChatSessionPage(props: Props) {
   const shown = entries;
   const showsAnything = useMemo(() => journalShowsAnything(entries), [entries]);
   const running = tone === "running" || journal.turnRunning;
+  const switching = props.switcher?.switching === true;
 
   const sessionRef = useRef(sessionId);
   sessionRef.current = sessionId;
@@ -152,6 +155,7 @@ export function ChatSessionPage(props: Props) {
       : null,
   });
   const settings = useChatSettings({
+    switching,
     sessionId, history, setHistory, tone, chatUi, provider, cwd, agents,
     setSendError: (message) => setSendError(message),
     moveTo: props.onReset,
@@ -336,7 +340,7 @@ export function ChatSessionPage(props: Props) {
   const submit = async (interrupt = false) => {
     const sent = { prompt: draft.outgoing, attachments: draft.attachments };
     const bare = sent.prompt.trim();
-    if ((!bare && sent.attachments.length === 0) || send.sending) return;
+    if ((!bare && sent.attachments.length === 0) || send.sending || switching) return;
     if (sendBlocked) { setSendError(sendBlocked); return; }
     if (sent.attachments.length === 0 && slash) {
       const host = chatHostCommand(bare, slash);
@@ -633,7 +637,7 @@ export function ChatSessionPage(props: Props) {
           history={userHistory}
           placeholder={placeholder}
           disabled={gated}
-          sending={send.sending}
+          sending={send.sending || switching}
           canInterrupt={running}
           interrupting={send.interrupting}
           sendBlocked={sendBlocked}
@@ -660,12 +664,13 @@ export function ChatSessionPage(props: Props) {
             tone,
             agentName,
             disabled: gated,
-            sending: send.sending,
+            sending: send.sending || switching,
             phone,
             hasContent: contentCount > 0,
             modelButtonRef: props.modelButtonRef,
             permissionButtonRef: props.permissionButtonRef,
             starred: props.starred,
+            switcher: props.switcher,
             onMore: props.onModelMore,
             onPickOther: props.onPickOther,
             onCompact: chatUi?.compact_command
