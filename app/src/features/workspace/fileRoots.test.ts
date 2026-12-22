@@ -31,4 +31,20 @@ describe("Workspace 文件目录", () => {
     expect(workspaceFileRootModel("C:/w/repo", "C:/w/repo-feat", [], extras).root).toBe("C:/w/repo-feat");
     expect(workspaceFileRootModel("C:/w/repo", null, [], []).roots).toEqual([]);
   });
+
+  it("工作区上次选中的目录不再可用时，文件树回到首个有效挂载目录", () => {
+    const hub = "C:/workspaces/shop";
+    const dirs = [{ path: "D:/docs", exists: true }];
+    const files = workspaceFileRootModel(hub, "D:/gone", dirs, [{ path: hub, name: "shop", isCwdRepo: true }]);
+    expect(files.root).toBe("D:/docs");
+    expect(files.roots.map((item) => item.path)).toEqual(["D:/docs"]);
+  });
+
+  it("只有明确跳转到会话目录时才显示它，并保留切回挂载目录的入口", () => {
+    const hub = "C:/workspaces/shop";
+    const dirs = [{ path: "D:/docs", exists: true }];
+    const files = workspaceFileRootModel(hub, hub, dirs, []);
+    expect(files.root).toBe(hub);
+    expect(files.roots.map((item) => item.path)).toEqual(["D:/docs", hub]);
+  });
 });

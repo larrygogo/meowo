@@ -6,8 +6,6 @@ import { LeadPanelTab, type LeadTaskState } from "./LeadPanel";
 import { PathMenu, type PathMenuItem } from "./pathMenu";
 import type { ScmReveal } from "./SourceControl";
 import { filesTarget, locateChange } from "./panelReveal";
-
-const sameDir = (a: string, b: string) => a.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() === b.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 import type { PanelState, PanelTab } from "./panelTabs";
 import { PANEL_ICONS as ICONS, PANEL_SHORTCUTS, shortcutLabel as mod } from "./panelIcons";
 import { ShellTerminal } from "./ShellTerminal";
@@ -15,8 +13,8 @@ import { tabTitle, type PanelActions } from "./usePanel";
 import { Icon } from "../../icons/Icon";
 import { icCollapse, icExpand, icSidebarRight } from "../../icons/glyphs.chat";
 import { icChevronDown, icClose, icPlus } from "../../icons/glyphs";
-import { changeReposOf, hasChanges, type SessionPanelModel } from "../../features/sidePanel/model";
-import { ChangesTab, FilesTab, SessionPanelProviders, useSessionFileRoots } from "../../features/sidePanel/tabs";
+import { changeReposOf, hasChanges, useSessionFileRoots, type SessionPanelModel } from "../../features/sidePanel/model";
+import { ChangesTab, FilesTab, SessionPanelProviders } from "../../features/sidePanel/tabs";
 import { usePanelEsc } from "../../features/sidePanel/usePanelEsc";
 
 const CLOSE_ICON = <Icon glyph={icClose} size={12} />;
@@ -52,26 +50,20 @@ export const SidePanel = memo(function SidePanel(props: Props) {
   const changeRepos = changeReposOf(model);
   // 文件目录由 Workspace 功能统一解释：虚拟工作区默认打开第一个实体目录，非 Git 与 Git 使用同一套切换。
   const files = useSessionFileRoots(model);
-  const filesRoot = files.root;
 
   // 对话里点过来的定位请求（panelReveal.ts）。交给对应的页签处理；处理不了的在这里收尾，不留着以后乱跳。
   const reveal = state.reveal ?? null;
-  const revealFiles = reveal?.tab === "files" && active?.type === "files" ? filesTarget(reveal.path, cwd, model.repos ?? []) : null;
+  const target = reveal?.tab === "diff" ? filesTarget(reveal.path, files) : null;
   const notRepo = !changeRepos && summary !== null && !summary.isRepo;
   useEffect(() => {
     if (!reveal) return;
     // 用户已经切去别的页签（请求还没轮到处理）：作废，不然回到那个页签时会突然跳一下。
     if (active?.type !== reveal.tab) { actions.consumeReveal(reveal.nonce); return; }
-    if (reveal.tab === "files") {
-      if (!revealFiles) actions.consumeReveal(reveal.nonce);
-      // 文件在另一个仓库（worktree）里：先把「文件」切到那个仓库，换好根目录后 FilesView 再打开它。
-      else if (!sameDir(revealFiles.root, filesRoot)) model.onSelectRoot(revealFiles.root);
-      return;
-    }
+    if (reveal.tab === "files") return; // 两端由 FilesTab 统一切目录、定位。
     // 会话目录不是 git 仓库、也没有别的仓库可列：「更改」页本身就写着「不在 git 仓库中」，没有 diff 可看，
     // 能在「文件」里打开就直接过去，不能就停在这句说明上。
     if (notRepo) {
-      if (filesTarget(reveal.path, cwd, [])) actions.revealFile(reveal.path);
+      if (target) actions.revealFile(reveal.path);
       else actions.consumeReveal(reveal.nonce);
     }
     // 仓库清单还没到：先留着，到了由 SourceControl 处理。
@@ -80,7 +72,7 @@ export const SidePanel = memo(function SidePanel(props: Props) {
     ? {
       nonce: reveal.nonce,
       target: locateChange(changeRepos, reveal.path),
-      openInFiles: filesTarget(reveal.path, cwd, model.repos ?? []) ? () => actions.revealFile(reveal.path) : null,
+      openInFiles: target ? () => actions.revealFile(reveal.path) : null,
     }
     : null;
 
@@ -244,7 +236,7 @@ export const SidePanel = memo(function SidePanel(props: Props) {
           model={model}
           files={files}
           live={!collapsed}
-          reveal={reveal && revealFiles && sameDir(revealFiles.root, filesRoot) ? { rel: revealFiles.rel, nonce: reveal.nonce, line: reveal.line ?? null } : null}
+          reveal={reveal?.tab === "files" ? reveal : null}
           onRevealed={actions.consumeReveal}
         />
       )}

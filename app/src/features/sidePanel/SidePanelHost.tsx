@@ -1,4 +1,7 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { Lightbox } from "../../views/chat/Lightbox";
+import { workspaceFileClient } from "../workspace/fileClient";
+import { formatBackendError } from "../../i18n/errors";
 import { useT } from "../../i18n";
 import { remoteUi } from "../../remoteMode";
 import { loadDiffModule } from "../../views/chat/lazyDiff";
@@ -16,6 +19,27 @@ import type { SidePanelHostState } from "./useSidePanelHost";
 const RemotePanel = lazy(() => Promise.all([import("./RemotePanel"), loadDiffModule()]).then(([m]) => ({ default: m.RemotePanel })));
 const SidePanel = lazy(() => import("../../views/chat/SidePanel").then((m) => ({ default: m.SidePanel })));
 
+/** 弱网下先显示可关闭的加载层。关闭或切会话就丢弃请求结果，不把大图数据留在聊天列表里。 */
+function RemoteImagePreview({ root, rel, cwd, onClose }: {
+  root: string; rel: string; cwd: string; onClose: () => void;
+}) {
+  const t = useT();
+  const [src, setSrc] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    void workspaceFileClient.readImage(root, rel, cwd).then((image) => {
+      if (!active) return;
+      if (image.dataUrl) setSrc(image.dataUrl);
+      else setError(t.chat.imageErrors[image.tooLarge ? "too_large" : "unreadable"]);
+    }).catch((cause) => {
+      if (active) setError(formatBackendError(cause, t.locale));
+    });
+    return () => { active = false; };
+  }, [root, rel, cwd, t.chat.imageErrors, t.locale]);
+  return <Lightbox items={[{ name: rel.split("/").pop() || rel, src }]} loadError={error} onClose={onClose} />;
+}
+
 /**
  * 对话窗右侧一列：会话信息栏（面板收起时）、分栏柄、面板外壳（手机 RemotePanel / 桌面 SidePanel）。
  * 状态全来自 useSidePanelHost；这里只渲染。
@@ -32,6 +56,10 @@ export function SidePanelHost({ host, width, sessionPrUrls }: {
   const { panel, panelState, shownPanelState, panelActions, info, diffResize, liveCwd, pageCovered, compact, effectiveSummary, panelModel, onRemoteTabChange } = host;
   return (
     <>
+      {liveCwd && host.remoteImage && (
+        <RemoteImagePreview key={host.remoteImage.root + "/" + host.remoteImage.rel} {...host.remoteImage}
+          cwd={liveCwd} onClose={host.closeRemoteImage} />
+      )}
       {/* 「查看改动」停靠面板：与 .chat-main 并列的右列，对话区收缩让位（非覆盖层）。
           折叠只加 is-collapsed（display:none）不卸载，面板状态原样保留。
           分栏柄落在两张卡之间的缝隙里，拖拽调宽（折叠/最大化时隐藏）。 */}
@@ -79,6 +107,8 @@ export function SidePanelHost({ host, width, sessionPrUrls }: {
                 onToggleMaximize={panelActions.toggleExpanded}
                 activeTab={panel.active?.type === "files" ? "files" : "changes"}
                 onTabChange={onRemoteTabChange}
+                reveal={panelState.reveal}
+                onRevealed={panelActions.consumeReveal}
               />
             )
             : (
