@@ -2,6 +2,8 @@ import { useLayoutEffect, useState, type ReactElement } from "react";
 import { useMenuPopup } from "../menu";
 import { ChoiceMenu, ChoiceRow } from "../../features/modelMode/ChoiceMenu";
 import type { ModelEffort } from "../../features/modelMode/EffortChoices";
+import type { ModelSwitcher } from "../../features/modelMode/ModelSources";
+import { modelDisplayLabel } from "./modelLabels";
 import { ModelLabel, ModelMenu } from "./ModelMenu";
 import { useRemotePhone } from "./useMediaQuery";
 import { Icon } from "../../icons/Icon";
@@ -46,7 +48,7 @@ const Chevron = () => (
   <Icon glyph={icChevronDown} size={12} className="chat-model-chevron" />
 );
 
-export function PillSelect<T extends string>({ value, options, onChange, label, icon, variant = "mode", disabled, tip, testId, footer, effort }: {
+export function PillSelect<T extends string>({ value, options, onChange, label, icon, variant = "mode", disabled, tip, testId, footer, effort, switcher }: {
   value: T;
   options: readonly PillOption<T>[];
   onChange: (value: T) => void;
@@ -57,6 +59,7 @@ export function PillSelect<T extends string>({ value, options, onChange, label, 
   /** mode = 权限一类（chat-mode-button）；model = 模型 / Agent 一类（chat-model-select）。 */
   variant?: "mode" | "model" | "catalog";
   effort?: ModelEffort;
+  switcher?: ModelSwitcher;
   disabled?: boolean;
   tip?: string;
   testId?: string;
@@ -71,9 +74,11 @@ export function PillSelect<T extends string>({ value, options, onChange, label, 
   const { relayout } = ui;
   const hasFooter = footer !== undefined;
   // 菜单打开期间选项异步增减（如模型清单探测完成）时重测高度与位置。
-  useLayoutEffect(() => { relayout(); }, [relayout, options.length, hasFooter, effort?.levels.length]);
+  const hasAccounts = !!switcher;
+  useLayoutEffect(() => { relayout(); }, [relayout, options.length, hasFooter, effort?.levels.length, hasAccounts]);
   const current = options.find((option) => option.value === value);
-  const name = current?.short ?? current?.label ?? "";
+  const chosen = switcher?.chosen;
+  const name = chosen ? modelDisplayLabel(chosen.model, chosen.label) : current?.short ?? current?.label ?? "";
   const close = () => {
     setOpen(false);
     if (!phone) ui.btnRef.current?.focus();
@@ -103,8 +108,9 @@ export function PillSelect<T extends string>({ value, options, onChange, label, 
           title={label}
           position={ui}
           phone={phone}
-          items={options.map((item) => ({ ...item, id: item.value }))}
-          currentId={value}
+          items={chosen ? chosen.models.map(({ id, label }) => ({ id, label })) : options.map((item) => ({ ...item, id: item.value }))}
+          currentId={chosen?.model ?? value}
+          switcher={switcher}
           effort={effort}
           probing={false}
           unavailable={null}

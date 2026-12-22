@@ -153,6 +153,17 @@ fn api_profiles_end_to_end() {
     assert_eq!(api::pinned_model("codex"), None);
     api::set_active("codex", &c).unwrap();
     assert_eq!(api::pinned_model("codex").as_deref(), Some("gpt-x"));
+    // 新建时选了另一个账号：同名模型不能把请求导向全局账号，非默认模型不能被中转配置覆盖。
+    let other = api::create("codex", "", "https://team.example.com/v1", "gpt-x", "bearer", "sk-test").unwrap();
+    api::store_models("codex", &other, &["gpt-x", "gpt-y"]).unwrap();
+    let args = api::new_session_argv("codex", &other, "gpt-y").unwrap();
+    assert!(args.iter().any(|a| a.contains("team.example.com")));
+    assert!(args.iter().any(|a| a == "model=\"gpt-y\""));
+    assert!(api::new_session_argv("codex", &c, "gpt-y").is_err());
+    assert_eq!(api::pinned_model("codex").as_deref(), Some("gpt-x"));
+    assert!(api::launch_argv("codex", Some(&other), &["codex"]).contains(&"model=\"gpt-x\"".to_owned()));
+    api::remove("codex", &other).unwrap();
+    assert!(api::new_session_argv("codex", &other, "gpt-x").is_err());
     api::set_active("claude", &migrated).unwrap();
     assert_eq!(api::pinned_model("claude"), None);
     // Claude 账号不改参数（只走环境变量）。

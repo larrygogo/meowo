@@ -14,6 +14,8 @@ import {
   isLoggedIn,
   agentLaunchDefaults,
   agentModelCatalog,
+  modelSources,
+  type ModelSourceView,
   agentDynamicModeChoices,
   type DynamicModeChoice,
   type LaunchDefaults,
@@ -27,6 +29,7 @@ import { normalizePath, pathKey, unquotePath } from "../paths";
 import { useAgentListRefresh } from "../useAgents";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import { codexEffortArgs, splitArgs } from "../features/modelMode/launchArgs";
+import type { ModelSwitcher, SourcePick } from "../features/modelMode/ModelSources";
 import { useSettingsEffect } from "../hooks/useSettings";
 import { ACTIVE_PROFILE_CHANGED } from "./island/useIslandUsage";
 import { useLoginOperations } from "../hooks/useLoginOperations";
@@ -330,18 +333,32 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
   // （leader 2026-11-14：新建页的选项与默认值来自 CLI 当前配置）。
   const [cliDefaults, setCliDefaults] = useState<LaunchDefaults | null>(null);
   const [modelCatalog, setModelCatalog] = useState<ModelCatalogEntry[]>([]);
+  // 未打开菜单也要知道有没有别的账号，否则当前账号只有一个固定模型时就没有入口。
+  const [sources, setSources] = useState<{ provider: string; cwd: string; rows: ModelSourceView[] }>();
+  const [sourcePick, setSourcePick] = useState<SourcePick>();
+  const [refresh, setRefresh] = useState(0);
+  const chosen = sourcePick?.provider === provider ? sourcePick : undefined;
+  const sourceRows = sources?.provider === provider && sources.cwd === cwd ? sources.rows : [];
+  const descriptor = agents?.find((a) => a.id === provider);
+  const switcher: ModelSwitcher | undefined = descriptor && (chosen || sourceRows.filter((s) => s.current || s.models.length).length > 1)
+    ? {
+        agents: [descriptor], provider, chosen, catalog: { [provider]: sourceRows },
+        pick: (choice) => { setSourcePick(choice); setError(null); },
+        refresh: () => setRefresh((n) => n + 1),
+      }
+    : undefined;
   const [dynamicChoices, setDynamicChoices] = useState<DynamicModeChoice[]>([]);
   // 静态模型栏（claude）按 CLI 现列的清单展开（withModelCatalog），不再只列插件写死的几个别名。
   const launchOptions = (agents?.find((a) => a.id === provider)?.launch_options ?? [])
     .filter((option) => !option.in_session_only)
     .map((option) => withModelCatalog(option, modelCatalog, ownOpts[option.id]));
   const opts = withInheritedPermission(launchOptions, ownOpts);
-  const pinned = selected?.model ?? relayPins[provider];
+  const pinned = chosen?.model ?? selected?.model ?? relayPins[provider];
   const configured = cliDefaults?.model || modelCatalog.find((item) => item.is_default)?.id;
   const model = pinned ?? (modelCatalog.some((item) => item.id === opts.model) ? opts.model : configured);
-  const entry = modelCatalog.find((item) => item.id === model);
+  const entry = (chosen?.models ?? modelCatalog).find((item) => item.id === model);
   const supported = cliDefaults?.reasoning_levels ?? [];
-  const levels = entry?.relay || entry?.efforts?.length
+  const levels = entry?.efforts && (entry.relay || entry.efforts.length)
     ? supported.filter((level) => entry.efforts.includes(level))
     : supported;
   // 单次改选随模型和账号走，不能混进记住上次权限等选项的本地存储。
@@ -352,9 +369,10 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
     profile?: string | null;
   }>();
   const profile = activeProfiles[provider];
+  const effortProfile = chosen ? chosen.source.id : profile;
   const picked = effortPick?.provider === provider
     && effortPick.model === model
-    && effortPick.profile === profile
+    && effortPick.profile === effortProfile
     && levels.includes(effortPick.level)
     ? effortPick.level : undefined;
   const launchArgs = launchConfigs?.[provider]?.args;
@@ -367,9 +385,19 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
     levels,
     current: picked ?? defaultEffort,
     busy,
-    onPick: (level: string) => setEffortPick(level === defaultEffort ? undefined : { model, provider, profile, level }),
+    onPick: (level: string) => setEffortPick(level === defaultEffort ? undefined : { model, provider, profile: effortProfile, level }),
   } : undefined;
   const staticModel = launchOptions.some((option) => option.id === "model");
+  useEffect(() => {
+    if (!descriptor?.installed) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void modelSources(provider, undefined, cwd.trim() ? unquotePath(cwd) : null).then((rows) => {
+        if (!cancelled && Array.isArray(rows)) setSources({ provider, cwd, rows });
+      }).catch(() => {});
+    }, 400);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [provider, descriptor, cwd, refresh]);
   useEffect(() => {
     let cancelled = false;
     setCliDefaults(null);
@@ -420,14 +448,20 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
       delete sent["meowo.coordinatorWrite"];
       delete sent["meowo.coordinatorCodex"];
       // 模型钉死时界面写的是账号的模型，存着的旧选择不能跟着发出去。
-      if (selected) {
+      if (chosen) {
+        // 只把这次选的账号和模型交给启动命令，不写全局账号或上次使用的模型。
+        sent.model = chosen.model;
+        delete sent.relay_profile;
+      } else if (selected) {
         sent.model = selected.model;
         sent.relay_profile = selected.profile;
       } else if (relayPins[provider] !== undefined) delete sent.model;
       const launchEffort = picked ?? fallbackEffort;
       if (launchEffort) sent.effort = launchEffort;
       else delete sent.effort;
-      const tempId = await newSession(dir, provider, sent);
+      const tempId = chosen
+        ? await newSession(dir, provider, sent, chosen.source)
+        : await newSession(dir, provider, sent);
       clearStoredNewSessionDraft();
       // 启动成功才记：失败的组合不该成为下次的默认。跟全局的权限不记，下次照旧跟全局。
       saveStoredOpts(provider, withoutInheritedPermission(launchOptions, ownOpts, loadStoredOpts()[provider] ?? {}));
@@ -488,7 +522,6 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
     } catch { /* hook 已解锁该 provider，允许用户重试 */ }
   }
 
-  const descriptor = agents?.find((a) => a.id === provider);
   const supportsChat = (descriptor?.supports_chat_ui ?? true)
     && chatVersionOk(descriptor?.chat_ui_min_version, installedVersions[provider]);
   const surface: SessionSurface = !supportsChat
@@ -517,11 +550,11 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
   };
   const warn = !hooksOff.includes(provider) && (hooks[provider] === "missing" || hooks[provider] === "unknown");
   // 已装但未登录才提示（loggedIn 为 null = 拿不到账号，不打扰）。
-  const needLogin = loggedIn?.[provider] === false;
+  const needLogin = !chosen && loggedIn?.[provider] === false;
 
   return {
     cwd, setCwd, provider, setProvider, recent, hooks, busy, phase, repairing, error, setError,
-    agents, avail, opts, setOpts, loggedIn, activeProfiles, relaySwitch, pickApiModel, loginOperations,
+    agents, avail, opts, setOpts, loggedIn, activeProfiles, relaySwitch, pickApiModel, loginOperations, switcher,
     relayPins: selected ? { ...relayPins, [provider]: selected.model } : relayPins,
     swappedFrom, launchOptions, canLaunch, launch, repairHooks, doLogin, cancelLoginWait, warn, needLogin,
     cliDefaults, effort, modelCatalog: staticModel ? [] : modelCatalog, dynamicChoices,

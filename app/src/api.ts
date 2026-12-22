@@ -2222,8 +2222,8 @@ export type HooksStatus = "installed" | "missing" | "unknown" | "none";
 /** `options`：启动选项的选择（option id → choice id），映射成 flag 由后端按插件声明表完成。 */
 /** 返回：桌面命令回 () → null（reveal 开窗即导航，前端无需句柄）；远程桥回临时负 id，
  *  移动页据此选中新会话（ChatWindow 的 binding 轮询认领后重绑成真 id）。 */
-export function newSession(cwd: string, provider: AgentId, options?: Record<string, string>): Promise<number | null> {
-  return invoke("new_session", { cwd, provider, options } satisfies NewSessionArgs);
+export function newSession(cwd: string, provider: AgentId, options?: Record<string, string>, source?: ModelSource): Promise<number | null> {
+  return invoke("new_session", { cwd, provider, options, source } satisfies NewSessionArgs);
 }
 
 /** 最近使用过的工作目录（新建面板快捷选择）。 */
@@ -2255,11 +2255,11 @@ export type LineageEntry = LineageEntryDto;
  * 独立的新会话（返回临时负 id，走既有 binding 轮询换真 id）。原会话不结束、不串接续链。
  */
 /** 会话所用的账号。id 为空 = 这个 Agent 的默认登录；relay = 用 API 地址和密钥的账号。 */
-export type ModelSource = { id: string | null; relay: boolean };
+export type ModelSource = NonNullable<NewSessionArgs["source"]>;
 export type ModelSourceView = ModelSource & { name: string; current: boolean; models: ModelCatalogEntry[] };
 
 export function modelSources(provider: AgentId, sessionId?: number, cwd?: string | null): Promise<ModelSourceView[]> {
-  return invoke("model_sources", { provider, sessionId: sessionId ?? null, cwd: cwd ?? null });
+  return invoke("model_sources", { provider, sessionId: sessionId ?? null, cwd: cwd ?? null } satisfies AgentModelCatalogArgs);
 }
 /** 对话里换账号：仍是同一条会话。from 是菜单里显示的当前账号，会话已变时后端拒绝。 */
 export function switchSessionSource(sessionId: number, provider: AgentId, from: ModelSource, source: ModelSource, model: string): Promise<void> {

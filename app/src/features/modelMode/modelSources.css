@@ -13,8 +13,9 @@
 .chat-sheet-list .chat-model-search button { width: 44px; height: 44px; }
 
 /* 有 Agent 栏时换一家清单长短不一，固定高度免得菜单跳动；没有 Agent 栏就按内容高。 */
-.chat-model-menu.chat-model-quick:has(.model-agent-rail) {
-  width: calc(388px * var(--cc-ui));
+.chat-model-menu.chat-model-quick:has(.model-agent-rail, .model-account-dropdown) {
+  width: 400px;
+  min-width: 0;
   height: calc(384px * var(--cc-ui));
 }
 .chat-model-search input::-webkit-search-cancel-button { display: none; }
@@ -61,3 +62,15 @@
 .model-agent-rail button:is(:hover, :focus-visible) { background: var(--fill-selected); }
 .model-agent-rail button[aria-pressed="true"] { background: var(--fill-selected-hover); }
 .model-agent-rail span, .model-agent-rail :is(svg,img) { display: block; width: calc(21px * var(--cc-ui)); height: calc(21px * var(--cc-ui)); }
+
+.chat-model-quick-section.model-account-dropdown { padding: var(--sp-8) var(--sp-12); }
+.model-account-dropdown .dd-btn {
+  width: 100%;
+  height: var(--btn-h-lg);
+  gap: var(--sp-6);
+  padding-inline: var(--sp-10);
+}
+.model-account-dropdown .dd-val svg { flex: none; color: var(--cc-text-dim); }
+.model-account-dropdown .dd-menu { max-height: calc(216px * var(--cc-ui)); scrollbar-width: thin; }
+.model-account-dropdown .dd-item { min-height: var(--btn-h-lg); gap: var(--sp-8); white-space: normal; overflow-wrap: anywhere; }
+.model-account-dropdown .dd-item.sel { background: var(--fill-selected); }
