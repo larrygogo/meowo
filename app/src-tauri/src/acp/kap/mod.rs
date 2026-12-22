@@ -20,6 +20,7 @@ use serde_json::{json, Map, Value};
 
 use crate::acp::adapter::PromptInput;
 use crate::acp::failure::{self, Kind};
+use crate::acp::unapplied::{self, Setting};
 use crate::acp::runtime::{
     configure_chat_cmd, exchanged_turns, issue_mcp_token, tail_chars, StderrTail, NO_DEADLINE,
 };
@@ -516,7 +517,7 @@ pub(crate) fn reported_modes(session_id: i64) -> Vec<(String, String)> {
 pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: PromptInput) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
     crate::chat::ensure_journal_for(session_id);
-    sync_stored_options(&session, session_id);
+    sync_stored_options(&session, session_id)?;
 
     if input.attachments.is_empty() {
         if let Some(true) = try_slash_command(&app, &session, session_id, &input.text)? {
@@ -679,7 +680,9 @@ pub(crate) fn takeover(session_id: i64) -> Result<(), String> {
     Ok(())
 }
 
-fn sync_stored_options(session: &KimiKapSession, sid: i64) {
+/// 发消息前把存档里选的模型、思考档、权限、计划写给 Kimi。没写进去时按 [`crate::acp::unapplied`] 的规则
+/// 决定这句话还发不发；以前这里把错误吞掉，消息会照旧交给原来的模型。
+fn sync_stored_options(session: &KimiKapSession, sid: i64) -> Result<(), String> {
     let stored = crate::session_settings::stored_selections_of(sid);
     let cur = session.agent.lock().map(|a| a.clone()).unwrap_or_default();
     let mut patch = Map::new();
@@ -706,15 +709,33 @@ fn sync_stored_options(session: &KimiKapSession, sid: i64) {
             patch.insert("plan_mode".into(), json!(want_plan));
         }
     }
-    if !patch.is_empty() {
-        if let Ok(data) = session
-            .http
-            .post(&format!("/api/v1/sessions/{}/profile", session.kap_session_id), &json!({"agent_config": patch}))
-        {
+    let Some(setting) = patched_setting(&patch) else { return Ok(()) };
+    match session
+        .http
+        .post(&format!("/api/v1/sessions/{}/profile", session.kap_session_id), &json!({"agent_config": patch}))
+    {
+        Ok(data) => {
             if data["agent"].is_object() {
                 sync_agent_state(sid, session, &data["agent"]);
             }
+            Ok(())
         }
+        Err(e) if setting.holds_message() => Err(unapplied::refusal(setting, &e.to_string())),
+        Err(e) => {
+            unapplied::report_effort(sid, "Kimi", &e.to_string());
+            Ok(())
+        }
+    }
+}
+
+/// 几项设置合成一个请求，被拒时一项都没生效：按其中最要紧的一项决定。
+fn patched_setting(patch: &Map<String, Value>) -> Option<Setting> {
+    if patch.contains_key("model") {
+        Some(Setting::Model)
+    } else if patch.contains_key("permission_mode") || patch.contains_key("plan_mode") {
+        Some(Setting::Mode)
+    } else {
+        (!patch.is_empty()).then_some(Setting::Effort)
     }
 }
 
@@ -1117,6 +1138,16 @@ mod tests {
         assert_eq!(state.status, "idle");
         assert_eq!(state.model.as_deref(), Some("k3"));
         assert!(state.plan_mode);
+    }
+
+    #[test]
+    fn rejected_patch_is_judged_by_its_most_important_setting() {
+        let of = |v: Value| patched_setting(v.as_object().unwrap());
+        assert_eq!(of(json!({"thinking": "high", "model": "k3"})), Some(Setting::Model));
+        assert_eq!(of(json!({"thinking": "high", "permission_mode": "manual"})), Some(Setting::Mode));
+        assert_eq!(of(json!({"plan_mode": true})), Some(Setting::Mode));
+        assert_eq!(of(json!({"thinking": "high"})), Some(Setting::Effort));
+        assert_eq!(of(json!({})), None);
     }
 
     #[test]

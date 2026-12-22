@@ -24,6 +24,7 @@ use serde_json::{json, Map, Value};
 
 use super::failure::{self, Kind};
 use super::peer::{AcpError, Incoming, Peer};
+use super::unapplied::Setting;
 
 /// 握手、建会话这类短请求的等待上限。kimi 冷启动（含加载 MCP）实测数秒。
 const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
@@ -1118,6 +1119,23 @@ fn drain(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64) {
             Turn::Closed => return,
             Turn::Finished => owed = None,
             Turn::Deferred(reply) => owed = Some(reply),
+            Turn::Unsent(text) => {
+                // 后面排着的用的是同一份设置，一起扣下：放着不管，下一句会接着用原来的模型发出。
+                // 先扣下再改回等待，界面看到空闲时队列已经暂停，不会自动续发。
+                let mut texts = vec![text];
+                texts.extend(take_pending(session));
+                hold_back(session, session_id, texts);
+                crate::prompt_queue::pause(app, session_id);
+                match owed.take() {
+                    Some(reply) => finish(app, session_id, &reply),
+                    None => {
+                        if let Ok(store) = crate::open_store(&crate::db_path()) {
+                            let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Waiting, crate::now_ms());
+                        }
+                        crate::watch::emit_board_changed(app, "acp-prompt-unsent");
+                    }
+                }
+            }
         }
     }
 }
@@ -1138,6 +1156,8 @@ enum Turn {
     Finished,
     /// 后面还排着，先不收尾（带着这回合的回复，排空时补收尾用）。
     Deferred(String),
+    /// 设置没写进去，这句话没有交给 Agent。
+    Unsent(String),
 }
 
 /// 回合收尾：会话写成等待、记下最后的回复。
@@ -1161,6 +1181,14 @@ fn run_turn(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64, 
     if let Ok(store) = crate::open_store(&crate::db_path()) {
         let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Running, crate::now_ms());
     }
+    // 先写设置再记日志：没写进去这句就不发，对话里不能留一条看起来已经发出的消息。
+    if let Err((setting, e)) = apply_selections(session, session_id) {
+        // 进程断开由 Closed 报原因，这里只把话退回去。
+        if e != AcpError::Closed {
+            super::unapplied::report_refusal(session_id, setting, &error_words(&e));
+        }
+        return Turn::Unsent(text);
+    }
     if let Ok(mut reply) = session.reply.lock() {
         reply.clear();
     }
@@ -1170,7 +1198,6 @@ fn run_turn(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64, 
         .map(|mut j| j.begin_prompt(&text, crate::now_ms()))
         .unwrap_or_default();
     crate::journal::write_outs(app, session_id, outs);
-    apply_selections(session, session_id);
     let params = json!({
         "sessionId": session.acp_session_id,
         "prompt": [{"type": "text", "text": text}],
@@ -1463,7 +1490,7 @@ fn on_closed(app: &tauri::AppHandle, broker: &crate::pty::PtyBroker, sid: i64, p
 
 /// 整条消息是一条斜杠命令、且这家声明对话里不给用：返回命令名（带参数也算）。
 /// 下一条消息发出前，把存档里选的模型、思考档、计划写给 Agent（与 Agent 当前值相同的不写）。
-/// 写不进去的照实提示，这一轮按 Agent 原来的设置发出（选择留着，不拦这句话）。
+/// 写不进去时按 [`super::unapplied`] 的规则决定这句话还发不发（选择留着，下一句再试）。
 fn prefer_gateway_models(
     config: &mut Vec<Value>,
     models: &Value,
@@ -1490,10 +1517,11 @@ fn selection_state(session: &AcpSession) -> (Vec<Value>, Value, bool) {
     (config, models, gateway)
 }
 
-fn apply_selections(session: &AcpSession, sid: i64) {
+fn apply_selections(session: &AcpSession, sid: i64) -> Result<(), (Setting, AcpError)> {
     let selections = crate::session_settings::stored_selections_of(sid);
     let (config, models, gateway) = selection_state(session);
-    for (want, label) in pending_writes(&config, &models, &selections, session.plan_option, gateway) {
+    let writes = pending_writes(&config, &models, &selections, session.plan_option, gateway).into_iter().map(|(want, setting)| (setting, want));
+    let write = |want: Write| {
         let result = match &want {
             Write::Config { id, value } => session
                 .peer
@@ -1520,16 +1548,36 @@ fn apply_selections(session: &AcpSession, sid: i64) {
                     }
                 }),
         };
-        if let Err(e) = result {
-            failure::report(
-                sid,
-                failure::classify(&e.to_string()),
-                format!("{} 没接受{label}的设置，这一轮按原来的设置发出：{e}", session.name),
-                Some(error_words(&e)),
-            );
+        if matches!(result, Err(AcpError::Timeout)) {
+            forget_current(session, &want);
+        }
+        result
+    };
+    let written = super::unapplied::write_all(writes, write, |e| super::unapplied::report_effort(sid, session.name, &error_words(&e)));
+    refresh_options(session, sid);
+    written
+}
+
+/// 超时的写入可能稍后才生效，Agent 的当前值已经说不准：清掉，下一句一定重写一次。
+fn forget_current(session: &AcpSession, want: &Write) {
+    match want {
+        Write::Config { id, .. } => {
+            if let Ok(mut config) = session.config.lock() {
+                forget_option(&mut config, id);
+            }
+        }
+        Write::Model(_) => {
+            if let Ok(mut current) = session.current_model.lock() {
+                *current = Some(String::new());
+            }
         }
     }
-    refresh_options(session, sid);
+}
+
+fn forget_option(config: &mut [Value], id: &str) {
+    if let Some(option) = config.iter_mut().find(|option| option["id"] == id) {
+        option["currentValue"] = Value::Null;
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -1540,33 +1588,33 @@ enum Write {
     Model(String),
 }
 
-/// 存档与 Agent 当前值的差：要写的项和它在提示里的叫法。存的值不在 Agent 报的可选值里就不写。
+/// 存档与 Agent 当前值的差：要写的项和它是哪一项设置。存的值不在 Agent 报的可选值里就不写。
 fn pending_writes(
     config: &[Value],
     models_state: &Value,
     selections: &HashMap<String, String>,
     plan_option: Option<&str>,
     gateway: bool,
-) -> Vec<(Write, &'static str)> {
+) -> Vec<(Write, Setting)> {
     use super::options::{config_option, select_choices};
     let mut out = Vec::new();
-    let mut config_write = |category: &str, wanted: Option<&String>, label: &'static str| {
+    let mut config_write = |category: &str, wanted: Option<&String>, setting: Setting| {
         let Some(option) = config_option(config, category) else { return false };
         if let Some(wanted) = wanted {
             let offered = select_choices(option).iter().any(|(value, _)| value == wanted);
             if offered && option["currentValue"].as_str() != Some(wanted.as_str()) {
                 let id = option["id"].as_str().unwrap_or(category).to_string();
-                out.push((Write::Config { id, value: wanted.clone() }, label));
+                out.push((Write::Config { id, value: wanted.clone() }, setting));
             }
         }
         true
     };
     let variant = gateway.then(|| super::agy_gateway::selected_variant(models_state, selections)).flatten();
     let model = variant.as_ref().or_else(|| selections.get("model"));
-    let has_model_config = config_write("model", model, "模型");
-    config_write("thought_level", selections.get("effort"), "思考档");
+    let has_model_config = config_write("model", model, Setting::Model);
+    config_write("thought_level", selections.get("effort"), Setting::Effort);
     if let Some(option) = plan_option {
-        config_write("mode", selections.get(option), "计划");
+        config_write("mode", selections.get(option), Setting::Mode);
     }
     if !has_model_config {
         if let Some(model) = model {
@@ -1574,7 +1622,7 @@ fn pending_writes(
                 .as_array()
                 .is_some_and(|list| list.iter().any(|m| m["modelId"] == model.as_str()));
             if offered && models_state["currentModelId"].as_str() != Some(model.as_str()) {
-                out.push((Write::Model(model.clone()), "模型"));
+                out.push((Write::Model(model.clone()), Setting::Model));
             }
         }
     }
@@ -2188,6 +2236,18 @@ mod tests {
         assert!(outs.iter().any(|o| matches!(&o.body, meowo_protocol::journal::JournalBody::Status { text, .. } if text == "Service Unavailable")));
         assert!(matches!(outs.last().unwrap().body, meowo_protocol::journal::JournalBody::Turn { state: JournalTurnState::Failed, .. }));
         assert!(!journal.in_self_turn(), "收完不再挡着排队的话");
+    }
+
+    /// 切模型超时后换回原来的：当前值已经说不准，必须重写一次，不能当成没变化直接发。
+    #[test]
+    fn going_back_after_a_timed_out_switch_is_written_again() {
+        let mut config = vec![json!({"id": "model", "category": "model", "currentValue": "a",
+            "options": [{"value": "a", "name": "A"}, {"value": "b", "name": "B"}]})];
+        let back = HashMap::from([("model".to_string(), "a".to_string())]);
+        assert!(pending_writes(&config, &Value::Null, &back, None, false).is_empty());
+        forget_option(&mut config, "model");
+        let writes = pending_writes(&config, &Value::Null, &back, None, false);
+        assert_eq!(writes, vec![(Write::Config { id: "model".into(), value: "a".into() }, Setting::Model)]);
     }
 
     /// 对话界面宿主：cwd 是虚拟工作区的中枢目录时，new/load/resume/fork 都带 additionalDirectories；

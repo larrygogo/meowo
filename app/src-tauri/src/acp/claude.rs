@@ -27,6 +27,8 @@ use std::time::Duration;
 use meowo_protocol::broker::{ApprovalDecision, ApprovalRequest};
 use serde_json::{json, Value};
 
+use super::unapplied::Setting;
+
 mod coordinator;
 mod files;
 mod guard;
@@ -890,7 +892,7 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapt
             return Err("delegation/locked".into());
         }
     } else if session.coordinator.as_ref().map(|channel| channel.can_configure(session_id)).transpose()?.unwrap_or(true) {
-        apply_selections(&session, session_id);
+        apply_selections(&session, session_id)?;
     }
     let uuid = new_uuid()?;
     let mut journal = session.journal.lock().map_err(|error| error.to_string())?;
@@ -979,47 +981,55 @@ fn launched_model(argv: &[String]) -> HashMap<String, String> {
 
 /// 存档里选的模型、思考档与已写给 Claude 的不同：发消息前用控制请求写过去（`set_model`、
 /// `apply_flag_settings{effortLevel}`，Claude 2.1.334 实测，agents/probes/claude-set-model-effort.jsonl）。
-/// 写不进去的照实提示，这一句照常发出（选择留着，下一句再试）。
-fn apply_selections(session: &ClaudeSession, sid: i64) {
+/// 模型写不进去就返回错误、这句话不发（规则见 [`super::unapplied`]）；选择留着，下一句再试。
+fn apply_selections(session: &ClaudeSession, sid: i64) -> Result<(), String> {
     let mut selections = crate::session_settings::stored_selections_of(sid);
     match super::options::turn_effort(sid, selections.get("model").map(String::as_str), selections.get("effort").map(String::as_str)) {
         Some(level) => { selections.insert("effort".into(), level); }
         None => { selections.remove("effort"); }
     }
     let applied = session.applied.lock().map(|a| a.clone()).unwrap_or_default();
-    for (key, request, label) in claude_writes(&selections, &applied) {
-        match session.control(request, Some(Duration::from_secs(10))) {
-            Ok(_) => {
-                if let Ok(mut applied) = session.applied.lock() {
-                    if let Some(value) = selections.get(key) {
-                        applied.insert(key.to_string(), value.clone());
-                    } else {
-                        applied.remove(key);
-                    }
-                }
+    let writes = claude_writes(&selections, &applied).into_iter().map(|(key, request, setting)| (setting, (key, request)));
+    super::unapplied::write_all(
+        writes,
+        |(key, request)| {
+            let written = session.control(request, Some(SETTING_TIMEOUT)).map(|_| ());
+            if let Ok(mut applied) = session.applied.lock() {
+                record_write(&mut applied, key, selections.get(key), written.is_ok());
             }
-            Err(e) => {
-                let kind = super::failure::classify(&e);
-                super::failure::report(sid, kind, format!("Claude 没接受{label}的设置，这一句按原来的设置发出"), Some(e));
-            }
-        }
+            written
+        },
+        |e| super::unapplied::report_effort(sid, "Claude", &e),
+    )
+    .map_err(|(setting, e)| super::unapplied::refusal(setting, &e))
+}
+
+/// `set_model` 会先向服务商发一次校验请求（2.1.353 实测），慢的中转要好几秒；没等到就不发这句话，所以放宽。
+const SETTING_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// 记下写给 Claude 的值。没成功的一律忘掉旧值：超时的那次可能稍后才生效，还当成旧值的话，用户换回原来的
+/// 模型时会以为没有变化、不再写，消息就发给了刚才那个模型。
+fn record_write(applied: &mut HashMap<String, String>, key: &str, value: Option<&String>, written: bool) {
+    match value.filter(|_| written) {
+        Some(value) => { applied.insert(key.to_string(), value.clone()); }
+        None => { applied.remove(key); }
     }
 }
 
-/// 要写的控制请求：(存档键, 请求, 提示里的叫法)。
+/// 要写的控制请求：(存档键, 请求, 是哪一项设置)。
 pub(crate) fn claude_writes(
     selections: &HashMap<String, String>,
     applied: &HashMap<String, String>,
-) -> Vec<(&'static str, Value, &'static str)> {
+) -> Vec<(&'static str, Value, Setting)> {
     let mut out = Vec::new();
     let changed = |key: &str| selections.get(key).filter(|v| applied.get(key) != Some(*v));
     if let Some(model) = changed("model") {
-        out.push(("model", json!({"subtype": "set_model", "model": model}), "模型"));
+        out.push(("model", json!({"subtype": "set_model", "model": model}), Setting::Model));
     }
     // Claude Code 2.1.352 实测 set_model 会沿用上次写入的档位，显式发 null 才恢复模型默认值。
     let effort = selections.get("effort");
     if effort != applied.get("effort") {
-        out.push(("effort", json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": effort}}), "思考档"));
+        out.push(("effort", json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": effort}}), Setting::Effort));
     }
     out
 }
@@ -1047,6 +1057,16 @@ mod option_tests {
         assert_eq!(writes.len(), 1);
         assert_eq!(writes[0].1, json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "low"}}));
         assert_eq!(launched_model(&["claude".into(), "--model".into(), "opus".into()]).get("model").map(String::as_str), Some("opus"));
+    }
+
+    #[test]
+    fn going_back_to_the_old_model_after_a_failed_switch_is_written_again() {
+        let old = HashMap::from([("model".to_string(), "opus".to_string())]);
+        let mut applied = old.clone();
+        record_write(&mut applied, "model", Some(&"sonnet".to_string()), false);
+        assert_eq!(claude_writes(&old, &applied)[0].1["model"], "opus");
+        record_write(&mut applied, "model", old.get("model"), true);
+        assert!(claude_writes(&old, &applied).is_empty());
     }
 
     #[test]

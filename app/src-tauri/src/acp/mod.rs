@@ -28,6 +28,7 @@ pub mod failure;
 pub mod peer;
 pub mod requests;
 pub(crate) mod agy_gateway;
+mod unapplied;
 pub mod session;
 pub mod title;
 
