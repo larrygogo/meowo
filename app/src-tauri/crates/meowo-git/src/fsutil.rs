@@ -123,22 +123,67 @@ pub(crate) fn read_text_prefix(
     Ok(Some(truncated))
 }
 
+/// 手机直接读文件，桌面先预检。两边都要排除没有 NUL 的二进制、PDF 源码和无法解码的数据。
+/// 常见的 UTF-8 文本在预检时只借用缓冲区。
+fn preview_text(bytes: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
+    if bytes.starts_with(b"%PDF-") || bytes.iter().any(|b| matches!(b, 0..=7 | 14..=26 | 28..=31 | 127)) {
+        return None;
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return Some(text.into());
+    }
+    let text = decode_text_bytes(bytes);
+    (!text.contains('\u{fffd}')).then(|| text.into())
+}
+
 fn read_file_text_blocking(cwd: &str, rel: &str) -> Result<FileTextDto, String> {
     let path = resolve_inside(cwd, rel)?;
     let mut bytes = Vec::new();
-    let text = read_text_prefix(&path, MAX_FILE_BYTES, false, &mut bytes)
-        .map_err(|e| format!("无法读取文件：{e}"))?
-        .filter(|_| !bytes.contains(&0));
+    let truncated = read_text_prefix(&path, MAX_FILE_BYTES, false, &mut bytes)
+        .map_err(|e| format!("无法读取文件：{e}"))?;
+    let text = truncated.and_then(|_| preview_text(&bytes));
     Ok(FileTextDto {
         rel_path: rel.to_string(),
-        text: if text.is_some() { decode_text_bytes(&bytes) } else { String::new() },
-        truncated: text.unwrap_or(false),
+        truncated: text.is_some() && truncated.unwrap_or(false),
         binary: text.is_none(),
+        text: text.unwrap_or_default().into_owned(),
     })
 }
 
 /// 图片预览上限：base64 后随 IPC 进 WebView，8MB 原图 ≈ 11MB 字符串，再大就该用外部应用看了。
 const IMAGE_PREVIEW_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+/// 只在桌面用户点对话链接时检查。复用文件页的目录边界、读取上限和图片格式，不把文件内容传给对话页。
+pub async fn can_preview_file(cwd: String, rel: String) -> bool {
+    tauri::async_runtime::spawn_blocking(move || can_preview_file_blocking(&cwd, &rel))
+        .await
+        .unwrap_or(false)
+}
+
+fn can_preview_file_blocking(cwd: &str, rel: &str) -> bool {
+    let Ok(path) = resolve_inside(cwd, rel) else { return false };
+    let mut bytes = Vec::new();
+    if let Some(mime) = image_mime(rel) {
+        use std::io::Read;
+        // 文件页按扩展名选择图片解码方式，文件头不匹配或图片过大时直接定位原文件。
+        let Ok(meta) = path.metadata() else { return false };
+        if !meta.is_file() || meta.len() > IMAGE_PREVIEW_MAX_BYTES {
+            return false;
+        }
+        let Ok(file) = std::fs::File::open(&path) else { return false };
+        if file.take(BINARY_SNIFF_BYTES as u64).read_to_end(&mut bytes).is_err() {
+            return false;
+        }
+        return if mime == "image/svg+xml" {
+            meowo_agent::images::sniff_image(&bytes) == Some("svg")
+        } else {
+            image::guess_format(&bytes).is_ok_and(|format| format.to_mime_type() == mime)
+        };
+    }
+
+    matches!(read_text_prefix(&path, MAX_FILE_BYTES, false, &mut bytes), Ok(Some(_)))
+        && preview_text(&bytes).is_some()
+}
 
 /// 「文件」页签的图片预览：按扩展名识别格式，读盘转 data URL（CSP 已放行 img-src data:；
 /// 不走 asset 协议——其 scope 只覆盖图片缓存目录，项目文件不该为预览开全盘白名单）。
@@ -182,7 +227,7 @@ fn read_image_preview_blocking(cwd: &str, rel: &str) -> Result<ImagePreviewDto, 
 /// 扩展名 → 预览 MIME。SVG 预览前先栅格化成 PNG（见 read_image_preview_blocking）。
 fn image_mime(rel: &str) -> Option<&'static str> {
     let name = rel.rsplit('/').next()?;
-    let ext = name.rsplit('.').next()?.to_lowercase();
+    let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
     Some(match ext.as_str() {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
@@ -604,6 +649,53 @@ mod tests {
         #[cfg(not(target_os = "windows"))]
         let mut noop = std::process::Command::new("true");
         assert!(spawn_detached(&mut noop).is_ok());
+    }
+
+    #[test]
+    fn chat_preview_uses_content_for_text_and_unknown_files() {
+        let tmp = TempDir::new();
+        let check = |name: &str, data: &[u8], expected: bool| {
+            std::fs::write(tmp.0.join(name), data).unwrap();
+            assert_eq!(can_preview_file_blocking(tmp.path(), name), expected, "{name}");
+            // 手机直接读文件，和桌面预检应给出相同结果，不能把压缩流或 PDF 源码传给文本预览。
+            let file = read_file_text_blocking(tmp.path(), name).unwrap();
+            assert_eq!(!file.binary, expected, "{name}");
+            if !expected { assert!(file.text.is_empty()); }
+        };
+        check("README", "使用说明\n".as_bytes(), true);
+        check("config.newformat", b"enabled=true\n", true);
+        check("empty", b"", true);
+        check("gbk.txt", &[0xd6, 0xd0, 0xce, 0xc4], true);
+        check("blob", b"some\0payload", false);
+        check("binary.txt", b"\x01\x02\x03\x04\x05", false);
+        check("other", b"%PDF-1.6\n1 0 obj\n", false);
+        check("report.docx", b"PK\x03\x04\x14\0", false);
+        check("recording.mp4", b"\0\0\0\x20ftypisom", false);
+        check("photo.png", b"MZ\0\0", false);
+        check("renamed.md", b"\xff\xff\xff\xff", false);
+        let mut late_binary = vec![b'a'; BINARY_SNIFF_BYTES + 2];
+        late_binary.push(0);
+        check("late.cs", &late_binary, false);
+        assert!(!can_preview_file_blocking(tmp.path(), "."));
+        assert!(!can_preview_file_blocking(tmp.path(), "missing"));
+        std::fs::create_dir(tmp.0.join("child")).unwrap();
+        assert!(!can_preview_file_blocking(tmp.0.join("child").to_str().unwrap(), "../README"));
+    }
+
+    #[test]
+    fn chat_preview_respects_image_format_and_size() {
+        let tmp = TempDir::new();
+        let png = tmp.0.join("test.PNG");
+        image::RgbaImage::new(1, 1).save(&png).unwrap();
+        assert!(can_preview_file_blocking(tmp.path(), "test.PNG"));
+        std::fs::copy(&png, tmp.0.join("test.jpg")).unwrap();
+        assert!(!can_preview_file_blocking(tmp.path(), "test.jpg"));
+        std::fs::File::options().write(true).open(png).unwrap().set_len(IMAGE_PREVIEW_MAX_BYTES + 1).unwrap();
+        assert!(!can_preview_file_blocking(tmp.path(), "test.PNG"));
+        std::fs::write(tmp.0.join("icon.svg"), br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#).unwrap();
+        assert!(can_preview_file_blocking(tmp.path(), "icon.svg"));
+        std::fs::write(tmp.0.join("icon.svg"), b"<html>Not found</html>").unwrap();
+        assert!(!can_preview_file_blocking(tmp.path(), "icon.svg"));
     }
 
     #[test]

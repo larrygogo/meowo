@@ -25,7 +25,8 @@ export function ContextMenu({ x, y, items, onClose }: {
       left: Math.max(pad, Math.min(x, window.innerWidth - el.offsetWidth - pad)),
       top: Math.max(pad, Math.min(y, window.innerHeight - el.offsetHeight - pad)),
     });
-  }, [x, y]);
+  // 预览能力和打开方式异步返回，菜单增高后还要避开窗口底边。
+  }, [x, y, items.length]);
   // 关闭语义走 useDismissable（P2-6，与 CardContextMenu 同一组选项）：点外用 click 捕获段并拦下
   // （不穿透到下层行）、他处右键只关不拦、Esc（登记 Esc 层）/ 窗口失焦 / 菜单外滚动关闭。
   useDismissable(ref, {
