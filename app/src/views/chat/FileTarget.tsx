@@ -4,7 +4,7 @@ import { revealTerminalPath } from "../../api";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import { Icon } from "../../icons/Icon";
-import { icFolderOpen } from "../../icons/glyphs";
+import { icExternal, icFolderOpen } from "../../icons/glyphs";
 import { icCopy, icFile, icImage } from "../../icons/glyphs.chat";
 import { remoteUi } from "../../remoteMode";
 import { ContextMenu, type ContextMenuItem } from "../ContextMenu";
@@ -18,7 +18,7 @@ import { absolutePath, isAbsolute, RevealFileContext, type RevealFile } from "./
 type TargetProps = {
   path: string;
   line?: number | null;
-  appearance?: "markdown" | "code" | "tool";
+  appearance?: "markdown" | "code" | "tool" | "attachment";
   children: ReactNode;
 };
 
@@ -32,6 +32,10 @@ function plain({ appearance, children }: TargetProps) {
 export function FileTarget(props: TargetProps) {
   const reveal = useContext(RevealFileContext);
   const cwd = useContext(ChatCwdContext);
+  // 历史附件始终保留卡片，不为每条历史消息探测磁盘。手机不提供主机上的附件操作。
+  if (props.appearance === "attachment") return remoteUi()
+    ? <div className="chat-user-file">{props.children}</div>
+    : <FileLink {...props} reveal={reveal} cwd="" />;
   const absolute = isAbsolute(props.path);
   if (!props.path || (!absolute && !cwd)) return plain(props);
   const link = { ...props, reveal, cwd: absolute ? "" : cwd! };
@@ -71,18 +75,21 @@ function FileLink({ reveal, cwd, path, line = null, appearance = "tool", childre
     open();
   };
   const tip = remoteUi() ? (previewAsImage(path, line) ? t.chat.sentImageOpen : t.chat.previewFile)
-    : reveal?.inPanel(path) ? t.chat.previewOrReveal : t.chat.codeRevealPath;
+    : reveal ? t.chat.scmOpenFile : t.chat.codeRevealPath;
   // 不给本地路径挂 href，避免中键或 Ctrl+点击让 webview 导航离开对话。
-  const Tag = appearance === "code" ? "code" : "a";
+  const card = appearance === "attachment";
+  const Tag = card ? "button" : appearance === "code" ? "code" : "a";
+  const classes = { code: "chat-md-link-code", markdown: "chat-md-file-link", tool: "chat-file-link", attachment: "chat-user-file" };
   return (
     <>
       <Tag
-        ref={(node) => { ref.current = node; }}
-        className={appearance === "code" ? "chat-md-link-code" : appearance === "markdown" ? "chat-md-file-link" : "chat-file-link"}
-        role="link"
+        ref={(node: HTMLElement | null) => { ref.current = node; }}
+        className={classes[appearance]}
+        type={card ? "button" : undefined}
+        role={card ? undefined : "link"}
         tabIndex={0}
         data-tip={tip}
-        aria-description={tip + " " + path}
+        aria-description={card ? tip : tip + " " + path}
         onClick={activate}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") activate(event);
@@ -93,10 +100,10 @@ function FileLink({ reveal, cwd, path, line = null, appearance = "tool", childre
           const rect = event.currentTarget.getBoundingClientRect();
           setMenu(event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : { x: rect.left, y: rect.bottom });
         }}
-      >{appearance !== "tool" && <LinkIcon path={path} />}{children}</Tag>
+      >{(appearance === "code" || appearance === "markdown") && <LinkIcon path={path} />}{children}</Tag>
       {menu && createPortal(
         <FileLinkMenu key={path} {...menu} path={path} reveal={reveal} image={previewAsImage(path, line)}
-          onClose={() => setMenu(null)} onOpen={open} onShow={showInFolder}
+          onClose={() => setMenu(null)} onOpen={() => void reveal?.open(path, line, "preview")} onShow={showInFolder}
           onCopy={() => void copyPlainText(/^~[\\/]/.test(path) ? path : absolutePath(path, cwd)).then((ok) => setFailed(ok ? null : t.chat.copyFailed))} />,
         document.body,
       )}
@@ -127,7 +134,13 @@ function FileLinkMenu({ path, image, reveal, x, y, onClose, onCopy, onShow, onOp
   const items: ContextMenuItem[] = [
     { key: "copy", label: t.chat.diffCopyPath, icon: <Icon glyph={icCopy} size={14} />, onSelect: onCopy },
   ];
-  if (!remoteUi()) items.push({ key: "show", label: t.chat.diffReveal, icon: <Icon glyph={icFolderOpen} size={14} />, onSelect: onShow });
+  if (!remoteUi()) {
+    if (reveal?.canPreview) items.push({
+      key: "locate", label: t.chat.showInMeowo, icon: <Icon glyph={icFolderOpen} size={14} />,
+      onSelect: () => void reveal.open(path, null, "locate"),
+    });
+    items.push({ key: "show", label: t.chat.showInSystemFiles, icon: <Icon glyph={icExternal} size={14} />, onSelect: onShow });
+  }
   if (supported) items.push({ key: "preview", label: t.chat.previewFile, icon: <Icon glyph={image ? icImage : icFile} size={14} />, onSelect: onOpen });
   return <ContextMenu x={x} y={y} items={items} onClose={onClose} />;
 }

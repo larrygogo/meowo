@@ -33,6 +33,22 @@ const actions = {
 } satisfies PanelActions;
 
 describe("桌面侧栏与手机面板共用一个会话模型", () => {
+  it("桌面在临时目录定位后清掉请求仍留在该目录，能切回项目", () => {
+    const onSelectRoot = vi.fn();
+    const model = testPanelModel({ cwd: "C:/repo", onSelectRoot });
+    const state = { tabs: [{ key: "f", type: "files" as const }], active: "f", visible: true, expanded: false };
+    const reveal = { tab: "files" as const, path: "D:/tmp/run.zip", externalRoot: "D:/tmp", selectOnly: true, nonce: 11 };
+    const props = { model, actions, shells: new Map(), panes: new Map(), width: 420 };
+    const view = render(<SidePanel {...props} state={{ ...state, reveal }} />);
+    expect(screen.getByTestId("files").dataset).toMatchObject({ cwd: "D:/tmp", rel: "run.zip" });
+    view.rerender(<SidePanel {...props} state={state} />);
+    expect(screen.getByTestId("files").dataset.cwd).toBe("D:/tmp");
+    expect(onSelectRoot).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /选择要浏览的目录/ }));
+    fireEvent.click(screen.getByRole("option", { name: "repo" }));
+    expect(screen.getByTestId("files").dataset.cwd).toBe("C:/repo");
+  });
+
   it("手机点文件链接先切到正确的目录，再把相对路径与行号交给文件页", () => {
     const onSelectRoot = vi.fn();
     const model = testPanelModel({ cwd: "C:/repo", summary, repos, selectedRoot: "C:/repo", onSelectRoot });

@@ -5874,7 +5874,8 @@ html.agent-bar-host, html.agent-bar-host body, html.agent-bar-host #root { backg
 .chat-files { flex: 1; min-height: 0; display: flex; }
 .chat-files-browse, .chat-files-preview { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .chat-files.has-selection > .chat-files-browse { display: none; }
-.chat-files .chat-diff-tree-file.is-selected { color: var(--cc-text); background: var(--fill-selected); }
+.chat-files .chat-diff-tree-file.is-selected,
+.chat-files .chat-diff-tree-dir.is-selected { color: var(--cc-text); background: var(--fill-selected); }
 .chat-files:not(.has-selection) > .chat-files-preview { display: none; }
 /* 文件页头：工作区名 + 刷新文件树 + 文件树位置（位置只在并排时有意义）。 */
 .chat-files-head { flex: 0 0 auto; display: flex; align-items: center; gap: var(--sp-6); padding: var(--sp-6) var(--sp-8) 0 var(--sp-12); color: var(--cc-text-dim); font-size: var(--text-xs); }

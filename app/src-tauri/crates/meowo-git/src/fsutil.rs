@@ -243,6 +243,10 @@ fn image_mime(rel: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod editor_tests;
+mod chat_link;
+pub use chat_link::open_chat_file;
+#[cfg(test)]
+use chat_link::open_chat_file_blocking;
 mod entry;
 mod editor;
 pub use editor::{open_workspace_text, read_workspace_page, save_workspace_pages};
@@ -649,6 +653,34 @@ mod tests {
         #[cfg(not(target_os = "windows"))]
         let mut noop = std::process::Command::new("true");
         assert!(spawn_detached(&mut noop).is_ok());
+    }
+
+    #[test]
+    fn chat_link_opens_documents_or_returns_the_original_file_for_meowo() {
+        let dir = TempDir::new();
+        std::fs::create_dir(dir.0.join("repo")).unwrap();
+        let repo = dir.0.join("repo");
+        let cwd = repo.to_str().unwrap();
+        for name in ["截图 1.PNG", "report.pdf", "表格.xlsx", "movie.mp4"] {
+            let file = dir.0.join(name);
+            std::fs::write(&file, b"test").unwrap();
+            let link = format!("../{name}");
+            let opened = open_chat_file_blocking(cwd, &link, true, |_| true).unwrap();
+            assert_eq!(opened, None, "{name}");
+            let failed = open_chat_file_blocking(cwd, &link, true, |_| false).unwrap();
+            assert_eq!(failed.as_deref(), file.to_str());
+            let explicit = open_chat_file_blocking(cwd, &link, false, |_| panic!()).unwrap();
+            assert_eq!(explicit, failed);
+        }
+        for name in ["setup.exe", "notes.png.cmd", "run.js", "test.ps1", "fake.pdf.lnk", "a.url", "main.ts", "raw"] {
+            let file = repo.join(name);
+            std::fs::write(&file, b"test").unwrap();
+            let local = open_chat_file_blocking(cwd, name, true, |_| panic!("{name}")).unwrap();
+            assert_eq!(local.as_deref(), file.to_str());
+        }
+        std::fs::create_dir(repo.join("folder.jpg")).unwrap();
+        assert!(open_chat_file_blocking(cwd, "folder.jpg", true, |_| panic!()).unwrap().is_some());
+        assert!(open_chat_file_blocking(cwd, "missing.png", true, |_| panic!()).is_err());
     }
 
     #[test]
