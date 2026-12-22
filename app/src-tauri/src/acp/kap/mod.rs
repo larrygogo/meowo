@@ -95,6 +95,8 @@ struct KimiKapSession {
     journal: Mutex<KimiJournal>,
     open_interactions: Mutex<HashMap<String, String>>,
     prompt_seq: AtomicU64,
+    /// 等原生线程回显的、带有前文的那一句。
+    context_prompt: Mutex<Option<String>>,
     titled: crate::acp::title::TitleGate,
 }
 
@@ -319,6 +321,7 @@ fn register(
         journal: Mutex::new(KimiJournal::new()),
         open_interactions: Mutex::default(),
         prompt_seq: AtomicU64::new(0),
+        context_prompt: Mutex::new(None),
         titled: crate::acp::title::TitleGate::new(titled),
     });
 
@@ -533,6 +536,11 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: PromptInput)
     let busy = session.is_busy();
     let seq = session.prompt_seq.fetch_add(1, Ordering::Relaxed) + 1;
     let prompt_id = format!("meowo-{}-{seq}", crate::now_ms());
+    if input.context.is_some() {
+        if let Ok(mut pending) = session.context_prompt.lock() {
+            *pending = Some(prompt_id.clone());
+        }
+    }
 
     if let Ok(store) = crate::open_store(&crate::db_path()) {
         let now = crate::now_ms();
@@ -891,6 +899,15 @@ fn on_ws_frame(app: &tauri::AppHandle, sid: i64, session: &Arc<KimiKapSession>, 
         "turn.started" | "turn.ended" | "turn.updated" | "item.started" | "item.updated" | "item.ended"
         | "item.delta" | "notice" | "task" => {
             let at = crate::now_ms();
+            // 只认原生 user_message 的回显，不以本地乐观写入或排队成功为准。
+            if matches!(kind, "item.started" | "item.ended") && frame["item"]["type"] == "user_message" {
+                let accepted = session.context_prompt.lock().is_ok_and(|mut pending| {
+                    pending.take_if(|id| frame["item"]["prompt_ids"].as_array().is_some_and(|ids| ids.iter().any(|p| p == id.as_str()))).is_some()
+                });
+                if accepted {
+                    super::handoff_context::recorded(sid, &session.kap_session_id);
+                }
+            }
             let (outs, err_msg, reply) = match session.journal.lock() {
                 Ok(mut j) => {
                     let (outs, err) = j.on_frame(frame, at);

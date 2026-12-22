@@ -926,7 +926,7 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapt
     }
     // 消息里用 `$名字` 点到的技能：带上技能条目，codex 才按技能执行（只认 skills/list 报过的）。
     if let (false, None, Ok(skills), Some(items)) = (coordinating || input.is_delegation(), &session.worker_policy, session.skills.lock(), params["input"].as_array_mut()) {
-        for (name, path) in super::commands::mentioned_skills(&text_body, &skills) {
+        for (name, path) in super::commands::mentioned_skills(&input.text, &skills) {
             items.push(json!({"type": "skill", "name": name, "path": path}));
         }
     }
@@ -991,6 +991,9 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapt
         }
     };
     if let Some(turn) = reply["turn"]["id"].as_str() {
+        if input.context.is_some() && !coordinating {
+            super::handoff_context::recorded(session_id, &session.thread_id);
+        }
         if let Ok(mut t) = session.turn_id.lock() {
             *t = Some(turn.to_string());
         }

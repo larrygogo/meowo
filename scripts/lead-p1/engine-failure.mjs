@@ -9,7 +9,7 @@ import { desktop, poll } from './runtime.mjs'
 
 const [root,output] = process.argv.slice(2)
 const BOX = 'textarea[aria-label="发送消息给 Agent"]'
-const DRAFT = '写了一半的草稿'
+const DRAFT = '/src/chat.ts 这个文件现在在哪里？QX-7'
 const rows = []
 let dir
 const log = e=>{ console.log(JSON.stringify(e).slice(0,420)); if (dir) appendFileSync(join(dir,'events.jsonl'),JSON.stringify(e)+'\n') }
@@ -69,7 +69,7 @@ await desktop(root,output,onModel,async ({ipc,page,shot,home,out,cwd})=>{
   assert.equal(await box(),DRAFT,'切换后草稿丢了')
   assert.equal(JSON.parse(row().launch_args).permission,'default')
   await page.click('发送','.chat-send-button:not([aria-disabled="true"])')
-  await poll(()=>rows.some(r=>r.path==='/v1/messages' && r.marks.includes('QX-1') && r.marks.includes('QX-2')),'context reached Claude',25000)
+  await poll(()=>rows.some(r=>r.path==='/v1/messages' && r.marks.includes('QX-7') && r.marks.includes('QX-1') && r.marks.includes('QX-2')),'context reached Claude',25000)
   await idle()
   assert.equal(sessions().length,1)
   log({step:'PASS'}); db.close()

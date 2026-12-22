@@ -66,7 +66,7 @@ await desktop(root,output,onModel,async ({ipc,page,shot,home,out,cwd,reboot})=>{
   assert.equal(third.count['QX-1'],second.count['QX-1'],'前文被重复带上')
   assert.ok(!('__meowo_handoff' in args()),'前文标记没有清掉')
 
-  // 换到 Kimi，第一句被服务端拒绝：下一句还要带前文。
+  // 请求被模型服务拒绝，但 Kimi 已把这句收进原生历史。下一句只应看到一份前文。
   await move('claude','kimi')
   assert.equal(args().permission,'manual')
   refuse = r=>r.engine==='kimi' && !r.count['QX-5']
@@ -76,7 +76,7 @@ await desktop(root,output,onModel,async ({ipc,page,shot,home,out,cwd,reboot})=>{
   await idle()
   const fifth = await say('第五句 QX-5','QX-5')
   assert.equal(fifth.engine,'kimi')
-  for (const mark of ['QX-1','QX-2','QX-3']) assert.ok(fifth.count[mark],mark+' 没有交给 Kimi')
+  for (const mark of ['QX-1','QX-2','QX-3']) assert.equal(fifth.count[mark],1,mark+' 交给 Kimi 的次数不对')
 
   // 界面：气泡只有用户的话，一行切换记录，没有前文和交接文件。
   await page.eval(id=>{ location.search = '?sessionId='+id },row().id).catch(()=>{})
@@ -111,11 +111,16 @@ await desktop(root,output,onModel,async ({ipc,page,shot,home,out,cwd,reboot})=>{
   await move('kimi','codex')
   assert.equal(row().cc_session_id,codex,'没有接回原来的 Codex 线程')
   assert.equal(args().approval,'readOnly','完全访问自动恢复了')
+  refuse = r=>r.engine==='codex' && r.count['QX-8'] && !r.count['QX-7']
+  await ipc('send_acp_prompt',{sessionId:row().id,text:'先试一下 QX-8',attachments:null})
+  await poll(()=>got('QX-8').length,'refused after resume',25000)
+  await idle()
+  refuse = undefined
   const back = await say('回到 Codex QX-7','QX-7')
   log({step:'back',back})
   assert.equal(back.engine,'codex')
   assert.equal(back.count['QX-1'],1,'已经看过的内容又带了一遍')
-  for (const mark of ['QX-2','QX-3','QX-5','QX-6']) assert.ok(back.count[mark],mark+' 没有补给 Codex')
+  for (const mark of ['QX-2','QX-3','QX-4','QX-5','QX-6','QX-8']) assert.equal(back.count[mark],1,mark+' 交给 Codex 的次数不对')
 
   // 旧菜单、不存在的账号：动手前就拒绝，什么都不变。起不来再退回的情况见 engine-failure.mjs。
   const before = row()
@@ -125,7 +130,7 @@ await desktop(root,output,onModel,async ({ipc,page,shot,home,out,cwd,reboot})=>{
 
   // 旧引擎迟到的上报由单元测试覆盖，这里只确认全程没有多出会话。
   assert.equal(sessions().length,1)
-  assert.deepEqual(await users(),['第一句：把登录按钮改成绿色 QX-1','第二句 QX-2','第三句 QX-3','第四句 QX-4','第五句 QX-5','重启后 QX-6','回到 Codex QX-7'])
+  assert.deepEqual(await users(),['第一句：把登录按钮改成绿色 QX-1','第二句 QX-2','第三句 QX-3','第四句 QX-4','第五句 QX-5','重启后 QX-6','先试一下 QX-8','回到 Codex QX-7'])
   assert.equal(title(),'标题 codex','标题被新引擎改掉了')
   assert.deepEqual(db.prepare('SELECT provider,native_id FROM session_bindings ORDER BY provider').all().map(b=>b.provider),['claude','kimi'])
   assert.ok(claude)

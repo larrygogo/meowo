@@ -98,10 +98,10 @@ impl Store {
     }
 
     /// 去掉启动选择里的一项，不动同时被改的其他项。
-    pub fn remove_launch_key(&self, session_id: i64, key: &str) -> Result<(), StoreError> {
+    pub fn remove_launch_key(&self, session_id: i64, key: &str, native: Option<&str>) -> Result<(), StoreError> {
         self.conn.execute(
-            "UPDATE sessions SET launch_args = json_remove(launch_args, ?2) WHERE id = ?1 AND json_valid(launch_args)",
-            params![session_id, format!("$.\"{key}\"")],
+            "UPDATE sessions SET launch_args = json_remove(launch_args, ?2) WHERE id = ?1 AND json_valid(launch_args) AND (?3 IS NULL OR cc_session_id = ?3)",
+            params![session_id, format!("$.\"{key}\""), native],
         )?;
         Ok(())
     }
