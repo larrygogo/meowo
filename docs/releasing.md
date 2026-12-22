@@ -87,4 +87,4 @@ gh run list --workflow update-channel.yml --limit 1              # 同步成功
 | 发布说明存在，并且符合长度和用词要求 | release.yml + `scripts/check-release-notes.mjs` |
 | 试用版的说明有「注意」小节 | `scripts/check-release-notes.mjs` |
 | 试用通道只升不降、草稿不同步、非版本 tag 跳过 | `scripts/update-channel.mjs`（单测在 CI 里跑） |
-| 试用版不提交到 winget | winget.yml |
+| 试用版不提交到 winget；正式版漏交时每天自动补 | winget.yml + `scripts/winget-sync.mjs` |

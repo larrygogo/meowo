@@ -1,54 +1,68 @@
-# 正式版发布后，向 microsoft/winget-pkgs 提交版本更新。首次收录和补交步骤见 docs/winget.md。
+# winget 收录对账：每天和每次发版时，比较 winget-pkgs 已收录的版本和本仓库最新正式版。
+# - 已收录但落后：用微软官方 wingetcreate 提交更新 PR，首次收录后也由它补上排队期间发的版本。
+# - 首次收录还在排队：什么都不做，正常结束。
+# - 需要人处理（PR 等我们回应、被关闭、提交失败、工具过旧）：在本仓库开 issue，解决后自动关闭。
+# 判断逻辑在 scripts/winget-sync.mjs，首次收录和手动补救见 docs/winget.md。
 name: winget
 
 on:
   release:
     types: [published]
+  schedule:
+    - cron: "23 1 * * *" # 北京时间 09:23，避开整点排队
+  workflow_dispatch:
 
 permissions:
   contents: read
+  issues: write
+
+# 发版和定时撞在一起时串行跑，避免同一版本提交两次。
+concurrency:
+  group: winget
+  cancel-in-progress: false
 
 jobs:
-  submit:
+  check:
     # 预发布不投 winget；正式包才值得占用户的升级通道。
-    if: ${{ !github.event.release.prerelease }}
-    runs-on: windows-latest
+    if: ${{ github.event_name != 'release' || !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      submit: ${{ steps.check.outputs.submit }}
+      version: ${{ steps.check.outputs.version }}
     steps:
-      - name: 检查首次收录 PR
-        id: initial
-        shell: pwsh
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - id: check
+        name: 对账
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # 首次收录合并前没有可供 update 读取的清单。PR 关闭后仍应暴露提交失败。
-          $pr = gh pr list --repo microsoft/winget-pkgs --author larrygogo --state open `
-            --search '"larrygogo.Meowo" in:title' --json title,url `
-            --jq '.[] | select(.title | startswith("New package: larrygogo.Meowo ")) | .url'
-          if ($LASTEXITCODE -ne 0) { throw "查询 WinGet 首次收录 PR 失败" }
-          if ($pr) {
-            Write-Host "::warning::WinGet 首次收录仍在审核，本次跳过版本更新。请跟进 $pr"
-            "pending=true" >> $env:GITHUB_OUTPUT
-          }
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: node scripts/winget-sync.mjs check
 
+  submit:
+    needs: check
+    if: ${{ needs.check.outputs.submit == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
       - name: 提交版本更新 PR 到 winget-pkgs
-        if: steps.initial.outputs.pending != 'true'
         shell: pwsh
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          # wingetcreate 自己读这个变量；不用 --token 传，免得令牌进日志。
           WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_PAT }}
+          VERSION: ${{ needs.check.outputs.version }}
           # 1.28.1.0 面向 .NET 9，也允许在仅提供更新版运行时的 runner 上运行。
           DOTNET_ROLL_FORWARD: Major
         run: |
-          if (-not $env:WINGET_CREATE_GITHUB_TOKEN) { throw "缺少 WINGET_PAT secret，见 docs/winget.md" }
-          $tag = $env:RELEASE_TAG
-          if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw "正式版标签无效" }
-          $ver = $tag.TrimStart("v")
-          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/Meowo_${ver}_x64-setup.exe"
-          # 资产必须已在 release 上（tauri-action 上传后才 Publish，正常恒成立）。
+          if (-not $env:WINGET_CREATE_GITHUB_TOKEN) {
+            Write-Host "::error::缺少 WINGET_PAT secret，见 docs/winget.md"
+            exit 1
+          }
+          $url = "https://github.com/${{ github.repository }}/releases/download/v$env:VERSION/Meowo_$($env:VERSION)_x64-setup.exe"
           Invoke-WebRequest -Method Head -Uri $url | Out-Null
           # 供应链纪律：wingetcreate 钉版本 + SHA-256 校验（风格同 scripts/fetch-conpty.mjs），
           # 不用 aka.ms/wingetcreate/latest（无校验裸奔，且本 step 持有 WINGET_PAT）。
-          # 升级 wingetcreate 时，版本与哈希须一并更新（重算发布资产 wingetcreate.exe 的 SHA-256）。
+          # 升级时版本与哈希一并更新；出了新版，对账会开 issue 提醒并附上新哈希。
           $wcVersion = "1.28.1.0"
           $wcSha256 = "63d980ba79e97042395bd6eb5992c2db9e01e9e7a8a22958a95c288f27310413"
           Invoke-WebRequest "https://github.com/microsoft/winget-create/releases/download/v$wcVersion/wingetcreate.exe" -OutFile wingetcreate.exe
@@ -57,4 +71,19 @@ jobs:
             Write-Host "::error::wingetcreate.exe 哈希不符（供应链告警）`n  期望 $wcSha256`n  实际 $actual"
             exit 1
           }
-          .\wingetcreate.exe update larrygogo.Meowo --version $ver --urls $url --submit --no-open
+          .\wingetcreate.exe update larrygogo.Meowo --version $env:VERSION --urls $url --submit --no-open
+          exit $LASTEXITCODE
+
+  report-failure:
+    needs: [check, submit]
+    if: ${{ failure() && needs.submit.result == 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: 开 issue 提醒
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: node scripts/winget-sync.mjs submit-failed
