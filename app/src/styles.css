@@ -6153,7 +6153,9 @@ button.scm-check-name:hover { text-decoration: underline; }
 /* 内容搜索跳转的目标行：常亮底色标出命中处（下次从树正常打开文件时清除）。 */
 .chat-diff-text .is-target { background: color-mix(in srgb, var(--cc-brand-line) 20%, transparent); }
 /* 文件面板图片预览：居中限界，棋盘底衬托透明图；不放大只缩小（object-fit）。 */
-.chat-diff-imgwrap { display: grid; place-items: center; padding: var(--sp-16); }
+.chat-diff-imgwrap { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; padding: var(--sp-16); }
+.chat-diff-img[role="button"] { cursor: zoom-in; touch-action: manipulation; }
+.chat-diff-img:focus-visible { outline: 2px solid var(--cc-accent); outline-offset: 2px; }
 .chat-diff-img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: var(--radius-xs); background: repeating-conic-gradient(color-mix(in srgb, var(--cc-text) 8%, transparent) 0% 25%, transparent 0% 50%) 0 0 / 16px 16px; }
 /* markdown 预览容器：阅读宽度 + 居中 + 内边距；排版基底复用对话区 .chat-md，
    文档化的覆盖（标题比例/间距）在 .chat-md 排版段之后，见 .chat-diff-mdview 覆盖段。 */
@@ -8346,6 +8348,12 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
 .chat-md hr { margin: var(--sp-14) 0; border: 0; border-top: var(--hairline) solid var(--cc-border); }
 .chat-md a, .chat-notify-link a { color: var(--cc-accent-text); text-decoration: underline 2px var(--link-line); text-underline-offset: 3px; }
 .chat-md a:hover, .chat-notify-link a:hover { text-decoration-color: var(--cc-brand-line); }
+/* 保持行内排版，长链接能从句中开始折行。图标跟随文字颜色，不进入选区或复制内容。 */
+.chat-link-icon { position: relative; padding-inline-start: 1.25em; user-select: none; pointer-events: none; }
+.chat-link-icon .icon { position: absolute; inset-inline-start: 0.08em; top: 50%; transform: translateY(-50%); }
+/* Chromium 下定位图标所在的行内元素也要建立定位上下文，否则点击可能落在段落上。 */
+.chat-md :is(a, .chat-md-link-code), .chat-notify-link a { position: relative; overflow-wrap: anywhere; }
+.chat-md a:focus-visible { outline: 2px solid var(--cc-accent); outline-offset: 2px; border-radius: var(--radius-xs); }
 /* 行内代码里的网址/本地路径（ChatMarkdown 的 LinkCode）：保留代码底色，加虚下划线表示能点，悬停变链接色。 */
 .chat-md code.chat-md-link-code { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
 .chat-md code.chat-md-link-code:hover, .chat-md code.chat-md-link-code:focus-visible { color: var(--cc-accent-text); text-decoration-style: solid; text-decoration-color: var(--cc-brand-line); outline: none; }

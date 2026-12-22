@@ -1,10 +1,10 @@
 import { Dropdown } from "../../views/menu";
 import { folderName } from "../../paths";
 import { useT } from "../../i18n";
-import { useWorkspaces, workspaceOf } from "../../workspaces";
 
 export type ExtraFileRoot = { path: string; name: string; isCwdRepo: boolean };
 export type FileRootItem = { path: string; label: string };
+export type FileRoots = { root: string; roots: readonly FileRootItem[] };
 
 export const sameFileRoot = (a: string, b: string) =>
   a.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()
@@ -16,41 +16,20 @@ export function workspaceFileRootModel(
   selectedRoot: string | null,
   workspaceDirs: readonly { path: string; exists: boolean }[],
   extraRoots: readonly ExtraFileRoot[],
-): { root: string; roots: FileRootItem[] } {
-  const dirs = workspaceDirs.filter((dir) => dir.exists).map((dir) => dir.path);
-  const workdirPicked = !selectedRoot || sameFileRoot(selectedRoot, cwd);
-  const pickedDir = selectedRoot ? dirs.find((dir) => sameFileRoot(dir, selectedRoot)) ?? null : null;
-  const pickedExtra = !workdirPicked && selectedRoot
-    ? extraRoots.find((repo) => sameFileRoot(repo.path, selectedRoot)) ?? null
-    : null;
-  const root = pickedDir
-    ?? (pickedExtra && !pickedExtra.isCwdRepo
-      ? pickedExtra.path
-      : dirs.length > 0 && workdirPicked ? dirs[0] : cwd);
+): FileRoots {
+  const dirs = workspaceDirs.filter((dir) => dir.exists).map(({ path }) => ({ path, label: folderName(path) }));
+  const extras = extraRoots
+    .filter((repo) => !repo.isCwdRepo && !sameFileRoot(repo.path, cwd) && !dirs.some((dir) => sameFileRoot(dir.path, repo.path)))
+    .map((repo) => ({ path: repo.path, label: repo.name }));
+  if (!dirs.length && !extras.length) return { root: cwd, roots: [] };
 
-  if (dirs.length > 0) {
-    const roots = dirs.map((path) => ({ path, label: folderName(path) }));
-    const extras = extraRoots
-      .filter((repo) => !dirs.some((dir) => sameFileRoot(dir, repo.path)))
-      .map((repo) => ({ path: repo.path, label: repo.name }));
-    return { root, roots: [...roots, ...extras] };
+  // 默认只列项目。对话链接指向会话目录里的交付物时临时列出该目录，仍可切回任一项目。
+  const roots = [...(dirs.length ? dirs : [{ path: cwd, label: "" }]), ...extras];
+  if (dirs.length && selectedRoot && sameFileRoot(selectedRoot, cwd) && !roots.some((dir) => sameFileRoot(dir.path, cwd))) {
+    roots.push({ path: cwd, label: "" });
   }
-
-  const others = extraRoots.filter((repo) => !repo.isCwdRepo);
-  if (others.length === 0) return { root, roots: [] };
-  return {
-    root,
-    roots: [{ path: cwd, label: "" }, ...others.map((repo) => ({ path: repo.path, label: repo.name }))],
-  };
-}
-
-export function useWorkspaceFileRoots(
-  cwd: string,
-  selectedRoot: string | null,
-  extraRoots: readonly ExtraFileRoot[],
-) {
-  useWorkspaces();
-  return workspaceFileRootModel(cwd, selectedRoot, workspaceOf(cwd)?.dirs ?? [], extraRoots);
+  const selected = selectedRoot && roots.find((item) => sameFileRoot(item.path, selectedRoot));
+  return { root: (selected || roots[0]).path, roots };
 }
 
 export function WorkspaceFileRootPicker({ root, roots, onSelect }: {

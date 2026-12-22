@@ -7,6 +7,7 @@
  */
 import { createContext } from "react";
 import type { RepoChangesDto } from "../../api";
+import type { FileRoots } from "../../features/workspace/fileRoots";
 import type { GitChangedFileDto } from "../../generated/contracts/GitChangedFileDto";
 import { normPath } from "./gitDiff";
 
@@ -18,11 +19,14 @@ export const RevealChangeContext = createContext<((path: string) => void) | null
 
 /**
  * 「打开对话里提到的这个文件」：回复里指向本地文件的链接、读取/搜索行上的路径。path 绝对或相对会话目录，
- * line 有就定位到那一行。inPanel 为真时在右侧面板「文件」里打开；文件不在面板浏览得到的目录里（会话目录或
- * 「更改」列出的仓库之外）时，open 退回在文件夹中选中它（同行内代码路径）。
- * 只在桌面端提供：手机远程页没有右侧面板，路径保持纯文字。
+ * line 有就定位到那一行。inPanel 只判断文件树能否定位。探测预览能力和打开文件管理器只在桌面提供。
  */
-export type RevealFile = { open: (path: string, line: number | null) => void; inPanel: (path: string) => boolean };
+export type RevealFile = {
+  open: (path: string, line: number | null) => Promise<void>;
+  inPanel: (path: string) => boolean;
+  canPreview?: (path: string) => Promise<boolean>;
+  showInFolder?: (path: string) => Promise<void>;
+};
 export const RevealFileContext = createContext<RevealFile | null>(null);
 
 /** 是不是绝对路径（盘符、UNC、以 / 开头）。 */
@@ -36,14 +40,19 @@ export const isAbsolute = (path: string) => /^([a-zA-Z]:)?[\\/]/.test(path);
 export function localFileTarget(href: string): { path: string; line: number | null } | null {
   let value = href.trim();
   if (!value || value.startsWith("#") || value.startsWith("//")) return null;
+  // 先取锚点再解码。文件名里的 %23 是字面井号，file: 的 pathname 则不会包含行号。
+  const hash = value.indexOf("#");
+  const anchor = hash < 0 ? null : /^#L(\d+)(?:-L?\d+)?$/.exec(value.slice(hash));
+  let line = anchor ? Number(anchor[1]) : null;
+  if (hash >= 0) value = value.slice(0, hash);
   if (/^file:/i.test(value)) {
     try {
-      value = decodeURIComponent(new URL(value).pathname);
+      const url = new URL(value);
+      if (url.host) return null;
+      value = decodeURIComponent(url.pathname);
     } catch {
       return null;
     }
-    // file:///C:/a.ts 的 pathname 是 /C:/a.ts。
-    if (/^\/[a-zA-Z]:/.test(value)) value = value.slice(1);
   } else {
     try {
       value = decodeURIComponent(value);
@@ -51,14 +60,7 @@ export function localFileTarget(href: string): { path: string; line: number | nu
       // 不是合法的百分号编码：按原文当路径。
     }
   }
-  let line: number | null = null;
-  const anchor = /#L(\d+)(?:-L?\d+)?$/.exec(value);
-  if (anchor) {
-    line = Number(anchor[1]);
-    value = value.slice(0, anchor.index);
-  } else if (value.includes("#")) {
-    value = value.slice(0, value.indexOf("#"));
-  }
+  if (/^\/[a-zA-Z]:[\\/]/.test(value)) value = value.slice(1);
   const suffix = /(?::(\d+)(?::\d+)?|\((\d+)(?:,\d+)?\))$/.exec(value);
   if (suffix) {
     line ??= Number(suffix[1] ?? suffix[2]);
@@ -132,17 +134,30 @@ export function locateChange(repos: readonly RepoChangesDto[], path: string): Ch
   return { found: false, root: repo.root };
 }
 
-/**
- * 没有改动可看时，能不能在「文件」页签打开它：「文件」浏览的是会话目录，或「更改」里列出的别的仓库（worktree）。
- * 返回要切到的根目录和相对它的路径；都不在就是 null（不给这个出路）。
- */
-export function filesTarget(path: string, cwd: string, repos: readonly RepoChangesDto[]): { root: string; rel: string } | null {
-  const inCwd = relativeTo(path, cwd);
-  if (inCwd !== null) return { root: cwd, rel: inCwd };
-  for (const repo of repos) {
-    if (repo.isCwdRepo) continue;
-    const rel = relativeTo(path, repo.root);
-    if (rel !== null) return { root: repo.root, rel };
+/** 只按文件树当前可选的目录匹配。会话中枢的交付物由对话入口先选中该目录，避免反复切换不存在的选项。 */
+export function filesTarget(path: string, files: FileRoots): { root: string; rel: string } | null {
+  const roots = files.roots.length ? files.roots : [{ path: files.root }];
+  for (const { path: root } of roots) {
+    const rel = relativeTo(path, root);
+    if (rel === null) continue;
+    if (!rel.includes("..")) return { root, rel };
+    // 单看前缀会把项目外的 ../deliverables 也送去预览。越出根目录时交给后端按原路径定位。
+    const parts: string[] = [];
+    for (const part of rel.split("/")) {
+      if (part === "..") {
+        if (!parts.length) return null;
+        parts.pop();
+      } else if (part && part !== ".") parts.push(part);
+    }
+    return parts.length ? { root, rel: parts.join("/") } : null;
   }
   return null;
+}
+
+/** 主目录缩写只有宿主能展开。其余路径按文件树的根目录查预览能力，打开面板时保留绝对路径。 */
+export function previewPath(path: string, cwd: string, files: FileRoots) {
+  if (/^~[\\/]/.test(path)) return null;
+  const absolute = absolutePath(path, cwd);
+  const target = filesTarget(absolute, files);
+  return target && { ...target, absolute };
 }

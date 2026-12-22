@@ -37,6 +37,8 @@ import { FileMarkdown } from "./FileMarkdown";
 import { useMenuPopup } from "../menu";
 import { folderName } from "../../paths";
 import { remoteUi } from "../../remoteMode";
+import { previewKindOf } from "./filePreview";
+import { Lightbox } from "./Lightbox";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import type { Dict } from "../../i18n/zh";
@@ -81,16 +83,31 @@ function estimateMaxColumns(lines: string[]): number {
   return max;
 }
 
-/** 「文件」页签可直接预览的图片扩展名（与后端 image_mime 同表）。 */
-const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg", "avif"]);
-const MD_EXTS = new Set(["md", "markdown"]);
-
-/** 文件的预览形态：图片直显 / markdown 排版渲染 / null = 纯文本（走高亮源码视图）。 */
-function previewKindOf(rel: string): "image" | "markdown" | null {
-  const ext = extKeyOf(rel);
-  if (IMAGE_EXTS.has(ext)) return "image";
-  if (MD_EXTS.has(ext)) return "markdown";
-  return null;
+/** 复用面板已读到的图片，关掉大图时文件树和预览位置都留在原处。 */
+function PanelImage({ src, path }: { src: string; path: string }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const image = useRef<HTMLImageElement>(null);
+  return (
+    <div className="chat-diff-scroll chat-diff-imgwrap">
+      {/* WebKit 在图片加载前就计算外层按钮尺寸，嵌套两层自适应网格有时会把预览压成 0。 */}
+      <img className="chat-diff-img" src={src} alt={path} draggable={false}
+        ref={image} role="button" tabIndex={0} aria-haspopup="dialog"
+        aria-label={t.chat.sentImageOpen + " · " + path} data-tip={remoteUi() ? undefined : t.chat.imageDoubleClick}
+        onDoubleClick={() => setOpen(true)}
+        onClick={() => { if (remoteUi()) setOpen(true); }}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          setOpen(true);
+        }}
+      />
+      {open && <Lightbox items={[{ src, name: path }]} onClose={() => {
+        setOpen(false);
+        image.current?.focus({ preventScroll: true });
+      }} />}
+    </div>
+  );
 }
 
 /** 以 md 文件所在目录为基准解析文内相对引用（`/` 开头按仓库根）；越出仓库或
@@ -650,11 +667,7 @@ export function ChangesView({ cwd, summary, comments, touchedPaths, turnTouchedP
         if (!entry || entry.loading) return <div className="chat-diff-empty">{t.chat.diffLoading}</div>;
         if (entry.error) return <div className="chat-diff-empty is-error">{entry.error}</div>;
         if (!entry.data?.dataUrl) return <div className="chat-diff-empty">{t.chat.diffImageTooLarge}</div>;
-        return (
-          <div className="chat-diff-scroll chat-diff-imgwrap">
-            <img className="chat-diff-img" src={entry.data.dataUrl} alt={selectedPath} />
-          </div>
-        );
+        return <PanelImage key={selectedPath} path={selectedPath} src={entry.data.dataUrl} />;
       }
       return <div className="chat-diff-empty">{t.chat.diffBinary}</div>;
     }
@@ -1355,17 +1368,13 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
         if (entry.error) return <div className="chat-diff-empty is-error">{entry.error}</div>;
         const image = entry.data;
         if (!image?.dataUrl) return <div className="chat-diff-empty">{t.chat.diffImageTooLarge}</div>;
-        return (
-          <div className="chat-diff-scroll chat-diff-imgwrap">
-            <img className="chat-diff-img" src={image.dataUrl} alt={selectedPath} />
-          </div>
-        );
+        return <PanelImage key={selectedPath} path={selectedPath} src={image.dataUrl} />;
       }
       const entry = files.get(selectedPath);
       if (!entry || entry.loading) return <div className="chat-diff-empty">{t.chat.diffLoading}</div>;
       if (entry.error) return <div className="chat-diff-empty is-error">{entry.error}</div>;
       const file = entry.data;
-      if (!file || file.binary) return <div className="chat-diff-empty">{t.chat.diffBinary}</div>;
+      if (!file || file.binary) return <div className="chat-diff-empty">{t.chat.previewUnavailable}</div>;
       if (paged) {
         return (
           <>

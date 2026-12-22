@@ -9,8 +9,8 @@ vi.mock("./lazyDiff", () => ({
   LazyChangesView: ({ cwd, initialPath, diffBase }: { cwd: string; initialPath: string | null; diffBase: string | null }) => (
     <div data-testid="diff" data-cwd={cwd} data-path={initialPath ?? ""} data-base={diffBase ?? ""} />
   ),
-  LazyFilesView: ({ cwd, reveal, onRevealed }: { cwd: string; reveal: { rel: string; nonce: number } | null; onRevealed?: (nonce: number) => void }) => (
-    <div data-testid="files" data-cwd={cwd} data-rel={reveal?.rel ?? ""}>
+  LazyFilesView: ({ cwd, reveal, onRevealed }: { cwd: string; reveal: { rel: string; nonce: number; line?: number | null } | null; onRevealed?: (nonce: number) => void }) => (
+    <div data-testid="files" data-cwd={cwd} data-rel={reveal?.rel ?? ""} data-line={reveal?.line}>
       {reveal && <button type="button" onClick={() => onRevealed?.(reveal.nonce)}>opened</button>}
     </div>
   ),
@@ -25,8 +25,9 @@ import { TurnChanges } from "./TurnChanges";
 import { EditTool } from "./tools/EditTool";
 import type { PanelActions } from "./usePanel";
 import { zh } from "../../i18n/zh";
+import { __setWorkspacesForTest } from "../../workspaces";
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); __setWorkspacesForTest([]); });
 
 const file = (path: string, extra: Record<string, unknown> = {}) => ({ path, status: "M", additions: 1, deletions: 0, indexStatus: null, worktreeStatus: "M", ...extra });
 const summary = (files: ReturnType<typeof file>[]): GitDiffSummaryDto => ({ gitAvailable: true, isRepo: true, branch: "main", ahead: null, behind: null, files });
@@ -66,9 +67,10 @@ describe("对话里的路径换算到「更改」面板（locateChange / filesTa
   });
 
   it("「文件」页的退路：会话目录下、或别的仓库（worktree）里；都不在就没有", () => {
-    expect(filesTarget("C:/repo/README.md", "C:\\repo", repos)).toEqual({ root: "C:\\repo", rel: "README.md" });
-    expect(filesTarget("C:/w/feat/a.ts", "C:/repo", [repo("C:/w/feat", [])])).toEqual({ root: "C:/w/feat", rel: "a.ts" });
-    expect(filesTarget("D:/elsewhere/x.ts", "C:/repo", repos)).toBeNull();
+    const files = { root: "C:/repo", roots: [{ path: "C:/repo", label: "" }, { path: "C:/w/feat", label: "feat" }] };
+    expect(filesTarget("C:/repo/README.md", { root: "C:\\repo", roots: [] })).toEqual({ root: "C:\\repo", rel: "README.md" });
+    expect(filesTarget("C:/w/feat/a.ts", files)).toEqual({ root: "C:/w/feat", rel: "a.ts" });
+    expect(filesTarget("D:/elsewhere/x.ts", files)).toBeNull();
   });
 
   it("相对路径按会话目录补全", () => {
@@ -172,6 +174,32 @@ describe("面板处理定位请求", () => {
   const base = { shells: new Map(), panes: new Map(), cwd: "C:/repo", summary: repos[0].summary, repos, width: 420, comments: [], onAddComment: () => {}, onRemoveComment: () => {},
     touchedPaths: [], turnTouchedPaths: [], browserSuggestions: [], onChanged: () => {} };
   const diffState = (path: string): PanelState => ({ tabs: [{ key: "d", type: "diff" }], active: "d", visible: true, expanded: false, reveal: { tab: "diff", path, nonce: 41 } });
+
+  it("工作区目录已变动时结束无法处理的请求，不反复切到中枢目录", () => {
+    const hub = "C:/workspaces/demo";
+    __setWorkspacesForTest([{ hub, name: "demo", dirs: [{ path: "C:/repo", exists: true, isGit: true }], createdAt: 1, hidden: false }]);
+    const actions = actionsMock();
+    const onSelectRoot = vi.fn();
+    const state = revealIn(EMPTY_PANEL, "files", hub + "/deliverables/readme.md");
+    render(<SidePanel {...base} cwd={hub} actions={actions} state={state} selectedRoot={null} onSelectRoot={onSelectRoot} />);
+    expect(onSelectRoot).not.toHaveBeenCalled();
+    expect(actions.consumeReveal).toHaveBeenCalledWith(state.reveal!.nonce);
+  });
+
+  it("挂载目录不依赖 Git 清单，切到另一个目录后按相对路径打开文件", () => {
+    const hub = "C:/workspaces/demo";
+    const dirs = ["C:/repo", "D:\\docs"].map((path) => ({ path, exists: true, isGit: false }));
+    __setWorkspacesForTest([{ hub, name: "demo", dirs, createdAt: 1, hidden: false }]);
+    const actions = actionsMock();
+    const onSelectRoot = vi.fn();
+    const state = revealIn(EMPTY_PANEL, "files", "D:/docs/guide/a.md", 8);
+    const props = { ...base, cwd: hub, repos: [], actions, state, onSelectRoot };
+    const { rerender } = render(<SidePanel {...props} selectedRoot={null} />);
+    expect(onSelectRoot).toHaveBeenCalledWith("D:\\docs");
+    expect(actions.consumeReveal).not.toHaveBeenCalled();
+    rerender(<SidePanel {...props} selectedRoot={dirs[1].path} />);
+    expect(screen.getByTestId("files").dataset).toMatchObject({ cwd: "D:\\docs", rel: "guide/a.md", line: "8" });
+  });
 
   it("文件在别的仓库里有改动：切过去并打开它的 diff，处理完清掉请求", () => {
     const actions = actionsMock();
