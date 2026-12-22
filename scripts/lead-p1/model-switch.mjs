@@ -9,7 +9,7 @@ import { desktop, poll } from './runtime.mjs'
 
 const [root,output,...selected] = process.argv.slice(2)
 const BOX = 'textarea[aria-label="发送消息给 Agent"]'
-const FIRST = '第一句：记住编号 QX1', HELD = '第二句：不能交给旧模型 QX2', QUEUED = '第三句：排队的也不能发 QX3', BACK = '第四句：换回原模型 QX4'
+const FIRST = '第一句：记住编号 QX-1', HELD = '第二句：不能交给旧模型 QX-2', QUEUED = '第三句：排队的也不能发 QX-3', BACK = '第四句：换回原模型 QX-4'
 const REASON = '模型没有切换成功，消息没有发出'
 
 const agents = {
@@ -28,7 +28,7 @@ for (const name of selected.length?selected:Object.keys(agents)) {
   const log = e=>{ console.log(JSON.stringify(e).slice(0,300)); if (dir) appendFileSync(join(dir,'events.jsonl'),JSON.stringify(e)+'\n') }
   const onModel = async (path,body,res)=>{
     const text = JSON.stringify(body.messages ?? body.input)
-    const row = {path,model:body.model,max:body.max_tokens,marks:[...new Set(text.match(/QX\d/g) ?? [])],check:body.max_tokens===1}
+    const row = {path,model:body.model,max:body.max_tokens,marks:[...new Set(text.match(/QX-\d/g) ?? [])],check:body.max_tokens===1}
     rows.push(row)
     log({step:'request',...row})
     if (refuse && body.model===agent.bad) {
@@ -76,9 +76,9 @@ for (const name of selected.length?selected:Object.keys(agents)) {
     else await settled()
     await send(FIRST)
     if (process.env.TRACE_CLICK) { await sleep(1500); log({step:'clicks',box:await box(),clicks:await page.eval(()=>window.__clicks)}) }
-    await poll(()=>got('QX1').length,'first request',25000)
+    await poll(()=>got('QX-1').length,'first request',25000)
     await idle(); await sleep(600)
-    const original = got('QX1')[0].model
+    const original = got('QX-1')[0].model
     const native = sessions()[0].cc_session_id
 
     // 选一个会被拒的模型，再发：不能出现在任何请求里，话留在输入框，界面说明原因。
@@ -89,7 +89,7 @@ for (const name of selected.length?selected:Object.keys(agents)) {
     await sleep(1200)
     await shot('01-held')
     log({step:'held',alert:await alert(),box:await box(),status:sessions()[0].status})
-    assert.equal(got('QX2').length,0,'message reached a model')
+    assert.equal(got('QX-2').length,0,'message reached a model')
     assert.equal(await box(),HELD)
     assert.equal(sessions()[0].status,'waiting')
     const users = async()=>(await ipc('chat_journal_snapshot',{sessionId:sid})).items.filter(i=>i.body.kind==='message' && i.body.role==='user').map(i=>i.body.text)
@@ -100,7 +100,7 @@ for (const name of selected.length?selected:Object.keys(agents)) {
     await poll(async()=>(await ipc('prompt_queue_list',{sessionId:sid})).some(q=>q.state==='failed'),'queue failed',40000)
     await sleep(600)
     await shot('02-queue')
-    assert.equal(got('QX3').length,0,'queued message reached a model')
+    assert.equal(got('QX-3').length,0,'queued message reached a model')
     const queue = await ipc('prompt_queue_list',{sessionId:sid})
     log({step:'queue',queue})
     assert.equal(queue.length,1)
@@ -111,17 +111,17 @@ for (const name of selected.length?selected:Object.keys(agents)) {
     await ipc('set_session_launch_selection',{sessionId:sid,option:'model',choice:agent.good})
     const before = rows.length
     await send()
-    await poll(()=>got('QX2').length,'resent',25000)
+    await poll(()=>got('QX-2').length,'resent',25000)
     await idle(); await sleep(600)
-    assert.match(got('QX2')[0].model,agent.served)
-    assert.ok(got('QX2')[0].marks.includes('QX1'),'history lost')
+    assert.match(got('QX-2')[0].model,agent.served)
+    assert.ok(got('QX-2')[0].marks.includes('QX-1'),'history lost')
     log({step:'resent',requests:rows.slice(before)})
     assert.equal(await box(),'')
 
     // 没再改设置：这一句只多一个请求，不重复校验。
     const steady = rows.length
     await send(BACK)
-    await poll(()=>got('QX4').length,'steady',25000)
+    await poll(()=>got('QX-4').length,'steady',25000)
     await idle(); await sleep(600)
     const extra = rows.slice(steady).filter(r=>r.check)
     log({step:'steady',requests:rows.slice(steady),original})

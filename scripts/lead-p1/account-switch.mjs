@@ -26,8 +26,10 @@ for (const name of selected.length?selected:Object.keys(agents)) {
   let dir
   const log = e=>{ console.log(JSON.stringify(e).slice(0,400)); if (dir) appendFileSync(join(dir,'events.jsonl'),JSON.stringify(e)+'\n') }
   const onModel = async (path,body,res,cwd,account)=>{
-    const row = {account,model:body.model,marks:[...new Set(JSON.stringify(body.messages ?? body.input).match(/QX\d/g) ?? [])]}
+    const row = {account,model:body.model,marks:[...new Set(JSON.stringify(body.messages ?? body.input).match(/QX-\d/g) ?? [])]}
     rows.push(row); log({step:'request',...row,...(process.env.TRACE_BODY && {items:(body.input ?? []).map(i=>[i.type,i.role,JSON.stringify(i).length]),keys:Object.keys(body)})})
+    // 两条会话的内容出现在同一个请求里：记下是哪条消息带来的。
+    if (row.marks.includes('QX-8') && row.marks.includes('QX-1')) log({step:'mixed',from:(body.messages ?? body.input).map((m,i)=>[i,m.role,JSON.stringify(m)]).filter(([,,t])=>t.includes('QX-8')).map(([i,role,t])=>[i,role,t.slice(Math.max(0,t.indexOf('QX-8')-500),t.indexOf('QX-8')+120)])})
     reply(path,body,res)
   }
   const prepare = ({env,home,site,credentials})=>{
@@ -64,8 +66,8 @@ for (const name of selected.length?selected:Object.keys(agents)) {
     }
     const other = await start(), sid = await start()
     const native = row(sid).cc_session_id
-    assert.equal((await say(other,'另一条会话 QX8','QX8')).account,'probe')
-    assert.equal((await say(sid,'第一句 QX1','QX1')).account,'probe')
+    assert.equal((await say(other,'另一条会话 QX-8','QX-8')).account,'probe')
+    assert.equal((await say(sid,'第一句 QX-1','QX-1')).account,'probe')
     const api = {base_url:agent.base(site),model:agent.model,auth:agent.auth,...(agent.protocol && {protocol:agent.protocol})}
     const id = await ipc('create_api_profile',{provider:name,name:'团队',api,secret:keys.api})
     const official = {id:'probe',relay:false}, team = {id,relay:true}
@@ -84,21 +86,21 @@ for (const name of selected.length?selected:Object.keys(agents)) {
 
     // 官方 → API：同一条会话，历史带过去，凭据换成 API 账号的。
     await ipc('switch_session_source',{sessionId:sid,provider:name,from:official,source:team,model:agent.model})
-    const second = await say(sid,'第二句 QX2','QX2')
+    const second = await say(sid,'第二句 QX-2','QX-2')
     log({step:'to-api',native,now:row(sid).cc_session_id,second})
     assert.equal(second.account,'api')
     assert.equal(second.model,agent.model)
-    assert.ok(second.marks.includes('QX1'),'history lost')
+    assert.ok(second.marks.includes('QX-1'),'history lost')
     assert.equal(row(sid).profile,id)
     // 另一条会话还在原账号，也没有断开。
-    assert.equal((await say(other,'另一条会话继续 QX9','QX9')).account,'probe')
+    assert.equal((await say(other,'另一条会话继续 QX-9','QX-9')).account,'probe')
     assert.equal(row(other).profile,'probe')
 
     // 目标账号不存在时什么都不动。
     await assert.rejects(ipc('switch_session_source',{sessionId:sid,provider:name,from:team,source:{id:'gone',relay:true},model:agent.model}),/model_source_unavailable/)
     // 旧菜单：来源已经不是当前账号，拒绝执行。
     await assert.rejects(ipc('switch_session_source',{sessionId:sid,provider:name,from:official,source:team,model:agent.model}),/session_gone/)
-    assert.equal((await say(sid,'第三句 QX3','QX3')).account,'api')
+    assert.equal((await say(sid,'第三句 QX-3','QX-3')).account,'api')
 
     // 目标账号起不来：退回原账号，同一条会话接着能用，原生会话 id 不变。
     if (agent.broken) {
@@ -109,9 +111,9 @@ for (const name of selected.length?selected:Object.keys(agents)) {
       const after = row(sid)
       log({step:'recovered',before,after})
       assert.deepEqual([after.profile,after.cc_session_id,after.launch_args],[before.profile,before.cc_session_id,before.launch_args])
-      const kept = await say(sid,'退回后 QX5','QX5')
+      const kept = await say(sid,'退回后 QX-5','QX-5')
       assert.equal(kept.account,'api')
-      assert.ok(kept.marks.includes('QX3'),'history lost after recovery')
+      assert.ok(kept.marks.includes('QX-3'),'history lost after recovery')
     }
 
     // 应用中途退出再打开，仍用这条会话自己选的账号，全局账号没变。
@@ -119,21 +121,21 @@ for (const name of selected.length?selected:Object.keys(agents)) {
     await reboot()
     db = new DatabaseSync(join(home,'.meowo/board.db'),{readOnly:true,timeout:2000})
     await ipc('reopen_chat_session',{sessionId:sid})
-    const reopened = await say(sid,'重启后 QX6','QX6')
+    const reopened = await say(sid,'重启后 QX-6','QX-6')
     log({step:'reopened',reopened})
     assert.equal(reopened.account,'api')
-    assert.ok(reopened.marks.includes('QX1'),'history lost after restart')
+    assert.ok(reopened.marks.includes('QX-1'),'history lost after restart')
 
     // 换回官方，前面几轮都还在。
     const officialModel = agent.back ?? (await ipc('model_sources',{provider:name,sessionId:sid,cwd})).find(s=>s.id==='probe').models[0].id
     await ipc('switch_session_source',{sessionId:sid,provider:name,from:team,source:official,model:officialModel})
-    const back = await say(sid,'第四句 QX4','QX4')
+    const back = await say(sid,'第四句 QX-4','QX-4')
     log({step:'back',native,now:row(sid).cc_session_id,back})
     assert.equal(back.account,'probe')
-    for (const mark of ['QX1','QX2','QX3']) assert.ok(back.marks.includes(mark),mark+' lost')
+    for (const mark of ['QX-1','QX-2','QX-3']) assert.ok(back.marks.includes(mark),mark+' lost')
     assert.equal(sessions().length,2,'extra session')
-    assert.deepEqual(await users(sid),['第一句 QX1','第二句 QX2','第三句 QX3',...(agent.broken?['退回后 QX5']:[]),'重启后 QX6','第四句 QX4'])
-    assert.ok(!rows.some(r=>r.marks.includes('QX8') && r.marks.includes('QX1')),'sessions mixed')
+    assert.deepEqual(await users(sid),['第一句 QX-1','第二句 QX-2','第三句 QX-3',...(agent.broken?['退回后 QX-5']:[]),'重启后 QX-6','第四句 QX-4'])
+    assert.ok(!rows.some(r=>r.marks.includes('QX-8') && r.marks.includes('QX-1')),'sessions mixed')
     await shot('02-done')
     log({step:'PASS'})
     db.close()

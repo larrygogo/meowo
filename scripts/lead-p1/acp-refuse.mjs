@@ -14,9 +14,9 @@ const rows = [], held = Promise.withResolvers()
 let dir
 const log = e=>{ console.log(JSON.stringify(e).slice(0,500)); if (dir) appendFileSync(join(dir,'events.jsonl'),JSON.stringify(e)+'\n') }
 const onModel = async (path,body,res)=>{
-  const row = {model:body.model,marks:[...new Set(JSON.stringify(body.messages).match(/QX\d/g) ?? [])]}
+  const row = {model:body.model,marks:[...new Set(JSON.stringify(body.messages).match(/QX-\d/g) ?? [])]}
   rows.push(row); log({step:'request',...row})
-  if (row.marks.includes('QX1') && !row.marks.includes('QX4') && rows.filter(r=>r.marks.includes('QX1')).length===1) await held.promise
+  if (row.marks.includes('QX-1') && !row.marks.includes('QX-4') && rows.filter(r=>r.marks.includes('QX-1')).length===1) await held.promise
   reply(path,body,res)
 }
 const prepare = ({env,home,site,credentials})=>{
@@ -39,9 +39,9 @@ await desktop(root,output,onModel,async ({ipc,home,out,cwd})=>{
   const offered = (await history()).acpOptions?.models?.map(m=>m.id) ?? []
   log({step:'offered',offered})
   const id = name=>offered.find(m=>m.startsWith(name))
-  await send('第一句 QX1')
-  await poll(()=>got('QX1').length,'first',40000)
-  await send('第二句 QX2'); await send('第三句 QX3')
+  await send('第一句 QX-1')
+  await poll(()=>got('QX-1').length,'first',40000)
+  await send('第二句 QX-2'); await send('第三句 QX-3')
   await ipc('set_session_launch_selection',{sessionId:row().id,option:'model',choice:id('q-broken')})
   held.resolve()
   const queue = ()=>ipc('prompt_queue_list',{sessionId:row().id})
@@ -49,22 +49,22 @@ await desktop(root,output,onModel,async ({ipc,home,out,cwd})=>{
   await sleep(1500)
   const failure = (await history()).acpFailure
   log({step:'held',queue:await queue(),failure})
-  assert.equal(got('QX2').length+got('QX3').length,0,'message reached the old model')
-  assert.deepEqual((await queue()).map(q=>[q.state,q.draft.prompt]),[['paused','第二句 QX2'],['paused','第三句 QX3']])
+  assert.equal(got('QX-2').length+got('QX-3').length,0,'message reached the old model')
+  assert.deepEqual((await queue()).map(q=>[q.state,q.draft.prompt]),[['paused','第二句 QX-2'],['paused','第三句 QX-3']])
   assert.match(failure.message,/^settings\/model_not_applied/)
   const users = async()=>(await ipc('chat_journal_snapshot',{sessionId:row().id})).items.filter(i=>i.body.kind==='message' && i.body.role==='user').map(i=>i.body.text)
-  assert.deepEqual(await users(),['第一句 QX1'])
+  assert.deepEqual(await users(),['第一句 QX-1'])
   // 换成可用的：接着发，按原来的先后。
   await ipc('set_session_launch_selection',{sessionId:row().id,option:'model',choice:id('q-two')})
   await ipc('prompt_queue_release',{sessionId:row().id})
-  for (const mark of ['QX2','QX3']) {
+  for (const mark of ['QX-2','QX-3']) {
     const next = (await queue()).find(q=>q.draft.prompt.includes(mark))
     if (next) await ipc('prompt_queue_dispatch_chat',{sessionId:row().id,id:next.id,afterInterrupt:false})
     await poll(()=>got(mark).length,mark,40000)
     await poll(()=>row().status==='waiting','idle',40000); await sleep(500)
   }
-  assert.equal(got('QX2')[0].model,'q-two')
-  assert.deepEqual(await users(),['第一句 QX1','第二句 QX2','第三句 QX3'])
+  assert.equal(got('QX-2')[0].model,'q-two')
+  assert.deepEqual(await users(),['第一句 QX-1','第二句 QX-2','第三句 QX-3'])
   log({step:'PASS'}); db.close()
 },{prepare})
 console.log('PASS acp-refuse')
