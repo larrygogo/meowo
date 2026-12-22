@@ -41,8 +41,6 @@ import { canContinueHere, confirmContinueHere } from "../externalSessions";
 import { FALLBACK_GRID } from "./chat/terminalGrid";
 import type { ItemsStoreState } from "../features/items/useItems";
 import { SidebarChildSessions, SidebarWorkspaceItems } from "../features/items/SidebarItemTree";
-import { ItemCreateModal } from "../features/items/ItemCreateModal";
-import type { ItemDto } from "../api";
 
 /** 每翻一页新增的会话数。滚到底自动加载下一页，直到后端带回 next_cursor = null 为止。 */
 const PAGE_LIMIT = 60;
@@ -257,9 +255,9 @@ function SidebarEmptyNext({ newSessionActive, t }: { newSessionActive: boolean; 
   );
 }
 
-function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSessionActive, approvalAwaitingIds, visibleOrderRef, attentionIdsRef, searchInputRef, width, remoteSettings = false, onSelect, onSelectItem, onStartItem, onPrefetch, onCollapse, onOpenAdmin, onOpenSettings }: {
+function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSessionActive, approvalAwaitingIds, visibleOrderRef, attentionIdsRef, searchInputRef, width, remoteSettings = false, onSelect, onSelectItem, onPrefetch, onCollapse, onOpenAdmin, onOpenSettings }: {
   activeId: number;
-  /** 主区正开着未开始事项草稿页时的高亮 id。 */
+  /** 主区正开着未开始草稿时的高亮 id。 */
   activeItemId?: number | null;
   /** 工作区事项全量状态（由 ChatWindow / RemoteSessionList 共享传入）。 */
   itemsState?: ItemsStoreState;
@@ -283,10 +281,8 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
    *  宽屏走停靠侧栏、不进列表页，主题和保持唤醒找不到入口（调研 m7）。 */
   remoteSettings?: boolean;
   onSelect: (id: number) => void;
-  /** 选中未开始事项：主区打开轻草稿页。 */
+  /** 选中未开始的草稿：直接带着草稿正文和截图打开新建页，按发送即原地开聊。 */
   onSelectItem?: (itemId: number) => void;
-  /** 创建完事项并选择「记下并交给 Agent」。 */
-  onStartItem?: (item: ItemDto) => void;
   /** 预取首屏（父层 historyCache）：手指按下、鼠标悬停片刻即触发，点进去时多半已有快照。 */
   onPrefetch?: (id: number) => void;
   onCollapse: () => void;
@@ -899,8 +895,6 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
     });
   // eslint-disable-next-line react-hooks/exhaustive-deps -- sortMode 是重排信号，切排序方式时按置顶再排一次，保留原行为
   }, [sessions, starred, sortMode, agentFilter]);
-  // 「记一条事项」快速弹窗：null = 关闭，string = 预选工作区 cwd（空串表示由弹窗取首个）。
-  const [createItemWs, setCreateItemWs] = useState<string | null>(null);
   const sessionMap = useMemo(() => {
     const map = new Map<number, LiveSession>();
     for (const s of sessions ?? []) map.set(s.session.id, s);
@@ -1589,18 +1583,6 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
           <Icon glyph={icPlusCircle} size={16} />
           <span>{t.sticker.newSession}</span>
         </button>
-        {itemsState && onSelectItem && (
-          <button
-            type="button"
-            className="chat-sidebar-note-item-btn"
-            data-tip={t.items.recordAction}
-            aria-label={t.items.recordAction}
-            data-testid="sidebar-new-item-btn"
-            onClick={() => setCreateItemWs(dirFilter ?? dirOptions[0]?.value ?? "")}
-          >
-            <span>{t.items.recordShort}</span>
-          </button>
-        )}
         {remoteSettings && <RemoteSettings />}
       </div>
       {/* 会话搜索（Ctrl/Cmd+F 聚焦）：标题/仓库名下沉后端 LIKE，与看板同一条通道。 */}
@@ -2009,22 +1991,6 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
       )}
       {/* 常驻底部：会话列表可能很长并滚动，设置入口不能跟着滚走。
           远程 v1 不含设置页(宿主执行类,default-deny)——整条底栏隐藏。 */}
-      {createItemWs !== null && onSelectItem && (
-        <ItemCreateModal
-          defaultWorkspace={createItemWs || null}
-          workspaces={dirOptions}
-          onCreated={(created) => {
-            itemsState?.refresh();
-            onSelectItem(created.id);
-          }}
-          onStartNow={(created) => {
-            itemsState?.refresh();
-            if (onStartItem) onStartItem(created);
-            else onSelectItem(created.id);
-          }}
-          onClose={() => setCreateItemWs(null)}
-        />
-      )}
       {!remoteUi() && (
       <div className="chat-sidebar-footer">
         <button

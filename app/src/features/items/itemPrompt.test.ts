@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ItemDto } from "../../api";
-import { buildChildSessionPrompt, buildStartItemPrompt, itemHasRichProgress } from "./itemPrompt";
+import { buildChildSessionPrompt, buildStartItemPrompt, draftAttachmentsToItem, itemHasRichProgress, splitDraftTitleAndNote } from "./itemPrompt";
 
 const sampleItem: ItemDto = {
   id: 7,
@@ -61,5 +61,34 @@ describe("itemPrompt", () => {
     };
     expect(itemHasRichProgress(plain)).toBe(false);
     expect(itemHasRichProgress(sampleItem)).toBe(true);
+  });
+
+  it("splitDraftTitleAndNote splits first line into title and keeps rest in note", () => {
+    expect(splitDraftTitleAndNote("排查手机断线重连\n具体现象：切回前台丢光标", [], "未命名草稿")).toEqual({
+      title: "排查手机断线重连",
+      note: "具体现象：切回前台丢光标",
+    });
+    expect(splitDraftTitleAndNote("单行草稿", [], "未命名草稿")).toEqual({
+      title: "单行草稿",
+      note: "",
+    });
+    expect(
+      splitDraftTitleAndNote("", [{ path: "C:/tmp/shot.png", name: "shot.png", image: true }], "未命名草稿"),
+    ).toEqual({
+      title: "shot.png",
+      note: "",
+    });
+  });
+
+  it("draftAttachmentsToItem maps image and file attachments cleanly", () => {
+    expect(
+      draftAttachmentsToItem([
+        { path: "C:/tmp/a.png", name: "a.png", image: true },
+        { path: "C:/tmp/spec.md", name: "spec.md", image: false },
+      ]),
+    ).toEqual([
+      { kind: "image", path: "C:/tmp/a.png", name: "a.png" },
+      { kind: "file", path: "C:/tmp/spec.md", name: "spec.md" },
+    ]);
   });
 });

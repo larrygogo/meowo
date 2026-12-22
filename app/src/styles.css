@@ -9829,21 +9829,7 @@ pre.tp-code .tp-caret { color: var(--cc-err-text); }
   body.remote-ui .chat-sidebar-act:has(.chat-sidebar-continue) .chat-sidebar-time { display: none; }
 }
 
-/* ── 工作区「事项」（主线）：侧栏树、未开始草稿页、右侧进展面板、子会话面包屑与弹层 ── */
-.chat-sidebar-note-item-btn {
-  flex: none;
-  height: 28px;
-  padding: 0 var(--sp-8);
-  border: var(--hairline) solid var(--cc-border);
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--cc-text-dim);
-  font-size: var(--text-xs);
-  cursor: pointer;
-  white-space: nowrap;
-}
-.chat-sidebar-note-item-btn:hover { color: var(--cc-text); background: var(--fill-hover); }
-
+/* ── 工作区「事项」（主线）：侧栏树、草稿状态、右侧进展面板、子会话面包屑与弹层 ── */
 .chat-sidebar-item-draft-mark {
   display: inline-block;
   width: 7px;
@@ -9975,127 +9961,51 @@ pre.tp-code .tp-caret { color: var(--cc-err-text); }
 }
 .chat-item-breadcrumb-progress:hover { color: var(--cc-text); background: var(--fill-hover); }
 
-/* 新建页顶部事项横幅 */
+/* 新建页草稿 / 子会话轻提示条，以及输入框底栏「存草稿」按钮 */
 .nsp-item-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   margin: 0 0 10px;
   padding: 6px 10px;
   border-radius: var(--radius-md);
   background: var(--cc-accent-soft);
   color: var(--cc-accent-text);
   font-size: var(--text-xs);
-  text-align: center;
 }
-
-/* 未开始事项草稿页 */
-.item-draft-page {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-  background: var(--cc-bg);
-}
-.item-draft-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 44px;
-  padding: 6px 14px;
-  border-bottom: var(--hairline) solid var(--cc-border);
+.nsp-item-banner-del {
   flex: none;
-}
-.item-draft-back {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
   border: 0;
   background: transparent;
   color: var(--cc-text-dim);
-  cursor: pointer;
+  font-size: var(--text-xs);
+  padding: 2px 6px;
   border-radius: var(--radius-sm);
+  cursor: pointer;
 }
-.item-draft-pill {
-  font-size: var(--text-xs);
-  padding: 2px 8px;
+.nsp-item-banner-del:hover { color: var(--cc-fail-text); background: var(--fill-hover); }
+.nsp-draft-btn {
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
   border-radius: 999px;
-  background: var(--fill-hover);
-  color: var(--cc-text-dim);
-  white-space: nowrap;
-}
-.item-draft-pill.is-done {
-  background: color-mix(in srgb, var(--cc-ok-vivid) 16%, transparent);
-  color: var(--cc-ok-text);
-}
-.item-draft-source {
-  font-size: var(--text-xs);
-  color: var(--cc-text-faint);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.item-draft-spacer { flex: 1; }
-.item-saved-hint { font-size: var(--text-xs); color: var(--cc-ok-text); }
-.item-draft-body {
-  flex: 1;
-  overflow-y: auto;
-  padding: 24px 20px 40px;
-}
-.item-draft-card {
-  max-width: 680px;
-  margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.item-draft-title {
-  width: 100%;
-  border: 0;
-  border-bottom: var(--hairline) solid var(--cc-border);
+  border: var(--hairline) solid var(--cc-border);
   background: transparent;
-  color: var(--cc-text);
-  font-size: 20px;
-  font-weight: var(--fw-semibold);
-  padding: 6px 0 10px;
-  outline: none;
-}
-.item-draft-title:focus { border-bottom-color: var(--cc-brand-line); }
-.item-draft-note {
-  width: 100%;
-  box-sizing: border-box;
-  border: var(--hairline) solid var(--cc-border);
-  border-radius: var(--radius-md);
-  background: var(--cc-panel-raised);
-  color: var(--cc-text);
-  font: inherit;
-  font-size: var(--text-md);
-  line-height: 1.6;
-  padding: 12px;
-  resize: vertical;
-  outline: none;
-}
-.item-draft-note:focus { border-color: var(--cc-brand-line); }
-.item-draft-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  color: var(--cc-text-dim);
   font-size: var(--text-xs);
-  color: var(--cc-text-faint);
-  margin-bottom: 6px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
-.item-draft-conclusion {
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  background: var(--cc-panel-raised);
-  border: var(--hairline) solid var(--cc-border);
+.nsp-draft-btn:hover:not(:disabled) {
+  background: var(--fill-hover);
+  color: var(--cc-text);
 }
-.item-draft-conclusion p { margin: 4px 0 0; font-size: var(--text-sm); color: var(--cc-text-dim); white-space: pre-wrap; }
-.item-draft-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 6px;
+.nsp-draft-btn:disabled,
+.nsp-draft-btn[aria-disabled="true"] {
+  opacity: .42;
+  cursor: default;
 }
 
 /* 通用事项按钮与截图网格 */

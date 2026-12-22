@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { type AgentId, type LiveSession, type QueuedPromptDto, agentName, getSessionAdminPage, listSubdirectories, pinWorkspace, promptQueueOrphans, promptQueueRestoreOrphan, savePastedAttachment } from "../../api";
+import { type AgentId, type ItemDto, type LiveSession, type QueuedPromptDto, agentName, getSessionAdminPage, itemCreate, itemDelete, itemUpdate, listSubdirectories, pinWorkspace, promptQueueOrphans, promptQueueRestoreOrphan, savePastedAttachment } from "../../api";
+import { appConfirm } from "../../confirm";
+import { draftAttachmentsToItem, splitDraftTitleAndNote } from "../../features/items/itemPrompt";
 import { formatBackendError } from "../../i18n/errors";
 import { type Attachment, attachmentOf, base64OfBuffer, loadStoredNewSessionDraft, saveStoredNewSessionDraft } from "./drafts";
 import { prepareUploadQueued, UploadPrepareError } from "./prepareUpload";
@@ -41,7 +43,7 @@ const RECENT_LIMIT = 5;
 
 import { type NewSessionPrefill } from "./useMainPages";
 
-export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, onMoreSessions, onClose }: {
+export function NewSessionPage({ prefill, dropped, onLaunched, onDraftSaved, onDraftDeleted, onOpenSession, onMoreSessions, onClose }: {
   prefill: NewSessionPrefill;
   /** 点「最近会话」里的一条：直接回到那条会话接着聊。 */
   onOpenSession?: (sessionId: number) => void;
@@ -53,6 +55,10 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
   onClose?: () => void;
   /** 启动成功：临时负 id、用的 agent、第一句话（可为空）及粘进来的附件。 */
   onLaunched: (tempId: number, provider: AgentId, message: string, attachments: Attachment[]) => void;
+  /** 点「存草稿」把未发送的输入/截图保存到工作区草稿（0 进程）。 */
+  onDraftSaved?: (item: ItemDto) => void;
+  /** 删除当前正在编辑的草稿后回调（关闭草稿编辑态并刷新列表）。 */
+  onDraftDeleted?: () => void;
 }) {
   const t = useT();
   const remote = remoteUi();
@@ -110,7 +116,13 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
   };
   // 还在落盘的粘贴数：大截图写盘要一会儿，「Ctrl+V 紧接回车」会在图回来之前就把会话发出去，
   // 图静默丢掉（做空复现）。落盘期间先不让发。
+  const [savingDraft, setSavingDraft] = useState(false);
+  const [draftSavedHint, setDraftSavedHint] = useState(false);
+  const [draftId, setDraftId] = useState<number | null>(() => (prefill.draftItem && prefill.itemId != null ? prefill.itemId : null));
   const [pasting, setPasting] = useState(0);
+  const isDraftMode = draftId != null;
+  const isChildMode = prefill.itemId != null && prefill.itemRole === "child";
+  const canSaveDraft = !isChildMode && (message.trim().length > 0 || attachments.length > 0);
   const textRef = useRef<HTMLTextAreaElement>(null);
   // 打开即可打字：九成场景目录已按最近一次预填好，第一步就是写第一句话。
   // 手机不抢焦点：一聚焦就弹软键盘盖住半屏，而手机上第一步多半是点项目或换 Agent。
@@ -153,9 +165,66 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
     if (typeof picked === "string") { setCwd(normalizePath(picked)); setError(null); }
   }
 
+  async function saveAsDraft() {
+    if (savingDraft || busy || pasting > 0) return;
+    const dir = cwd.trim();
+    if (!dir) { setError(t.newSession.workspaceRequired); return; }
+    if (!message.trim() && attachments.length === 0) return;
+    const { title, note } = splitDraftTitleAndNote(message, attachments, t.items.draftUntitled);
+    const itemAttachments = draftAttachmentsToItem(attachments);
+    setSavingDraft(true);
+    setError(null);
+    try {
+      const saved = draftId != null
+        ? await itemUpdate(draftId, { title, note, attachments: itemAttachments })
+        : await itemCreate(dir, title, note || null, itemAttachments.length > 0 ? itemAttachments : null);
+      setDraftId(saved.id);
+      // 既然已正式存入工作区草稿，清掉临时新建页草稿，避免下次点「新建会话」还残着同一句。
+      if (!isDraftMode) {
+        saveStoredNewSessionDraft({ prompt: "", attachments: [], promptCwd: dir });
+      }
+      setDraftSavedHint(true);
+      window.setTimeout(() => setDraftSavedHint(false), 1800);
+      onDraftSaved?.(saved);
+    } catch (err) {
+      setError(formatBackendError(err, t.locale));
+    } finally {
+      setSavingDraft(false);
+    }
+  }
+
+  async function deleteCurrentDraft() {
+    if (draftId == null || savingDraft || busy) return;
+    const ok = await appConfirm(t.items.deleteConfirmBody, {
+      title: t.items.deleteConfirmTitle,
+      danger: true,
+      confirmLabel: t.items.deleteItem,
+    });
+    if (!ok) return;
+    setSavingDraft(true);
+    setError(null);
+    try {
+      await itemDelete(draftId);
+      onDraftDeleted?.();
+    } catch (err) {
+      setError(formatBackendError(err, t.locale));
+    } finally {
+      setSavingDraft(false);
+    }
+  }
+
   async function submit() {
-    if (pasting > 0) return;
+    if (pasting > 0 || savingDraft) return;
     if (!cwd.trim()) { setError(t.newSession.workspaceRequired); return; }
+    // 如果当前在编辑草稿且用户改动了文字或截图，发出去前顺手回写到草稿本身，主线标题/附件与第一句话保持一致。
+    if (draftId != null && (message.trim() || attachments.length > 0)) {
+      const { title, note } = splitDraftTitleAndNote(message, attachments, t.items.draftUntitled);
+      await itemUpdate(draftId, {
+        title,
+        note,
+        attachments: draftAttachmentsToItem(attachments),
+      }).catch(() => {});
+    }
     const launched = await form.launch();
     // N-1（走查 2026-11-12）：失败后焦点回到输入框，改完目录或 Agent 直接再按回车。启动期间输入框改成
     // 只读而不是 disabled（被禁用的聚焦控件会把焦点踢到 body）；发送钮同理用 aria-disabled。
@@ -395,6 +464,18 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
                 );
               })}
             </div>
+            {!isChildMode && (
+              <button
+                type="button"
+                className="nsp-draft-btn"
+                data-testid="nsp-save-draft"
+                data-tip={isDraftMode ? t.items.updateDraftTip : t.items.saveDraftTip}
+                disabled={!canSaveDraft}
+                {...busyProps(savingDraft || busy || pasting > 0, () => void saveAsDraft())}
+              >
+                {draftSavedHint ? t.items.savedHint : isDraftMode ? t.items.saveChanges : t.items.saveDraft}
+              </button>
+            )}
             <button
               type="button"
               className="nsp-send"
@@ -404,8 +485,8 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
               // 启动中用 aria-disabled 而不是 disabled：点完发送钮焦点就在它身上，disabled 会把焦点踢到 body（N-1）。
               // 没装 agent 时仍真 disabled（那时焦点不会在它身上）。
               disabled={(avail?.length ?? 0) === 0}
-              aria-disabled={busy || pasting > 0 || undefined}
-              onClick={() => { if (!busy && pasting === 0) void submit(); }}
+              aria-disabled={busy || pasting > 0 || savingDraft || undefined}
+              onClick={() => { if (!busy && pasting === 0 && !savingDraft) void submit(); }}
             >
               {busy ? <span className="nsp-spin" aria-hidden="true" /> : (
                 <Icon glyph={icArrowUp} size={16} />
@@ -469,7 +550,7 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
           <button type="button" className="nsp-m-close" aria-label={t.newSession.cancel} onClick={onClose}>
             <Icon glyph={icClose} size={20} />
           </button>
-          <h1 className="nsp-m-title">{t.newSession.title}</h1>
+          <h1 className="nsp-m-title">{isDraftMode ? t.items.draftPageTitle : t.newSession.title}</h1>
         </header>
         <div className="nsp-m-hero">
           <AgentAppIcon provider={provider} className="nsp-hero-mark" tiled />
@@ -479,11 +560,25 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
           <div className="nsp-where nsp-m-where" data-testid="nsp-where">
             {surfacePill}
           </div>
-          {prefill.itemId != null && prefill.itemTitle && (
+          {(isDraftMode || isChildMode) && (
             <div className="nsp-item-banner" data-testid="nsp-item-banner">
-              {prefill.itemRole === "child"
-                ? t.items.newSessionChildOf(prefill.itemTitle)
-                : t.items.newSessionForItem(prefill.itemTitle)}
+              <span>
+                {isChildMode && prefill.itemTitle
+                  ? t.items.newSessionChildOf(prefill.itemTitle)
+                  : prefill.itemSourceLabel
+                    ? `${t.items.draftBadge} · ${t.items.sourceLabel(prefill.itemSourceLabel)}`
+                    : t.items.draftSendHint}
+              </span>
+              {isDraftMode && (
+                <button
+                  type="button"
+                  className="nsp-item-banner-del"
+                  data-testid="nsp-delete-draft"
+                  {...busyProps(savingDraft || busy, () => void deleteCurrentDraft())}
+                >
+                  {t.items.deleteItem}
+                </button>
+              )}
             </div>
           )}
           {orphansBlock}
@@ -510,7 +605,7 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
               opencode / kimi）铺满，裸 logomark（claude / antigravity）留一圈边。此前一律套一块着色
               方底，codex 的黑方块被套成方中方、几家大小都不一样（用户实拍）。 */}
           <AgentAppIcon provider={provider} className="nsp-hero-mark" tiled />
-          <h1 className="nsp-hero-title">{t.newSession.title}</h1>
+          <h1 className="nsp-hero-title">{isDraftMode ? t.items.draftPageTitle : t.newSession.title}</h1>
         </div>
         {/* 输入框上方一行放「会话怎么开」：在哪个目录、以对话还是 CLI 打开。 */}
         <div className="nsp-where" data-testid="nsp-where">
@@ -525,11 +620,25 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
           />
           {surfacePill}
         </div>
-        {prefill.itemId != null && prefill.itemTitle && (
+        {(isDraftMode || isChildMode) && (
           <div className="nsp-item-banner" data-testid="nsp-item-banner">
-            {prefill.itemRole === "child"
-              ? t.items.newSessionChildOf(prefill.itemTitle)
-              : t.items.newSessionForItem(prefill.itemTitle)}
+            <span>
+              {isChildMode && prefill.itemTitle
+                ? t.items.newSessionChildOf(prefill.itemTitle)
+                : prefill.itemSourceLabel
+                  ? `${t.items.draftBadge} · ${t.items.sourceLabel(prefill.itemSourceLabel)}`
+                  : t.items.draftSendHint}
+            </span>
+            {isDraftMode && (
+              <button
+                type="button"
+                className="nsp-item-banner-del"
+                data-testid="nsp-delete-draft"
+                {...busyProps(savingDraft || busy, () => void deleteCurrentDraft())}
+              >
+                {t.items.deleteItem}
+              </button>
+            )}
           </div>
         )}
         {orphansBlock}

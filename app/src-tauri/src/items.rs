@@ -85,18 +85,48 @@ pub(crate) fn to_dto(record: ItemRecord) -> ItemDto {
     }
 }
 
-fn from_attach_dtos(list: Vec<ItemAttachmentDto>) -> Vec<ItemAttachment> {
+/// 把附件里的本地图片落盘到 Meowo 持久图片目录（`~/.meowo/images/sent`），避免新建页粘贴进 `$TEMP/meowo-paste`
+/// 的草稿图被系统清理后变裂图；非图片文件与已经在持久目录里的图保持原路径。
+fn persist_draft_attachments(list: Vec<ItemAttachmentDto>) -> Vec<ItemAttachment> {
+    let root = images::images_root();
     list.into_iter()
         .take(MAX_ATTACHMENTS)
         .filter(|a| !a.path.trim().is_empty())
-        .map(|a| ItemAttachment {
-            kind: if a.kind.trim().is_empty() {
+        .map(|a| {
+            let raw_path = a.path.trim().to_string();
+            let raw_name = a.name.trim().to_string();
+            let kind = if a.kind.trim().is_empty() {
                 "file".to_string()
             } else {
                 a.kind.trim().to_string()
-            },
-            path: a.path.trim().to_string(),
-            name: a.name.trim().to_string(),
+            };
+            let persisted_path = if kind == "image" {
+                root.as_ref()
+                    .and_then(|r| {
+                        let src = Path::new(&raw_path);
+                        if src.starts_with(r) {
+                            return None;
+                        }
+                        images::store_file_in(r, ImageKind::Sent, src).ok()
+                    })
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or(raw_path)
+            } else {
+                raw_path
+            };
+            let name = if raw_name.is_empty() {
+                Path::new(&persisted_path)
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            } else {
+                raw_name
+            };
+            ItemAttachment {
+                kind,
+                path: persisted_path,
+                name,
+            }
         })
         .collect()
 }
@@ -158,8 +188,9 @@ pub(crate) async fn item_create(
         return Err("item/title_empty".to_string());
     }
     let clean_note = clamp_chars(note.as_deref().unwrap_or(""), NOTE_MAX_CHARS);
-    let atts = from_attach_dtos(attachments.unwrap_or_default());
+    let raw_atts = attachments.unwrap_or_default();
     let created = tauri::async_runtime::spawn_blocking(move || {
+        let atts = persist_draft_attachments(raw_atts);
         let store = open_store(&db_path())?;
         let rec = store
             .create_item(
@@ -202,14 +233,15 @@ pub(crate) async fn item_update(
         }
         None => None,
     };
-    let patch = ItemPatch {
-        title,
-        note: note.map(|s| clamp_chars(&s, NOTE_MAX_CHARS)),
-        plan: plan.map(|s| clamp_chars(&s, PLAN_MAX_CHARS)),
-        conclusion: conclusion.map(|s| clamp_chars(&s, CONCLUSION_MAX_CHARS)),
-        attachments: attachments.map(from_attach_dtos),
-    };
+    let raw_atts = attachments;
     let updated = tauri::async_runtime::spawn_blocking(move || {
+        let patch = ItemPatch {
+            title,
+            note: note.map(|s| clamp_chars(&s, NOTE_MAX_CHARS)),
+            plan: plan.map(|s| clamp_chars(&s, PLAN_MAX_CHARS)),
+            conclusion: conclusion.map(|s| clamp_chars(&s, CONCLUSION_MAX_CHARS)),
+            attachments: raw_atts.map(persist_draft_attachments),
+        };
         let store = open_store(&db_path())?;
         store
             .update_item(id, patch, now_ms())

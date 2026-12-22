@@ -117,7 +117,6 @@ import { listAgents, type AgentDescriptor } from "../api";
 import { agentAssets, tintStyle } from "../providers";
 import { useItems } from "../features/items/useItems";
 import { buildChildSessionPrompt, buildStartItemPrompt, itemHasRichProgress } from "../features/items/itemPrompt";
-import { ItemDraftPage } from "../features/items/ItemDraftPage";
 import { icChevronLeft } from "../icons/glyphs.chat";
 import { Icon } from "../icons/Icon";
 
@@ -991,7 +990,7 @@ export function ChatWindow() {
   // 主区的新建会话页 / 会话管理页 / 应用内设置页：开合、入口事件、选会话时让位（chat/useMainPages）。
   const {
     adminOpen, adminStatus, adminWorkspaces, newSessionOpen, newSessionDrop, newSessionOpenRef,
-    activeItemId, openItemPage, closeItemPage, openNewSessionForItem,
+    openNewSessionForItem,
     settingsOpen, settingsRequest, openSettingsPage, closeSettingsPage,
     openAdmin, openAdminDone, openAdminFromOverlay, openAdminFor, closeAdmin, leavePages, selectSession, selectFromOverlay, dropPaths,
     closeNewSession, handOffToChat,
@@ -1035,11 +1034,11 @@ export function ChatWindow() {
   // 新建会话页 / 会话管理页 / 应用内设置页盖住主区时，右侧面板跟着让位（用户实拍 2026-11-09：新建页还挂着上一个
   // 会话的「更改」）。只把可见性压成收起、不卸载：回到会话时终端、浏览器、打开的文件原样还在；
   // 走 visible=false 而不是藏 DOM，面板里的浏览器是原生 webview，只有收起态才会把它藏掉。
-  const pageCovered = adminOpen || !!newSessionOpen || settingsOpen || activeItemId != null;
+  const pageCovered = adminOpen || !!newSessionOpen || settingsOpen;
 
-  // 工作区「事项」（主线）状态：与侧栏、未开始草稿页、右侧「进展」面板共用同一份数据。
+  // 工作区「事项」（主线）状态：与侧栏、新建页草稿、右侧「进展」面板共用同一份数据。
   const itemsState = useItems();
-  const activeDraftItem = activeItemId != null ? (itemsState.byId.get(activeItemId) ?? null) : null;
+  const activeDraftItemId = newSessionOpen?.draftItem && newSessionOpen.itemId != null ? newSessionOpen.itemId : null;
   const currentSessionItemLink = sessionId !== 0 ? (itemsState.bySessionId.get(sessionId) ?? null) : null;
   const currentItem = currentSessionItemLink?.item ?? null;
   const [itemSessionsIndex, setItemSessionsIndex] = useState<ReadonlyMap<number, LiveSession>>(() => new Map());
@@ -1057,17 +1056,27 @@ export function ChatWindow() {
     return () => { alive = false; };
   }, [currentItem]);
 
-  const startDraftItem = useCallback((item: ItemDto) => {
+  // 点击未开始的草稿（或拆分出的独立事项）：直接带着文字和截图打开新建页，改完按发送就原地开聊，不设中转页。
+  const openDraftItem = useCallback((itemId: number) => {
+    const item = itemsState.byId.get(itemId);
+    if (!item) return;
+    const main = item.sessions.find((s) => s.role === "main") ?? item.sessions[0] ?? null;
+    if (main) {
+      selectSession(main.sessionId);
+      return;
+    }
     const { prompt: initPrompt, attachments: initAtts } = buildStartItemPrompt(item);
     openNewSessionForItem({
       cwd: item.workspaceCwd,
       itemId: item.id,
       itemRole: "main",
       itemTitle: item.title,
+      itemSourceLabel: item.sourceLabel || null,
+      draftItem: true,
       initialPrompt: initPrompt,
       initialAttachments: initAtts,
     });
-  }, [openNewSessionForItem]);
+  }, [itemsState.byId, openNewSessionForItem, selectSession]);
 
   const spawnChildForItem = useCallback((item: ItemDto, entry?: ItemLedgerEntryDto | null) => {
     const { prompt: initPrompt, attachments: initAtts } = buildChildSessionPrompt(item, entry);
@@ -1094,10 +1103,10 @@ export function ChatWindow() {
         },
         onSpawnChild: spawnChildForItem,
         onSelectSession: selectSession,
-        onOpenItem: openItemPage,
+        onOpenItem: openDraftItem,
       },
     };
-  }, [currentItem, itemsState.items, itemSessionsIndex, insertPanelPrompt, spawnChildForItem, selectSession, openItemPage]);
+  }, [currentItem, itemsState.items, itemSessionsIndex, insertPanelPrompt, spawnChildForItem, selectSession, openDraftItem]);
 
   // 右侧面板整块（页签状态、宽度、信息栏、快捷键、reveal、Lead、「更改」数据、面板模型）见 features/sidePanel。
   // 标题栏、命令面板、ReviewBar、停靠区、对话会话页读它的结果，<SidePanelHost> 渲染面板本身。
@@ -1493,29 +1502,27 @@ export function ChatWindow() {
       onClose={close}
       sidebarToggle={sidebarToggleButton}
       remoteSessions={remoteUi() && narrow ? {
-        hidden: !remoteListMode || activeItemId != null || newSessionOpen != null,
+        hidden: !remoteListMode || newSessionOpen != null,
         activeId: sessionId,
-        activeItemId,
+        activeItemId: activeDraftItemId,
         itemsState,
         approvalAwaitingIds,
         visibleOrderRef: sidebarOrderRef,
         searchInputRef: sidebarSearchRef,
         onSelect: selectFromOverlay,
-        onSelectItem: openItemPage,
-        onStartItem: startDraftItem,
+        onSelectItem: openDraftItem,
         onPrefetch: prefetchSession,
       } : null}
       sidebar={{
-        activeId: newSessionOpen || activeItemId != null ? 0 : sessionId,
-        activeItemId,
+        activeId: newSessionOpen ? 0 : sessionId,
+        activeItemId: activeDraftItemId,
         itemsState,
-        newSessionActive: newSessionOpen != null,
+        newSessionActive: newSessionOpen != null && !newSessionOpen.draftItem,
         approvalAwaitingIds,
         visibleOrderRef: sidebarOrderRef,
         attentionIdsRef: sidebarAttentionRef,
         searchInputRef: sidebarSearchRef,
-        onSelectItem: openItemPage,
-        onStartItem: startDraftItem,
+        onSelectItem: openDraftItem,
         onPrefetch: prefetchSession,
         onOpenSettings: openSettingsPage,
       }}
@@ -1539,27 +1546,11 @@ export function ChatWindow() {
       dragHover={dragHover}
       newSessionOpen={newSessionOpen != null}
       mainRef={chatMainRef}
-      mainHidden={adminOpen || !!newSessionOpen || activeItemId != null}
+      mainHidden={adminOpen || !!newSessionOpen}
       panel={<SidePanelHost host={panelHost} width={shownPanelWidth} sessionPrUrls={sessionPrUrls} />}
       statusBar={statusBar}
       dialogs={dialogMounts}
       pages={<>
-      {activeDraftItem && !adminOpen && !newSessionOpen && (
-        <div className={"chat-main chat-item-draft-main" + (compactChrome ? " is-remote" : "")}>
-          <ItemDraftPage
-            item={activeDraftItem}
-            phone={compactChrome}
-            onStartWithAgent={startDraftItem}
-            onOpenSession={selectSession}
-            onBack={compactChrome ? closeItemPage : undefined}
-            onDeleted={() => {
-              closeItemPage();
-              itemsState.refresh();
-            }}
-            onUpdated={() => itemsState.refresh()}
-          />
-        </div>
-      )}
       {adminOpen && (
         <div className="chat-main chat-admin-main">
           <SessionAdmin key={`${adminStatus}:${adminWorkspaces.join("|")}`} initialWorkspaces={adminWorkspaces} initialStatus={adminStatus} onBack={closeAdmin} onOpen={selectSession} />
@@ -1573,6 +1564,14 @@ export function ChatWindow() {
             dropped={newSessionDrop}
             onOpenSession={selectSession}
             onMoreSessions={openAdminFor}
+            onDraftSaved={() => {
+              itemsState.refresh();
+              if (compactChrome) closeNewSession();
+            }}
+            onDraftDeleted={() => {
+              itemsState.refresh();
+              closeNewSession();
+            }}
             // 手机是盖在列表上的整页，要有自己的关闭钮；桌面与宽屏网页靠侧栏选会话让位，不传。
             onClose={compactChrome ? closeNewSession : undefined}
             onLaunched={(tempId, launchedProvider, message, files) => {

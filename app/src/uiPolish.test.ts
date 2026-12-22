@@ -81,8 +81,7 @@ describe("U2 断行", () => {
       ".chat-form-answer dd",
       // 子任务展开后的任务说明（SubagentBlock.tsx）：主 agent 写给子代理的要求，保留它的换行。
       ".chat-subagent-prompt-text",
-      // 事项草稿结论、当前方案、上下文说明（ItemDraftPage / ItemProgressPanel）：多行正文保留换行。
-      ".item-draft-conclusion p",
+      // 事项当前方案与上下文说明（ItemProgressPanel）：多行正文保留换行。
       ".item-plan-box",
       ".item-context-note"]);
     // 规则写在这些元素或它们的后代上，已由退回列表覆盖（text-wrap-style 继承）。

@@ -1,5 +1,43 @@
-import type { ItemDto, ItemLedgerEntryDto } from "../../api";
+import type { ItemAttachmentDto, ItemDto, ItemLedgerEntryDto } from "../../api";
 import type { Attachment } from "../../views/chat/drafts";
+
+/**
+ * 从新建页自由输入的一段话（可带多行）切出草稿事项的 title 与 note：
+ * - 第一行作为侧栏显示的标题（最长 120 字），其余行保留在 note 里；
+ * - 只有图片/附件没有文字时，用首张附件文件名兜底作标题。
+ */
+export function splitDraftTitleAndNote(
+  rawText: string,
+  attachments: readonly Attachment[],
+  fallbackTitle: string,
+): { title: string; note: string } {
+  const normalized = rawText.replace(/\r\n/g, "\n").trim();
+  if (!normalized) {
+    const firstFile = attachments[0]?.name?.trim();
+    return { title: firstFile || fallbackTitle, note: "" };
+  }
+  const idx = normalized.indexOf("\n");
+  if (idx === -1) {
+    return { title: normalized.slice(0, 120).trim(), note: "" };
+  }
+  const firstLine = normalized.slice(0, idx).trim();
+  const rest = normalized.slice(idx + 1).trim();
+  return {
+    title: (firstLine || rest).slice(0, 120).trim(),
+    note: firstLine ? rest : "",
+  };
+}
+
+/** 把新建页的 Attachment 列表映射为可持久化的 ItemAttachmentDto 列表。 */
+export function draftAttachmentsToItem(attachments: readonly Attachment[]): ItemAttachmentDto[] {
+  return attachments
+    .filter((file) => file.path.trim().length > 0)
+    .map((file) => ({
+      kind: file.image ? "image" : "file",
+      path: file.path,
+      name: file.name,
+    }));
+}
 
 /**
  * 事项启动会话 / 派子会话 / 接着做时的预填提示词构造器（纯函数，无副作用）。

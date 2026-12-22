@@ -15,10 +15,14 @@ import type { Attachment } from "./drafts";
 export type NewSessionPrefill = {
   cwd?: string | null;
   provider?: string | null;
-  /** 从未开始事项「交给 Agent」或从主线「派子会话」进来时的预填字段。 */
+  /** 从侧栏点开未开始的草稿，或从主线「派子会话」进来时的预填字段。 */
   itemId?: number | null;
   itemRole?: "main" | "child" | null;
   itemTitle?: string | null;
+  /** 草稿自动填入的来源（如「来自：…会话」），仅用于草稿页顶部的轻提示。 */
+  itemSourceLabel?: string | null;
+  /** 是否以「编辑未开工草稿」模式打开（直接编辑内容，按发送就原地开聊并绑定为主线）。 */
+  draftItem?: boolean;
   initialPrompt?: string | null;
   initialAttachments?: Attachment[] | null;
 };
@@ -59,8 +63,6 @@ export function useMainPages({ resetTo, closeOverlay, onBeforeOpenSettings }: {
   // 新建会话页（对照 Kimi：不弹窗，主区就地换成新建页）。nonce 让再点一次「新建会话」
   // 带上新的预填；未启动的输入与选择由新建页草稿恢复，切去看别的会话不会丢。
   const [newSessionOpen, setNewSessionOpen] = useState(initialNewSession);
-  // 未开始事项的草稿页（点击侧栏里的未开始事项时就地打开，不跑任何 CLI 进程）。
-  const [activeItemId, setActiveItemId] = useState<number | null>(null);
   // 应用内设置页：覆盖整窗内容区，主工作区隐藏不卸载。
   const [settingsRequest, setSettingsRequest] = useState<SettingsPageRequest | null>(initialSettings);
   const [settingsOpen, setSettingsOpen] = useState(() => initialSettings() !== null);
@@ -90,7 +92,6 @@ export function useMainPages({ resetTo, closeOverlay, onBeforeOpenSettings }: {
   const showAdmin = useCallback((status: AdminStatus, workspaces: string[]) => {
     setSettingsOpen(false);
     setNewSessionOpen(null);
-    setActiveItemId(null);
     setAdminWorkspaces(workspaces);
     setAdminStatus(status);
     setAdminOpen(true);
@@ -100,24 +101,12 @@ export function useMainPages({ resetTo, closeOverlay, onBeforeOpenSettings }: {
     setSettingsOpen(false);
     setNewSessionOpen(null);
     setAdminOpen(false);
-    setActiveItemId(null);
   }, []);
-
-  const openItemPage = useCallback((itemId: number) => {
-    closeOverlay();
-    setSettingsOpen(false);
-    setNewSessionOpen(null);
-    setAdminOpen(false);
-    setActiveItemId(itemId);
-  }, [closeOverlay]);
-
-  const closeItemPage = useCallback(() => setActiveItemId(null), []);
 
   const openNewSessionForItem = useCallback((prefill: NewSessionPrefill) => {
     closeOverlay();
     setSettingsOpen(false);
     setAdminOpen(false);
-    setActiveItemId(null);
     setNewSessionDrop(null);
     setNewSessionOpen({ ...prefill, nonce: Date.now() });
   }, [closeOverlay]);
@@ -170,7 +159,6 @@ export function useMainPages({ resetTo, closeOverlay, onBeforeOpenSettings }: {
     closeOverlay();
     setSettingsOpen(false);
     setAdminOpen(false);
-    setActiveItemId(null);
     setNewSessionDrop(null);
     setNewSessionOpen({ cwd: event.payload?.cwd, provider: event.payload?.provider, nonce: Date.now() });
   });
@@ -182,7 +170,6 @@ export function useMainPages({ resetTo, closeOverlay, onBeforeOpenSettings }: {
       const detail = (event as CustomEvent<NewSessionPrefill | undefined>).detail;
       closeOverlay();
       setAdminOpen(false);
-      setActiveItemId(null);
       setNewSessionDrop(null);
       setNewSessionOpen({ cwd: detail?.cwd, provider: detail?.provider, nonce: Date.now() });
     };
@@ -209,7 +196,7 @@ export function useMainPages({ resetTo, closeOverlay, onBeforeOpenSettings }: {
 
   return {
     adminOpen, adminStatus, adminWorkspaces, newSessionOpen, newSessionDrop, newSessionOpenRef,
-    activeItemId, openItemPage, closeItemPage, openNewSessionForItem,
+    openNewSessionForItem,
     settingsOpen, settingsRequest, settingsOpenRef, openSettingsPage, closeSettingsPage,
     openAdmin, openAdminDone, openAdminFromOverlay, openAdminFor, closeAdmin, leavePages, selectSession, selectFromOverlay, dropPaths,
     closeNewSession, handOffToChat,
