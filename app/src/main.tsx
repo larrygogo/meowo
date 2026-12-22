@@ -24,9 +24,13 @@ const Updater = React.lazy(() => import("./views/Updater").then((m) => ({ defaul
 const Onboarding = React.lazy(() =>
   import("./views/Onboarding").then((m) => ({ default: m.Onboarding })),
 );
-const ChatWindow = React.lazy(() =>
-  import("./views/ChatWindow").then((m) => ({ default: m.ChatWindow })),
-);
+const ChatWindow = React.lazy(async () => {
+  const [chat] = await Promise.all([
+    import("./views/ChatWindow"),
+    import("./views/chat/drafts").then((m) => m.restoreDesktopDrafts()),
+  ]);
+  return { default: chat.ChatWindow };
+});
 // 面板浏览器上浮着的提示胶囊：对话窗里的一个子视图（label `bpbar-<页签 id>`），窗口 label 仍是
 // chat，所以要按视图 label 分流（见 browser_pane.rs 的 sync_agent_bar）。
 const AgentBarRoot = React.lazy(() =>

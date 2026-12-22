@@ -71,7 +71,7 @@ function shownAs(item: JournalItem): "user" | "meta" | "output" | null {
       return "output";
     case "status":
       if (body.presentation === "error" || body.presentation === "plan") return "output";
-      if (isHandover(body.presentation) || ["compaction", "interrupted", "retry", "clear"].includes(body.presentation)) return "meta";
+      if (isHandover(body.presentation) || ["compaction", "interrupted", "retry", "clear", "engine-switched"].includes(body.presentation)) return "meta";
       return body.text || body.label ? "meta" : null;
     case "request":
       return body.state === "pending" ? null : "meta";

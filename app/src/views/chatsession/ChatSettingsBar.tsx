@@ -12,6 +12,7 @@ import { useMenuPopup } from "../menu";
 import { ChoiceMenu, ChoiceRow } from "../../features/modelMode/ChoiceMenu";
 import { effortLabel } from "../../features/modelMode/EffortChoices";
 import { ContextMeter } from "../chat/ContextMeter";
+import type { ModelSwitcher } from "../../features/modelMode/ModelSources";
 import { ModelMenu, ModelLabel } from "../chat/ModelMenu";
 import { modelMenuState, modeMenuAvailability } from "../chat/availability";
 import { launchChoiceName, launchChoiceSub, modeChoiceViews } from "../chat/modeChoices";
@@ -37,6 +38,7 @@ type Props = {
   /** 模型菜单里的「已收藏」其他引擎与「更多模型…」（模型市场在窗口外壳里）。 */
   starred?: { id: string; label: string; detail: string }[];
   onMore?: () => void;
+  switcher?: ModelSwitcher;
   onPickOther?: (id: string) => void;
   /** 发这家声明的压缩命令；不给 = 上下文卡片不出「压缩」按钮。 */
   onCompact?: (() => void) | null;
@@ -46,7 +48,7 @@ function assignRef<T>(ref: { current: T | null }, node: T | null) {
   ref.current = node;
 }
 
-export function ChatSettingsBar({ settings, history, chatUi, tone, agentName, disabled, sending, phone, hasContent, modelButtonRef, permissionButtonRef, starred, onMore, onPickOther, onCompact = null }: Props) {
+export function ChatSettingsBar({ settings, history, chatUi, tone, agentName, disabled, sending, phone, hasContent, modelButtonRef, permissionButtonRef, starred, onMore, onPickOther, switcher, onCompact = null }: Props) {
   const t = useT();
   const [modelOpen, setModelOpen] = useState(false);
   const [modeMenu, setModeMenu] = useState<string | null>(null);
@@ -183,7 +185,7 @@ export function ChatSettingsBar({ settings, history, chatUi, tone, agentName, di
       >
         <span className="chat-model-narrow-icon" aria-hidden="true"><Icon glyph={icSparkles} size={14} /></span>
         <ModelLabel name={modelName} effort={shownEffort} />
-        {settings.settings.applying
+        {settings.settings.applying || switcher?.switching
           ? <span className="chat-model-spinner" aria-hidden="true" />
           : models.length > 0 && <Icon glyph={icChevronDown} size={12} className="chat-model-chevron" />}
       </button>
@@ -195,6 +197,7 @@ export function ChatSettingsBar({ settings, history, chatUi, tone, agentName, di
           effort={effortMenu ? { levels: effortMenu.levels, current: shownEffort ?? "", busy: settings.settings.applying, onPick: settings.pickEffort } : undefined}
           {...modelMenuState(t, chatUi, tone, effortMenu !== null)}
           starred={starred}
+          switcher={switcher && { ...switcher, refresh: settings.reloadCatalog }}
           probing={false}
           unavailable={null}
           cacheHint={hasContent}

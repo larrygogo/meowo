@@ -1355,6 +1355,14 @@ export function ChatWindow() {
   const modelMenu = useModelMenuOrchestration({
     t, sessionId, history, chatUi, provider, chatPage, tone, toneRef, sending, isCurrentOperation, setSendError, retryRef,
     setTerminalMonitorNeeded, sendText, terminalAttentionRef, setTerminalAttention, sessionSettings, startProviderCopy,
+    setSourceBusy: setSending,
+    saveBeforeSwitch: composer.saveBeforeSwitch,
+    refreshSource: () => {
+      void refresh();
+      void sessionLaunchSelections(sessionId).then((map) => {
+        if (isCurrentOperation()) setStoredSelections(map);
+      }).catch(() => {});
+    },
     selectModel, selectEffort, chooseTerminalOption, refs: menuRefs, menus, probe, data: modeData,
   });
   const { modelPickerItems, chatPagePickModelRef, onModelPick, cancelTerminalMenu, starredTargets } = modelMenu;
@@ -1599,7 +1607,7 @@ export function ChatWindow() {
           onUsage: () => { if (provider) openAgentUsage(provider); },
           onNewSession: () => void openNewSessionWindow({ cwd: dirGone ? dirGoneOrigin : cwd, provider }).catch(() => {}),
           modelButtonRef, permissionButtonRef,
-          starred: starredTargets,
+          starred: starredTargets, switcher: modelMenu.modelSelect.switcher,
           onModelMore: switchTargets.length > 0 ? () => setModelMarketOpen(true) : undefined,
           onPickOther: onModelPick,
           pickModelRef: chatPagePickModelRef,

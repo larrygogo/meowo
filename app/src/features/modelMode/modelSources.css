@@ -1,0 +1,63 @@
+/* 模型菜单的搜索框：清单长或有多个账号时出现。 */
+.chat-model-menu.chat-model-quick:has(.chat-model-search) { width: calc(336px * var(--cc-ui)); }
+.chat-model-search { display: flex; align-items: center; gap: var(--sp-8); padding: var(--sp-2) var(--sp-6) var(--sp-6) var(--sp-12); color: var(--cc-text-faint); }
+.chat-model-search input { flex: 1; min-width: 0; height: var(--btn-h-lg); background: transparent; border: 0; padding: 0; color: var(--cc-text); font: inherit; font-size: var(--text-sm); }
+.chat-model-search input::placeholder { color: var(--cc-text-faint); }
+.chat-model-search + .is-list { min-height: calc(40px * var(--cc-ui)); overscroll-behavior: contain; }
+.chat-model-search:focus-within + .is-list .chat-model-item[data-highlighted] { background: var(--fill-selected-hover); }
+.chat-model-search:focus-within + .is-list .chat-model-item.is-active:not([data-highlighted]) { background: transparent; }
+.chat-model-quick .chat-model-item-detail { flex: 0 1 auto; max-width: 48%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chat-sheet-body:has(.chat-model-search) { display: flex; flex-direction: column; }
+.chat-sheet-list.chat-model-quick:has(.chat-model-search) { min-height: 0; }
+.chat-sheet-list .chat-model-search input { height: 44px; font-size: 16px; }
+.chat-sheet-list .chat-model-search button { width: 44px; height: 44px; }
+
+/* 有 Agent 栏时换一家清单长短不一，固定高度免得菜单跳动；没有 Agent 栏就按内容高。 */
+.chat-model-menu.chat-model-quick:has(.model-agent-rail) {
+  width: calc(388px * var(--cc-ui));
+  height: calc(384px * var(--cc-ui));
+}
+.chat-model-search input::-webkit-search-cancel-button { display: none; }
+.model-source-panel {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: calc(76px * var(--cc-ui));
+  border-top: var(--hairline) solid var(--cc-border);
+}
+.model-source-panel + .chat-model-quick-section { border-top: var(--hairline) solid var(--cc-border); }
+.model-source-panel .chat-model-quick-section.is-list {
+  flex: 1;
+  min-width: 0;
+  padding-inline-start: var(--sp-6);
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.chat-model-search:focus-within + .model-source-panel [data-highlighted] { background: var(--fill-selected-hover); }
+.model-source-panel .chat-model-quick-head { padding-inline-start: var(--sp-12); }
+.chat-model-quick .model-source-panel .chat-model-item { padding-inline-start: var(--sp-12); min-height: calc(36px * var(--cc-ui)); }
+.model-agent-rail {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--sp-4);
+  padding: var(--sp-6) var(--sp-6) var(--sp-6) 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  border-right: var(--hairline) solid var(--cc-border);
+}
+.model-agent-rail button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: calc(36px * var(--cc-ui));
+  height: calc(36px * var(--cc-ui));
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-md);
+  color: var(--cc-text);
+  cursor: pointer;
+}
+.model-agent-rail button:is(:hover, :focus-visible) { background: var(--fill-selected); }
+.model-agent-rail button[aria-pressed="true"] { background: var(--fill-selected-hover); }
+.model-agent-rail span, .model-agent-rail :is(svg,img) { display: block; width: calc(21px * var(--cc-ui)); height: calc(21px * var(--cc-ui)); }

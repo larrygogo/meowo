@@ -2249,6 +2249,23 @@ export type LineageEntry = LineageEntryDto;
  * 把会话复制到另一个 provider：结构化历史导出成交接文件，在同一目录用目标 agent 起一个
  * 独立的新会话（返回临时负 id，走既有 binding 轮询换真 id）。原会话不结束、不串接续链。
  */
+/** 会话所用的账号。id 为空 = 这个 Agent 的默认登录；relay = 用 API 地址和密钥的账号。 */
+export type ModelSource = { id: string | null; relay: boolean };
+export type ModelSourceView = ModelSource & { name: string; current: boolean; models: ModelCatalogEntry[] };
+
+export function modelSources(provider: AgentId, sessionId?: number, cwd?: string | null): Promise<ModelSourceView[]> {
+  return invoke("model_sources", { provider, sessionId: sessionId ?? null, cwd: cwd ?? null });
+}
+/** 对话里换账号：仍是同一条会话。from 是菜单里显示的当前账号，会话已变时后端拒绝。 */
+export function switchSessionSource(sessionId: number, provider: AgentId, from: ModelSource, source: ModelSource, model: string): Promise<void> {
+  return invoke("switch_session_source", { sessionId, provider, from, source, model });
+}
+
+/** 对话里换引擎：仍是同一条会话。from 是当前引擎；source、model 不给就用目标引擎现在的账号和默认模型。 */
+export function switchSessionEngine(sessionId: number, from: AgentId, provider: AgentId, source?: ModelSource, model?: string): Promise<void> {
+  return invoke("switch_session_engine", { sessionId, from, provider, source: source ?? null, model: model ?? null });
+}
+
 export function copySessionToProvider(
   sessionId: number,
   targetProvider: AgentId,

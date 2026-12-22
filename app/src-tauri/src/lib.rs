@@ -48,6 +48,7 @@ mod lead_conversation;
 mod lead_native;
 mod lead_runtime;
 mod mcp_receipts;
+mod model_sources;
 mod memory_scope;
 mod team;
 mod team_personal;
@@ -2116,6 +2117,11 @@ pub fn run() {
             session_settings::agent_launch_defaults,
             session_settings::agent_dynamic_mode_choices,
             session_settings::apply_session_settings,
+            model_sources::model_sources,
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            terminal::source::switch_session_source,
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            terminal::engine::switch_session_engine,
             session_settings::session_live_settings,
             session_settings::record_session_settings,
             session_settings::queue_session_settings,

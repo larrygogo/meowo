@@ -35,7 +35,7 @@ function instrument(lib) {
     'session_launch_selections set_session_launch_selection managed_terminal_binding',
     'acp::send_acp_prompt acp::cancel_acp_turn acp::stop_acp_session terminal::reopen_chat_session',
     'journal::chat_journal_snapshot journal::chat_journal_since watch::mark_session_read',
-    'terminal::continue_in_terminal terminal::fork_chat_session terminal::clear_chat_context session_settings::apply_session_settings',
+    'terminal::continue_in_terminal terminal::fork_chat_session terminal::clear_chat_context session_settings::apply_session_settings model_sources::model_sources terminal::source::switch_session_source terminal::engine::switch_session_engine profile::api::create_api_profile',
     'delegation::delegation_capabilities delegation::delegation_get delegation::delegation_history delegation::delegation_session_links',
     'resolve_pending_approval delegation::delegation_act lead_task_snapshot',
     'get_settings set_settings host_os list_agents list_all_agents agent_chat_ui profile::list_profiles profile::set_active_profile',
@@ -45,14 +45,14 @@ function instrument(lib) {
     'session_settings::agent_dynamic_mode_choices new_session recent_cwds workspace::workspace_list',
     'prompt_queue::prompt_queue_list prompt_queue::prompt_queue_enqueue prompt_queue::prompt_queue_claim_batch',
     'prompt_queue::prompt_queue_dispatch_chat prompt_queue::prompt_queue_finish prompt_queue::prompt_queue_orphans',
-    'prompt_queue::prompt_queue_claim prompt_queue::prompt_queue_release device_context::report_session_view',
+    'prompt_queue::prompt_queue_claim prompt_queue::prompt_queue_release',
     'open_new_session_window open_settings register_approval_consumer unregister_approval_consumer',
     'shell_terminal::shell_terminal_list_all material::window_material snap_layout::set_caption_overlay_rects'
   ].join(' ').split(' ')
   for (const cmd of allowed) assert.ok(registered.includes(cmd + ','), 'unregistered ' + cmd)
   assert.ok(!registered.includes('delegation_start,'))
   // 只有并发冲突和未绑定中断测试可走这个入口。测试命令不接受写权限。
-  allowed.push('probe_reserved_dispatch')
+  allowed.push('probe_reserved_dispatch', 'confirm::confirm_dialog')
   const host = read(local('host.rs')).replace('// APP_STATE', lib.slice(state, handler))
     .replace('// HANDLERS', '.invoke_handler(tauri::generate_handler![' + allowed.join(', ') + '])')
   return '#![allow(dead_code, unused_imports)]\n' + lib.slice(0, start) + host + lib.slice(end)
@@ -91,6 +91,14 @@ export async function build(previous) {
     const source = join(src, file)
     if (key.endsWith('.rs') || key.endsWith('.sql')) product.update(key).update(readFileSync(source))
     if (key === 'src/lib.rs') return put(file, instrument(read(source)))
+    if (key === 'src/confirm.rs') {
+      // 确认框是独立的原生小窗，弹出来会抢用户的焦点。改为把文案记进宿主日志并当作同意。
+      const confirm = read(source)
+      const body = confirm.indexOf('{\n', confirm.indexOf(') -> Result<bool, String>', confirm.indexOf('fn confirm_dialog(')))
+      assert.ok(body > 0)
+      return put(file, '#![allow(unreachable_code, unused_variables)]\n' + confirm.slice(0, body + 2)
+        + '    println!("CONFIRM {title} | {message}");\n    return Ok(true);\n' + confirm.slice(body + 2))
+    }
     if (key === 'src/window.rs') {
       // 新建会话仍由产品 emit 切换会话，只禁止把测试用的隐藏窗口拉到前台。
       const window = read(source)

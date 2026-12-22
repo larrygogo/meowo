@@ -250,7 +250,8 @@ impl Store {
     /// v35: （只在开发分支用过的回填，已作废；v36 的补列对 v35 库同样生效。）
     /// v36: sessions 加 origin_known 列（这条会话由认得 created_in_meowo 的版本写入，来源可信）。
     /// v37: 加 session_profile_history 表（会话换账号前在哪个账号、用到什么时候）。
-    const USER_VERSION: i64 = 37;
+    /// v38: 加 session_bindings 表（一条对话先后用过的原生会话，对话里换引擎用）。
+    const USER_VERSION: i64 = 38;
 
     /// 一次性建表 + 迁移 + 建索引，用 `PRAGMA user_version` 门控：已是最新版直接返回，
     /// 避免 statusline/hook 每次 open 都重跑 DDL 与注定失败的 ALTER（hot-path 浪费）。
@@ -265,6 +266,7 @@ impl Store {
         }
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(crate::managed::SCHEMA)?;
+        conn.execute_batch(crate::bindings::SCHEMA)?;
         if version == 29 {
             let tx = ImmediateTx::begin(conn)?;
             tx.conn.execute_batch(
@@ -556,7 +558,8 @@ impl Store {
         // 「等待你回复」通知对每个外来新会话空响一次（watch.rs 的 waiting_fingerprint）。
         tx.execute(
             "INSERT INTO sessions (project_id, cc_session_id, status, started_at, last_event_at, origin_known)
-             VALUES (?1, ?2, 'running', ?3, ?3, 1)
+             SELECT ?1, ?2, 'running', ?3, ?3, 1
+             WHERE NOT EXISTS (SELECT 1 FROM session_bindings WHERE native_id = ?2)
              ON CONFLICT(cc_session_id) DO UPDATE SET
                  status = CASE WHEN sessions.status = 'ended' THEN 'waiting' ELSE sessions.status END,
                  last_event_at = excluded.last_event_at,
@@ -1522,6 +1525,14 @@ impl Store {
     /// 否则换完会话仍在，底栏的用量却空了。新 id 已被占用时整笔回滚。
     pub fn rebind_session_id(&self, session_id: i64, new_cc_session_id: &str) -> Result<(), StoreError> {
         let tx = self.conn.unchecked_transaction()?;
+        // 跨服务商分叉也会收到原线程迟到的上报，和换引擎一样保留其归属。它不再用于恢复。
+        self.reclaim_native(session_id, new_cc_session_id)?;
+        tx.execute(
+            "INSERT INTO session_bindings (native_id, session_id, provider, profile, launch_args, seen, left_at)
+             SELECT cc_session_id, id, COALESCE(provider, ?3), profile, launch_args, ?4, ?5
+             FROM sessions WHERE id=?1 AND cc_session_id<>?2",
+            rusqlite::params![session_id, new_cc_session_id, crate::models::DEFAULT_PROVIDER, i64::MIN, crate::now_ms()],
+        )?;
         tx.execute(
             "UPDATE session_context SET cc_session_id=?2 WHERE cc_session_id=(
                  SELECT cc_session_id FROM sessions WHERE id=?1)",
@@ -1996,6 +2007,15 @@ impl Store {
     ) -> Result<(), StoreError> {
         let tx = self.conn.unchecked_transaction()?;
         Self::set_profile_in(&tx, session_id, profile, now_ms)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 会话里换账号：账号和启动选择在同一笔事务里写，恢复时不会读到新账号配旧模型。
+    pub fn set_session_source(&self, session_id: i64, profile: Option<&str>, launch_args: &str, now_ms: i64) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        Self::set_profile_in(&tx, session_id, profile, now_ms)?;
+        tx.execute("UPDATE sessions SET launch_args = ?1 WHERE id = ?2", rusqlite::params![launch_args, session_id])?;
         tx.commit()?;
         Ok(())
     }

@@ -313,6 +313,7 @@ fn register(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn start(
     app: tauri::AppHandle,
     broker: crate::pty::PtyBroker,
@@ -321,6 +322,7 @@ pub(crate) fn start(
     env: &[(String, String)],
     tier: Option<AcpTier>,
     selections: &HashMap<String, String>,
+    adopt: Option<&crate::acp::adapter::Adopt>,
 ) -> Result<i64, String> {
     let mut launched = launch(&broker, exe, cwd, env, None)?;
     let created = match launched.http.post("/session", Some(&json!({}))) {
@@ -334,7 +336,7 @@ pub(crate) fn start(
         launched.kill();
         return Err("OpenCode 建会话没有返回会话 id".into());
     };
-    let sid = match crate::acp::session::create_row("opencode", cwd, &oc_id, launched.pid, env) {
+    let sid = match crate::acp::session::claim_row("opencode", cwd, &oc_id, launched.pid, env, adopt) {
         Ok(sid) => sid,
         Err(e) => {
             launched.kill();

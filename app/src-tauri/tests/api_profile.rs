@@ -214,6 +214,14 @@ fn api_profiles_end_to_end() {
         let relay = api::resume_env("agy-default").unwrap();
         assert_eq!(get(&relay, "MEOWO_PROFILE"), Some(g.as_str()));
         assert_eq!(get(&relay, "AGY_LLM_GATEWAY_URL"), Some("https://gw.example.com"));
+        // 对话里单独选过账号：全局切走后仍用它；那个账号删掉后跟全局走，会话不能从此打不开。
+        let own = api::create("antigravity", "", "https://own.example.com/v1", "gpt-o", "bearer", "sk-own").unwrap();
+        assert_eq!(api::chat_row_profile("antigravity", &cwd, "agy-own", &env_g).as_deref(), Some(g.as_str()));
+        api::pin("agy-own", &own);
+        assert_eq!(get(&api::resume_env("agy-own").unwrap(), "MEOWO_PROFILE"), Some(own.as_str()));
+        api::remove("antigravity", &own).unwrap();
+        let after = api::resume_env("agy-own").expect("账号删了会话仍能打开");
+        assert_eq!(get(&after, "MEOWO_PROFILE"), Some(g.as_str()));
     }
     // 密钥丢了（备份恢复、DPAPI 解不开）：仍注入网关地址、只缺密钥，请求还是发往中转被拒，
     // 不能什么都不注入、静默改走共用的 Google 登录。

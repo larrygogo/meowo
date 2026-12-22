@@ -96,6 +96,7 @@ pub(super) fn start(app: &AppHandle, d: &Delegation) -> Result<i64, String> {
             &d.cwd,
             &env,
             Some(pinned_policy(d)?),
+            None,
         )
     } else if d.provider == meowo_agent::id::CLAUDE.as_str() {
         crate::acp::start(

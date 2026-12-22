@@ -205,10 +205,35 @@ pub(crate) fn prepare_session_for_active_profile(
     let Some(agent) = meowo_agent::resolve(Some(provider)) else {
         return Ok(profile_of_session(session_id));
     };
+    // 会话里单独选过账号的，恢复、分叉、转终端都留在那个账号，不跟全局活跃账号走。
+    if let Some(profile) = crate::model_sources::pinned_profile(agent, session_id)? {
+        return Ok(profile);
+    }
     if !agent.supports_cross_account_resume() {
         return Ok(profile_of_session(session_id));
     }
-    let target_profile = crate::profile::active_id(provider);
+    prepare_session_for_profile(agent, session_id, crate::profile::active_id(provider))
+}
+
+/// 把会话资料同步到指定账号，返回恢复时该用的账号（找不到历史时可能仍是原账号）。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(super) fn prepare_session_for_profile(
+    agent: &'static dyn meowo_agent::AgentPlugin,
+    session_id: &str,
+    target_profile: Option<String>,
+) -> Result<Option<String>, String> {
+    prepare_from_profile(agent, session_id, profile_of_session(session_id), target_profile)
+}
+
+/// 切回已用过的引擎时，原生 id 还在 session_bindings 里，不能向当前会话行问它的账号。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(super) fn prepare_from_profile(
+    agent: &'static dyn meowo_agent::AgentPlugin,
+    session_id: &str,
+    stored: Option<String>,
+    target_profile: Option<String>,
+) -> Result<Option<String>, String> {
+    let provider = agent.id().as_str();
     let Some(spec) = agent.cross_account_session() else {
         // 共用会话库，无需查找或同步文件。None 就是切回默认登录，不能回退到原中转。
         return Ok(target_profile);
@@ -222,7 +247,6 @@ pub(crate) fn prepare_session_for_active_profile(
     // 用户自设该 agent 的 config-home（插件本就当一等配置支持）或 transcript 被清理策略
     // 删掉时都查不到，而 agent 自己的 resume 找得到会话。若目标账号已与默认共享历史目录，
     // 直接按目标账号恢复；未共享时退回该会话记录的账号原样恢复。
-    let stored = profile_of_session(session_id);
     let source_dir = crate::profile::data_dir(provider, stored.as_deref());
     let files = match agent.telemetry().and_then(|cap| cap.transcript()) {
         Some(transcript) => transcript.resume_files(source_dir.as_deref(), session_id)?,
@@ -1074,6 +1098,10 @@ fn filter_sessions_off_profile(
         if store.session_profile(sid).map_err(|e| e.to_string())?.as_deref() == target {
             continue;
         }
+        // 对话里单独选过账号的，恢复时仍回那个账号，重启它没有意义。标记读不出来的也不动。
+        if !matches!(crate::model_sources::stored_source(store, sid), Ok(None)) {
+            continue;
+        }
         pending.push(sid);
     }
     Ok(pending)
@@ -1084,6 +1112,25 @@ fn filter_sessions_off_profile(
 mod sessions_off_profile_tests {
     use super::filter_sessions_off_profile;
     use meowo_store::Store;
+
+    /// 对话里单独选过账号的会话不跟全局走：切全局账号时算进来，只会白停一次进程、再开回原账号。
+    #[test]
+    fn skips_sessions_with_their_own_account() {
+        let store = Store::open_in_memory().unwrap();
+        let pid = store.upsert_project_by_root("C:/root", "root", 100).unwrap();
+        let mut ids = Vec::new();
+        for native in ["s-own", "s-follow"] {
+            let (sid, _) = store.start_session(pid, native, 100).unwrap();
+            store.set_session_provider(sid, "claude").unwrap();
+            store.set_session_profile(sid, Some("work")).unwrap();
+            ids.push(sid);
+        }
+        let mut args = std::collections::HashMap::new();
+        let source = crate::model_sources::ModelSource { id: Some("work".into()), relay: true };
+        crate::model_sources::pin_source(&mut args, &source).unwrap();
+        store.set_session_launch_args(ids[0], &serde_json::to_string(&args).unwrap()).unwrap();
+        assert_eq!(filter_sessions_off_profile(ids.clone(), &store, "claude", None).unwrap(), vec![ids[1]]);
+    }
 
     /// 用户报障：有会话正在启动（托管表里是临时负 id、库里还没有行）时切换账号，
     /// 整次切换报「sqlite error: Query returned no rows」。没落库的会话应被跳过。

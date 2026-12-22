@@ -273,6 +273,7 @@ pub(crate) fn item_body(item: &Value, stream: Option<&str>, done: bool) -> Optio
                     text.push_str(&format!("[Image: source: {path}]"));
                 }
             }
+            let text = meowo_protocol::earlier::strip(&text).to_string();
             if text.is_empty() {
                 return None;
             }

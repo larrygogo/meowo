@@ -28,6 +28,8 @@ pub mod failure;
 pub mod peer;
 pub mod requests;
 pub(crate) mod agy_gateway;
+mod unapplied;
+pub(crate) mod handoff_context;
 pub mod session;
 pub mod title;
 
@@ -366,9 +368,24 @@ pub(crate) fn start(
     env: &[(String, String)],
     selections: &std::collections::HashMap<String, String>,
 ) -> Result<i64, String> {
+    start_into(app, broker, provider, argv, cwd, env, selections, None)
+}
+
+/// 同 [`start`]，`adopt` 给定时新的原生会话接到那条已有的对话上，不另建会话行。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn start_into(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    provider: &str,
+    argv: &[String],
+    cwd: &str,
+    env: &[(String, String)],
+    selections: &std::collections::HashMap<String, String>,
+    adopt: Option<&adapter::Adopt>,
+) -> Result<i64, String> {
     let agent = meowo_agent::registry::by_id(provider).ok_or("未知 agent")?;
     let protocol = agent.chat_protocol().ok_or("这个 agent 没有对话界面")?;
-    let launch = adapter::Launch { app, broker, provider, options: agent.launch_options(), argv, cwd, env, selections };
+    let launch = adapter::Launch { app, broker, provider, options: agent.launch_options(), argv, cwd, env, selections, adopt };
     adapter::for_protocol(&protocol).start(&launch)
 }
 
@@ -476,7 +493,7 @@ pub(crate) fn fork(
 ) -> Result<i64, String> {
     let agent = meowo_agent::registry::by_id(provider).ok_or("未知 agent")?;
     let protocol = agent.chat_protocol().ok_or("这个 agent 没有对话界面")?;
-    let launch = adapter::Launch { app, broker, provider, options: agent.launch_options(), argv, cwd, env, selections };
+    let launch = adapter::Launch { app, broker, provider, options: agent.launch_options(), argv, cwd, env, selections, adopt: None };
     adapter::for_protocol(&protocol).fork(&launch, native_id)
 }
 
@@ -547,6 +564,7 @@ pub(crate) fn reopen(
         cwd,
         env,
         selections,
+        adopt: None,
     };
     let result = adapter::for_protocol(&protocol).reopen(&launch, sid, prior_id);
     crate::watch::emit_board_changed(&app, "chat-reopen");
@@ -564,9 +582,15 @@ pub(crate) fn commands(session_id: i64) -> Option<Vec<meowo_protocol::ipc::ChatC
     commands::get(session_id)
 }
 
-pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: adapter::PromptInput) -> Result<(), String> {
+pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, mut input: adapter::PromptInput) -> Result<(), String> {
+    // 另一个窗口可能同时换引擎或账号。拿到适配器到消息交出去之间，不能换掉底下的进程。
+    let _slot = crate::terminal::ContinueInChatSlot::take(session_id).ok_or("settings/source_busy")?;
+    let adapter = adapter::of(session_id).ok_or("对话界面会话已结束")?;
     failure::clear(session_id);
-    adapter::of(session_id).ok_or("对话界面会话已结束")?.prompt(app, session_id, input)
+    if !input.is_delegation() && adapter.kind() != adapter::Kind::Acp {
+        input.context = handoff_context::for_prompt(session_id, &input.text);
+    }
+    adapter.prompt(app, session_id, input)
 }
 
 pub(crate) fn cancel(session_id: i64) -> Result<(), String> {

@@ -20,6 +20,7 @@ use serde_json::{json, Map, Value};
 
 use crate::acp::adapter::PromptInput;
 use crate::acp::failure::{self, Kind};
+use crate::acp::unapplied::{self, Setting};
 use crate::acp::runtime::{
     configure_chat_cmd, exchanged_turns, issue_mcp_token, tail_chars, StderrTail, NO_DEADLINE,
 };
@@ -94,6 +95,8 @@ struct KimiKapSession {
     journal: Mutex<KimiJournal>,
     open_interactions: Mutex<HashMap<String, String>>,
     prompt_seq: AtomicU64,
+    /// 等原生线程回显的、带有前文的那一句。
+    context_prompt: Mutex<Option<String>>,
     titled: crate::acp::title::TitleGate,
 }
 
@@ -318,6 +321,7 @@ fn register(
         journal: Mutex::new(KimiJournal::new()),
         open_interactions: Mutex::default(),
         prompt_seq: AtomicU64::new(0),
+        context_prompt: Mutex::new(None),
         titled: crate::acp::title::TitleGate::new(titled),
     });
 
@@ -337,6 +341,7 @@ pub(crate) fn start(
     cwd: &str,
     env: &[(String, String)],
     selections: &HashMap<String, String>,
+    adopt: Option<&crate::acp::adapter::Adopt>,
 ) -> Result<i64, String> {
     let mut launched = launch(&broker, exe, cwd, env, None)?;
     let body = build_create_session_body(&launched.http, cwd, selections);
@@ -348,7 +353,7 @@ pub(crate) fn start(
         launched.kill();
         return Err("Kimi 建会话没有返回会话 id".into());
     };
-    let sid = match crate::acp::session::create_row("kimi", cwd, &kap_id, launched.pid, env) {
+    let sid = match crate::acp::session::claim_row("kimi", cwd, &kap_id, launched.pid, env, adopt) {
         Ok(sid) => sid,
         Err(e) => {
             launched.kill();
@@ -356,7 +361,7 @@ pub(crate) fn start(
         }
     };
     crate::journal::mark_native(sid);
-    register(&app, &broker, launched, sid, kap_id, false)?;
+    register(&app, &broker, launched, sid, kap_id, crate::acp::title::kept(sid, adopt))?;
     Ok(sid)
 }
 
@@ -516,7 +521,7 @@ pub(crate) fn reported_modes(session_id: i64) -> Vec<(String, String)> {
 pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: PromptInput) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
     crate::chat::ensure_journal_for(session_id);
-    sync_stored_options(&session, session_id);
+    sync_stored_options(&session, session_id)?;
 
     if input.attachments.is_empty() {
         if let Some(true) = try_slash_command(&app, &session, session_id, &input.text)? {
@@ -531,6 +536,11 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: PromptInput)
     let busy = session.is_busy();
     let seq = session.prompt_seq.fetch_add(1, Ordering::Relaxed) + 1;
     let prompt_id = format!("meowo-{}-{seq}", crate::now_ms());
+    if input.context.is_some() {
+        if let Ok(mut pending) = session.context_prompt.lock() {
+            *pending = Some(prompt_id.clone());
+        }
+    }
 
     if let Ok(store) = crate::open_store(&crate::db_path()) {
         let now = crate::now_ms();
@@ -621,7 +631,7 @@ fn build_kap_content(http: &KapHttp, input: &PromptInput) -> Vec<Value> {
         }
         extra_paths.push(path_str.as_str());
     }
-    let text = input.text_with_paths(extra_paths);
+    let text = input.wire_text(extra_paths);
     if !text.is_empty() {
         parts.insert(0, json!({"type": "text", "text": text}));
     }
@@ -679,7 +689,9 @@ pub(crate) fn takeover(session_id: i64) -> Result<(), String> {
     Ok(())
 }
 
-fn sync_stored_options(session: &KimiKapSession, sid: i64) {
+/// 发消息前把存档里选的模型、思考档、权限、计划写给 Kimi。没写进去时按 [`crate::acp::unapplied`] 的规则
+/// 决定这句话还发不发；以前这里把错误吞掉，消息会照旧交给原来的模型。
+fn sync_stored_options(session: &KimiKapSession, sid: i64) -> Result<(), String> {
     let stored = crate::session_settings::stored_selections_of(sid);
     let cur = session.agent.lock().map(|a| a.clone()).unwrap_or_default();
     let mut patch = Map::new();
@@ -706,15 +718,43 @@ fn sync_stored_options(session: &KimiKapSession, sid: i64) {
             patch.insert("plan_mode".into(), json!(want_plan));
         }
     }
-    if !patch.is_empty() {
-        if let Ok(data) = session
-            .http
-            .post(&format!("/api/v1/sessions/{}/profile", session.kap_session_id), &json!({"agent_config": patch}))
-        {
+    let Some(setting) = patched_setting(&patch) else { return Ok(()) };
+    match session
+        .http
+        .post(&format!("/api/v1/sessions/{}/profile", session.kap_session_id), &json!({"agent_config": patch}))
+    {
+        Ok(data) => {
             if data["agent"].is_object() {
                 sync_agent_state(sid, session, &data["agent"]);
             }
+            if setting == Setting::Model && !session.agent.lock().is_ok_and(|a| a.model.as_ref() == stored.get("model")) {
+                return Err(unapplied::refusal(setting, ""));
+            }
+            Ok(())
         }
+        Err(e) if setting.holds_message() => {
+            // 超时后 Kimi 仍可能完成设置。用户改回旧值时也要重写，不能依赖请求前的缓存。
+            if let Ok(mut state) = session.agent.lock() {
+                if patch.contains_key("model") { state.model = None; }
+                if patch.contains_key("permission_mode") { state.permission_mode = None; }
+            }
+            Err(unapplied::refusal(setting, &e.to_string()))
+        }
+        Err(e) => {
+            unapplied::report_effort(sid, "Kimi", &e.to_string());
+            Ok(())
+        }
+    }
+}
+
+/// 几项设置合成一个请求，被拒时一项都没生效：按其中最要紧的一项决定。
+fn patched_setting(patch: &Map<String, Value>) -> Option<Setting> {
+    if patch.contains_key("model") {
+        Some(Setting::Model)
+    } else if patch.contains_key("permission_mode") || patch.contains_key("plan_mode") {
+        Some(Setting::Mode)
+    } else {
+        (!patch.is_empty()).then_some(Setting::Effort)
     }
 }
 
@@ -859,6 +899,15 @@ fn on_ws_frame(app: &tauri::AppHandle, sid: i64, session: &Arc<KimiKapSession>, 
         "turn.started" | "turn.ended" | "turn.updated" | "item.started" | "item.updated" | "item.ended"
         | "item.delta" | "notice" | "task" => {
             let at = crate::now_ms();
+            // 只认原生 user_message 的回显，不以本地乐观写入或排队成功为准。
+            if matches!(kind, "item.started" | "item.ended") && frame["item"]["type"] == "user_message" {
+                let accepted = session.context_prompt.lock().is_ok_and(|mut pending| {
+                    pending.take_if(|id| frame["item"]["prompt_ids"].as_array().is_some_and(|ids| ids.iter().any(|p| p == id.as_str()))).is_some()
+                });
+                if accepted {
+                    super::handoff_context::recorded(sid, &session.kap_session_id);
+                }
+            }
             let (outs, err_msg, reply) = match session.journal.lock() {
                 Ok(mut j) => {
                     let (outs, err) = j.on_frame(frame, at);
@@ -1117,6 +1166,16 @@ mod tests {
         assert_eq!(state.status, "idle");
         assert_eq!(state.model.as_deref(), Some("k3"));
         assert!(state.plan_mode);
+    }
+
+    #[test]
+    fn rejected_patch_is_judged_by_its_most_important_setting() {
+        let of = |v: Value| patched_setting(v.as_object().unwrap());
+        assert_eq!(of(json!({"thinking": "high", "model": "k3"})), Some(Setting::Model));
+        assert_eq!(of(json!({"thinking": "high", "permission_mode": "manual"})), Some(Setting::Mode));
+        assert_eq!(of(json!({"plan_mode": true})), Some(Setting::Mode));
+        assert_eq!(of(json!({"thinking": "high"})), Some(Setting::Effort));
+        assert_eq!(of(json!({})), None);
     }
 
     #[test]

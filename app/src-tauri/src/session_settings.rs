@@ -170,7 +170,8 @@ pub(crate) fn args_for_selections(
         .get("model")
         .is_some_and(|model| !meowo_agent::declared_model(plugin, model))
     {
-        catalog_for(plugin, env, cwd)
+        crate::model_sources::launch_catalog(plugin, selections, env)
+            .unwrap_or_else(|| catalog_for(plugin, env, cwd))
     } else {
         Vec::new()
     };
@@ -1733,7 +1734,7 @@ pub(crate) fn host_idle(state: &crate::AppState, history: &meowo_protocol::ipc::
 
 /// Lead 在这个会话里等关卡答复（会话内等待器活着 / 关卡挂起 / 答复还没交给模型），见
 /// meowo_reporter::lead_waiter::holds_restart。
-fn lead_holds_restart(header: &meowo_store::store::SessionHeader) -> bool {
+pub(crate) fn lead_holds_restart(header: &meowo_store::store::SessionHeader) -> bool {
     let Some(registry) = crate::lead::lead_registry() else {
         return false;
     };

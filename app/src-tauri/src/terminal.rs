@@ -22,6 +22,10 @@ mod account;
 mod spawn;
 mod chat;
 mod restart;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(crate) mod source;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(crate) mod engine;
 
 pub(crate) use focus::*;
 pub(crate) use account::*;
@@ -396,6 +400,9 @@ pub(crate) async fn new_session_inner(
     // resume/接管重启进程时经声明表翻译回放（权限模式等是启动参数，不回放每次重启都
     // 重置成 CLI 默认）。存选择而非 flag：接管时改权限只需按选项维度合并。
     let mut selections = options.unwrap_or_default();
+    // 账号标记只由换账号的流程写，新建时传来的一律不认。
+    crate::model_sources::clear_pin(&mut selections);
+    selections.remove(crate::acp::handoff_context::KEY);
     // 新建时临时选的界面（对话 / 终端）和启动选项一起传来，键就是对话会话标记。取出来不留在选择里：
     // 终端会话的启动选择不该带着它，对话会话的标记下面另写。
     let launch_surface = selections.remove(CHAT_SESSION_MARKER);
@@ -609,7 +616,9 @@ pub(crate) async fn fork_session(
                 None,
             );
             argv.truncate(argv.len().saturating_sub(plugin.resume_args().len() + 1));
-            let mut argv = crate::profile::argv_of(plugin.id(), target_profile.as_deref(), argv);
+            let mut argv = crate::model_sources::launch_argv(
+                plugin, target_profile.as_deref(), &crate::session_settings::stored_selections_of(session_id), argv,
+            )?;
             let env = launch_env_for_resume_target(&provider, target_profile.as_deref());
             match mode {
                 meowo_agent::ForkMode::Args { before, after } => {

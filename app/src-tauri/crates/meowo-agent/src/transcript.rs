@@ -1489,6 +1489,15 @@ fn parse_lines(spec: &dyn TranscriptSpec, path: &Path, base: u64, buf: &[u8]) ->
 /// 终端模式公共后处理：先做跨 Agent 工具语义规整（Meowo MCP 统一名、发图、提问），
 /// 再清掉伪造图片引用，最后按调用 id 给写出的图片补快照引用行。
 fn postprocess_items(items: &mut [ChatItem]) {
+    // 对话里换引擎时随第一句话带的前文只给模型看，在终端里打开同一段记录也不该显示。
+    for item in items.iter_mut() {
+        if let ChatItem::UserText { text, .. } = item {
+            let said = meowo_protocol::earlier::strip(text);
+            if said.len() != text.len() {
+                *text = said.to_string();
+            }
+        }
+    }
     canonicalize_chat_items(items);
     snapshot_written_images(items);
 }
