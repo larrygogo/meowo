@@ -1364,6 +1364,11 @@ export function listDirEntries(cwd: string, rel: string, sessionCwd?: string | n
   return invoke("list_dir_entries", { cwd, rel, ...(sessionCwd ? { sessionCwd } : {}) } satisfies FilePathArgs);
 }
 
+/** 桌面对话里的链接在点击时才查预览能力，手机端没有这个入口。 */
+export function canPreviewFile(cwd: string, rel: string): Promise<boolean> {
+  return invoke("can_preview_file", { cwd, rel });
+}
+
 /** 「文件」页签：读取 cwd 下 rel 文件的文本（后端封顶 200KB、嗅探二进制，见 FileTextDto 注释）。 */
 export function readFileText(cwd: string, rel: string, sessionCwd?: string | null): Promise<FileTextDto> {
   return invoke("read_file_text", { cwd, rel, ...(sessionCwd ? { sessionCwd } : {}) } satisfies FilePathArgs);

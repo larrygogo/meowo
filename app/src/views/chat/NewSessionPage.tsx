@@ -1,7 +1,10 @@
 import { PromptInput } from "../../features/composer/PromptInput";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { createPortal } from "react-dom";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ATTACHMENT_LIMIT, mergeAttachments, pickAttachments, uploadFailureText, uploadFiles } from "../../features/composer/attachmentUpload";
+import { useImageAnnotation } from "../../features/composer/useImageAnnotation";
+import { ImageAnnotator } from "./ImageAnnotator";
 import { type AgentId, type LiveSession, type QueuedPromptDto, agentName, getSessionAdminPage, listSubdirectories, pinWorkspace, promptQueueOrphans, promptQueueRestoreOrphan } from "../../api";
 import { type Attachment, attachmentOf, loadStoredNewSessionDraft, saveStoredNewSessionDraft } from "./drafts";
 import { remoteUi } from "../../remoteMode";
@@ -174,6 +177,18 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
     attachmentsRef.current = next;
     setAttachments(next);
   };
+  const mountedRef = useRef(true);
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+  const { annotating, annotate, closeAnnotation, finishAnnotation, dropNotes } = useImageAnnotation({
+    t, setAttachments, attachmentsRef, setPrompt: setMessage, promptInputRef: textRef,
+    isCurrentOperation: () => mountedRef.current, onError: setError,
+  });
+  // 挂到 body：弹层只把同级元素设成不可操作，留在页内会漏掉侧栏。
+  const annotator = annotating && createPortal(
+    <ImageAnnotator key={annotating.path} path={annotating.path} label={annotating.label} initialBoxes={annotating.initialBoxes}
+      onDone={(result) => void finishAnnotation(result)} onClose={closeAnnotation} />,
+    document.body,
+  );
   /** 电脑上选的、拖进来的文件：本来就有路径，不用像粘贴那样先落盘。 */
   const addPaths = (paths: string[]) => addAttachments(paths.map(attachmentOf));
 
@@ -259,8 +274,10 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
             testId="nsp-attachments"
             files={attachments}
             busy={busy}
+            onAnnotate={annotate}
             onRemove={(event, file) => {
               focusAfterRemoval(event.currentTarget, { list: ".chat-attachments", item: "[data-attachment-remove]", fallback: () => textRef.current });
+              dropNotes(file.path);
               setAttachments((items) => items.filter((item) => item.path !== file.path));
             }}
           />
@@ -460,6 +477,7 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
         </div>
         {allDirsOpen && <WorkspaceSheet cwd={cwd} dirs={dirs} pinned={pinnedWorkspaces} onPick={pickDir} onBrowse={() => setBrowsing(true)} onCreate={() => openWorkspaceEditor({ hub: null, onSaved: (ws) => { pickDir(ws.hub); } })} onClose={() => setAllDirsOpen(false)} />}
         {browsing && <DirBrowseSheet start={cwd} onPick={pickDir} onClose={() => setBrowsing(false)} />}
+        {annotator}
       </div>
     );
   }
@@ -519,6 +537,7 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
         )}
       </div>
       {remote && browsing && <DirBrowseSheet start={cwd} onPick={(dir) => { setCwd(dir); setError(null); }} onClose={() => setBrowsing(false)} />}
+      {annotator}
     </div>
   );
 }

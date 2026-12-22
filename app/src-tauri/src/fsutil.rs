@@ -39,6 +39,11 @@ pub(crate) async fn list_dir_entries(cwd: String, rel: String) -> Result<Vec<Dir
 }
 
 #[tauri::command]
+pub(crate) async fn can_preview_file(cwd: String, rel: String) -> bool {
+    meowo_git::fsutil::can_preview_file(cwd, rel).await
+}
+
+#[tauri::command]
 pub(crate) async fn read_file_text(cwd: String, rel: String) -> Result<FileTextDto, String> {
     meowo_git::fsutil::read_file_text(cwd, rel).await
 }

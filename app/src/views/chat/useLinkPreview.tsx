@@ -93,7 +93,7 @@ export function useLinkPreview(href: string, setFailed: (error: string | null) =
       onClose={() => setMenuAt(null)}
       items={[
         {
-          key: "copy", label: t.chat.codeCopy, icon: <Icon glyph={icCopy} size={14} />,
+          key: "copy", label: t.chat.copyLinkAddress, icon: <Icon glyph={icCopy} size={14} />,
           onSelect: () => void copyPlainText(href).then((ok) => setFailed(ok ? null : t.chat.copyFailed)),
         },
         "sep",

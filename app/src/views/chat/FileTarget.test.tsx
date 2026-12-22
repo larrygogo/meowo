@@ -63,6 +63,12 @@ describe("markdown 链接的目标是不是本地文件", () => {
     expect(localFileTarget("src/views/")).toBeNull();
     expect(localFileTarget("")).toBeNull();
   });
+
+  it("file 网址保留行号，文件名里编码的井号不算锚点，Windows 路径兼容开头的斜杠", () => {
+    expect(localFileTarget("file:///C:/repo/a%23b.ts#L27")).toEqual({ path: "C:/repo/a#b.ts", line: 27 });
+    expect(localFileTarget("/C:/repo/demo%23v2.png")).toEqual({ path: "C:/repo/demo#v2.png", line: null });
+    expect(localFileTarget("file://elsewhere/C:/repo/demo.png")).toBeNull();
+  });
 });
 
 describe("回复里指向本地文件的链接", () => {
@@ -70,7 +76,7 @@ describe("回复里指向本地文件的链接", () => {
     const { container, reveal } = withPanel(<ChatMarkdown text="改在 [x.ts](src/x.ts:42) 里" />);
     const link = await fileLink(container, ".chat-md-file-link");
     expect(link.textContent).toBe("x.ts");
-    expect(link.getAttribute("data-tip")).toBe("在「文件」中打开");
+    expect(link.getAttribute("data-tip")).toBe("预览或在文件夹中显示");
     fireEvent.click(link);
     expect(reveal.open).toHaveBeenCalledWith("src/x.ts", 42);
     expect(invoke).toHaveBeenCalledWith("terminal_paths_exist", { cwd: "C:/repo", paths: ["src/x.ts"] });
@@ -85,7 +91,7 @@ describe("回复里指向本地文件的链接", () => {
     expect(container.textContent).toContain("见 gone");
   });
 
-  it("没有右侧面板（手机远程页不提供）：纯文字，也不去问", async () => {
+  it("没有文件预览上下文时保持纯文字，也不去问", async () => {
     const { container } = render(<ChatCwdContext.Provider value="C:/repo"><ChatMarkdown text="[x.ts](src/x.ts)" /></ChatCwdContext.Provider>);
     await new Promise((r) => setTimeout(r, 50));
     expect(container.querySelector(".chat-md-file-link")).toBeNull();
@@ -96,6 +102,50 @@ describe("回复里指向本地文件的链接", () => {
     const { container } = withPanel(<ChatMarkdown text="[notes](D:/elsewhere/notes.md)" />, false);
     const link = await fileLink(container, ".chat-md-file-link");
     expect(link.getAttribute("data-tip")).toBe("点击在文件夹中显示");
+  });
+
+  it("按目标区分网页、图片、压缩包和普通文件，不改链接文字，行内路径也走文件预览", async () => {
+    const { container, reveal } = withPanel(<ChatMarkdown text={"[部署流水线](https://example.org/runs/1) [效果](target/foo.PNG) [包](a.zip) [说明](a.md) `src/a.ts:17`"} />);
+    await waitFor(() => expect(container.querySelectorAll('[role="link"]')).toHaveLength(4));
+    expect(Array.from(container.querySelectorAll("[data-link-kind]"), (el) => el.getAttribute("data-link-kind")))
+      .toEqual(["web", "image", "archive", "file", "file"]);
+    expect(container.textContent).toBe("部署流水线 效果 包 说明 src/a.ts:17");
+    fireEvent.click(container.querySelector("code")!);
+    expect(reveal.open).toHaveBeenCalledWith("src/a.ts", 17);
+  });
+
+  it("识别中文行内路径和 file 网址，读屏能按显示的标题找到链接", async () => {
+    const { findByRole, reveal } = withPanel(<ChatMarkdown text={'[示例](docs/sample.md) `文档/截图.png` `file:///C:/repo/a.ts#L9`'} />);
+    fireEvent.click(await findByRole("link", { name: "示例" }));
+    expect(reveal.open).toHaveBeenCalledWith("docs/sample.md", null);
+    fireEvent.click(await findByRole("link", { name: "文档/截图.png" }));
+    expect(reveal.open).toHaveBeenCalledWith("文档/截图.png", null);
+    fireEvent.click(await findByRole("link", { name: "file:///C:/repo/a.ts#L9" }));
+    expect(reveal.open).toHaveBeenCalledWith("C:/repo/a.ts", 9);
+  });
+
+  it("右键菜单异步增加预览项后仍完整留在窗口内", async () => {
+    const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.querySelectorAll('[role="menuitem"]').length * 32;
+    });
+    try {
+      const { findByRole, getByRole, reveal } = withPanel(<ChatMarkdown text="[示例](docs/sample.md)" />);
+      reveal.canPreview = async () => true;
+      fireEvent.contextMenu(await findByRole("link"), { clientX: 50, clientY: window.innerHeight - 2 });
+      await findByRole("menuitem", { name: "预览文件" });
+      const menu = getByRole("menu");
+      expect(parseFloat(menu.style.top) + menu.offsetHeight).toBeLessThanOrEqual(window.innerHeight);
+    } finally {
+      height.mockRestore();
+    }
+  });
+
+  it("显式链接里的代码标签只有外层入口，点击以实际链接为准", async () => {
+    const { container, reveal } = withPanel(<ChatMarkdown text={"[`src/wrong.ts`](src/actual.ts:27)"} />);
+    const link = await fileLink(container, ".chat-md-file-link");
+    fireEvent.click(link.querySelector("code")!);
+    expect(container.querySelectorAll('[role="link"]')).toHaveLength(1);
+    expect(reveal.open).toHaveBeenCalledWith("src/actual.ts", 27);
   });
 });
 
