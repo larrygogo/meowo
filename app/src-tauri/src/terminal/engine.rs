@@ -192,11 +192,18 @@ fn switch_blocking(
     source::ensure_idle(&state, &store, sid, &latest)?;
     source::stop_chat(sid)?;
 
+    let restore_activity = || {
+        if latest.status == "ended" {
+            store.end_session(sid, crate::now_ms()).map_err(|e| e.to_string())
+        } else {
+            chat::reopen_after_switch(app.clone(), state.ptys.clone(), sid)
+        }
+    };
     let at = match crate::journal::cursor(sid) {
         Ok(at) => at,
         Err(error) => return source::switch_or_recover(
             || Err(error),
-            || chat::reopen_after_switch(app.clone(), state.ptys.clone(), sid),
+            restore_activity,
         ),
     };
     // 换下来的引擎看到了哪里：自己带着的前文还没用上，就停在它上一次看到的位置。
@@ -218,7 +225,7 @@ fn switch_blocking(
             if native != old.native_id {
                 store.restore_binding(sid, &native, &old, to.prior.as_ref(), crate::now_ms()).map_err(|e| e.to_string())?;
             }
-            chat::reopen_after_switch(app.clone(), state.ptys.clone(), sid)
+            restore_activity()
         },
     );
     if result.is_ok() {

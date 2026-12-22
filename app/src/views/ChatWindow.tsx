@@ -1608,7 +1608,6 @@ export function ChatWindow() {
           onNewSession: () => void openNewSessionWindow({ cwd: dirGone ? dirGoneOrigin : cwd, provider }).catch(() => {}),
           modelButtonRef, permissionButtonRef,
           starred: starredTargets, switcher: modelMenu.modelSelect.switcher,
-          onModelMore: switchTargets.length > 0 ? () => setModelMarketOpen(true) : undefined,
           onPickOther: onModelPick,
           pickModelRef: chatPagePickModelRef,
           welcome: welcomeInfo,

@@ -69,11 +69,12 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
   const form = useNewSessionForm(prefillCwd, (prefill.provider ?? null) as AgentId | null, initialDraft);
   const { cwd, setCwd, provider, setProvider, recent, hooks, busy, phase, repairing, error, setError, agents, avail, opts, setOpts,
     activeProfiles, relayPins, relaySwitch, pickApiModel, loginOperations, swappedFrom, launchOptions, warn, needLogin, cliDefaults, effort, modelCatalog, uncertainModels, modelCatalogReady, dynamicChoices,
-    surface, setSurface, supportsChat } = form;
+    surface, setSurface, supportsChat, switcher } = form;
   // 账号只有一个模型时也能调思考等级。模型由账号固定，思考等级只作用于这次启动。
   const apiSwitch = relaySwitch[provider];
   const pinnedTip = (pinned: string) => apiSwitch ? (remote ? t.newSession.launchOption.model : t.newSession.relayAccountModel) : t.newSession.relayPinnedModel(pinned);
-  const pinnedValue = (pinned: string) => apiSwitch ? pinned : "";
+  const pinnedValue = (pinned: string) => apiSwitch || switcher ? pinned : "";
+  const accountName = switcher?.chosen?.account ?? activeProfiles[provider];
   const pinnedOptions = (pinned: string) => (apiSwitch?.models ?? [pinned]).map((model) => {
     const label = modelDisplayLabel(model, modelCatalog.find((entry) => entry.relay && entry.id === model)?.label);
     return { value: pinnedValue(model), label, short: label };
@@ -309,7 +310,7 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
               )}
               {/* 模型清单来自 CLI 自己（配置文件或离线子命令），默认档写成配置里的那个模型（leader 2026-11-14：
                   新建页的选项与默认值来自 CLI 当前配置）。不选 = 不传 -m，CLI 照自己的配置。 */}
-              {(modelCatalog.length > 0 || ((apiSwitch || effort) && !launchOptions.some((option) => option.id === "model"))) && (() => {
+              {(modelCatalog.length > 0 || ((apiSwitch || effort || switcher) && !launchOptions.some((option) => option.id === "model"))) && (() => {
                 const pinned = relayPins[provider];
                 const rows = modelChoiceRows(t, modelCatalog, cliDefaults);
                 return (
@@ -317,9 +318,10 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
                     testId="nsp-option-model"
                     variant="catalog"
                     effort={effort}
+                    switcher={switcher}
                     label={t.newSession.launchOption.model}
-                    tip={pinned !== undefined ? pinnedTip(pinned) : t.newSession.launchOption.model}
-                    disabled={pinned !== undefined && !apiSwitch && !effort}
+                    tip={pinned !== undefined && !switcher ? pinnedTip(pinned) : t.newSession.launchOption.model}
+                    disabled={pinned !== undefined && !apiSwitch && !effort && !switcher}
                     // 存着的显式模型恰是默认那一行（值已折成空串）时，按默认行显示。钉死时只显示钉死的模型，
                     // 不然按钮上写着 CLI 配置里的默认模型，实际跑的却是账号的模型。
                     value={pinned !== undefined ? pinnedValue(pinned) : rows.some((row) => row.value === (opts.model ?? "")) ? (opts.model ?? "") : ""}
@@ -336,8 +338,9 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
                 );
               })()}
               {launchOptions.map((option) => {
-                // relay 启用时 model 档由中转固定：置灰，悬停说明固定成了什么。
+                // 只有当前账号的模型固定时，仍要保留切到其他账号的入口。
                 const pinned = option.id === "model" ? relayPins[provider] : undefined;
+                const modelSwitcher = option.id === "model" ? switcher : undefined;
                 const optionLabel = t.newSession.launchOption[option.id] ?? option.id;
                 // 权限一类（权限 / 审批）配盾牌图标、胶囊用对话页的短名；「默认」带上维度名，
                 // 模型的默认档没有图标可认，写成「默认模型」。
@@ -352,11 +355,13 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
                   <PillSelect
                     key={option.id}
                     testId={"nsp-option-" + option.id}
-                    variant={modeIcon ? "mode" : "model"}
+                    variant={modelSwitcher ? "catalog" : modeIcon ? "mode" : "model"}
+                    switcher={modelSwitcher}
+                    effort={modelSwitcher ? effort : undefined}
                     icon={modeIcon}
                     label={optionLabel}
-                    tip={pinned !== undefined ? pinnedTip(pinned) : optionLabel}
-                    disabled={pinned !== undefined && !apiSwitch}
+                    tip={pinned !== undefined && !modelSwitcher ? pinnedTip(pinned) : optionLabel}
+                    disabled={pinned !== undefined && !apiSwitch && !modelSwitcher}
                     value={pinned !== undefined ? pinnedValue(pinned) : picked}
                     options={pinned !== undefined
                       ? pinnedOptions(pinned)
@@ -437,7 +442,7 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
               )}
             </div>
           )}
-          {activeProfiles[provider] && <div className="nsp-note" data-testid="nsp-active-profile">{t.newSession.activeProfile(activeProfiles[provider]!)}</div>}
+          {accountName && <div className="nsp-note" data-testid="nsp-active-profile">{t.newSession.activeProfile(accountName)}</div>}
           {/* N-2：分步状态，读屏经 role=status 念出来。 */}
           {busy && phase && (
             <div className="nsp-note" role="status" data-testid="nsp-phase">

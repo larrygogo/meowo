@@ -30,14 +30,11 @@ type Props = {
   disabled: boolean;
   sending: boolean;
   phone: boolean;
-  /** 会话已有内容：换模型会让已缓存的提示词作废，菜单里提醒一句。 */
-  hasContent: boolean;
   /** Ctrl+K「切换模型 / 切换权限模式」直接点这两颗按钮。 */
   modelButtonRef: MutableRefObject<HTMLButtonElement | null>;
   permissionButtonRef: MutableRefObject<HTMLButtonElement | null>;
-  /** 模型菜单里的「已收藏」其他引擎与「更多模型…」（模型市场在窗口外壳里）。 */
+  /** 模型菜单里的「已收藏」其他引擎。 */
   starred?: { id: string; label: string; detail: string }[];
-  onMore?: () => void;
   switcher?: ModelSwitcher;
   onPickOther?: (id: string) => void;
   /** 发这家声明的压缩命令；不给 = 上下文卡片不出「压缩」按钮。 */
@@ -48,7 +45,7 @@ function assignRef<T>(ref: { current: T | null }, node: T | null) {
   ref.current = node;
 }
 
-export function ChatSettingsBar({ settings, history, chatUi, tone, agentName, disabled, sending, phone, hasContent, modelButtonRef, permissionButtonRef, starred, onMore, onPickOther, switcher, onCompact = null }: Props) {
+export function ChatSettingsBar({ settings, history, chatUi, tone, agentName, disabled, sending, phone, modelButtonRef, permissionButtonRef, starred, onPickOther, switcher, onCompact = null }: Props) {
   const t = useT();
   const [modelOpen, setModelOpen] = useState(false);
   const [modeMenu, setModeMenu] = useState<string | null>(null);
@@ -160,7 +157,7 @@ export function ChatSettingsBar({ settings, history, chatUi, tone, agentName, di
   // 这里再走一次统一入口，避免胶囊短暂或持续显示 gpt-6.3-astra 这类内部 ID。
   const modelName = modelDisplayLabel(settings.currentModelId ?? settings.modelLabel, settings.currentModelId ? settings.modelLabel : undefined) || t.chat.model;
   const modelTip = shownEffort ? `${modelName} · ${effortLabel(shownEffort)}` : modelName;
-  const hasModelMenu = models.length > 0 || !!effortMenu || (starred?.length ?? 0) > 0 || !!onMore;
+  const hasModelMenu = models.length > 0 || !!effortMenu || (starred?.length ?? 0) > 0 || !!switcher;
   return <>
     {modeButtons}
     {(history?.contextPct != null || settings.descriptor?.supports_context === false) && (
@@ -187,7 +184,7 @@ export function ChatSettingsBar({ settings, history, chatUi, tone, agentName, di
         <ModelLabel name={modelName} effort={shownEffort} />
         {settings.settings.applying || switcher?.switching
           ? <span className="chat-model-spinner" aria-hidden="true" />
-          : models.length > 0 && <Icon glyph={icChevronDown} size={12} className="chat-model-chevron" />}
+          : hasModelMenu && <Icon glyph={icChevronDown} size={12} className="chat-model-chevron" />}
       </button>
       {modelOpen && (
         <ModelMenu
@@ -195,19 +192,18 @@ export function ChatSettingsBar({ settings, history, chatUi, tone, agentName, di
           items={models}
           currentId={settings.currentModelId}
           effort={effortMenu ? { levels: effortMenu.levels, current: shownEffort ?? "", busy: settings.settings.applying, onPick: settings.pickEffort } : undefined}
-          {...modelMenuState(t, chatUi, tone, effortMenu !== null)}
+          blocked={modelMenuState(t, chatUi, tone, effortMenu !== null).blocked}
           starred={starred}
           switcher={switcher && { ...switcher, refresh: settings.reloadCatalog }}
           probing={false}
           unavailable={null}
-          cacheHint={hasContent}
+          cacheHint={false}
           onSelect={(id) => {
             if (!phone) modelButtonRef.current?.focus();
             setModelOpen(false);
             if (id.startsWith("provider:")) onPickOther?.(id);
             else settings.pickModel(id);
           }}
-          onMore={onMore ? () => { setModelOpen(false); onMore(); } : undefined}
           phone={phone}
           onClose={() => { if (!phone) modelButtonRef.current?.focus(); setModelOpen(false); }}
         />

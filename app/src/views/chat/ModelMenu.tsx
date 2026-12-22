@@ -1,5 +1,5 @@
 import { EffortChoices, effortLabel, type ModelEffort } from "../../features/modelMode/EffortChoices";
-import { AgentRail, useModelSources, type ModelSwitcher, type SourcePick } from "../../features/modelMode/ModelSources";
+import { AgentRail, ModelAccountDropdown, useModelSources, type ModelSwitcher, type SourcePick } from "../../features/modelMode/ModelSources";
 import { useRef, useState } from "react";
 import { useT } from "../../i18n";
 import { ChoiceMenu, type MenuPosition } from "../../features/modelMode/ChoiceMenu";
@@ -24,7 +24,7 @@ export function ModelLabel({ name, effort }: { name: string; effort?: string | n
 }
 
 /// 模型按钮的就地菜单（对照 Kimi 输入框上的模型下拉，结构逐段对齐：收藏 → 当前引擎的模型 →
-/// 换模型的代价 → 更多模型…，段间分隔线；右缘对齐按钮向左展开）。
+/// 换模型的代价 → 账号，段间分隔线；右缘对齐按钮向左展开）。
 ///
 /// 为什么不再一点就开模型市场：最常见的操作是在同一引擎的两三个模型之间来回换，每次都
 /// 弹一个带搜索框的对话框是重操作。每行只放模型名：说明文字放进悬停提示——逐行两行高时
@@ -59,7 +59,7 @@ export function ModelMenu({ title, position, items, currentId, starred = [], eff
   onSelect: (id: string) => void;
   /** 清单还没学到、也没自动去学时的显式入口：点了才让 CLI 弹一次菜单读清单（会往终端写命令）。 */
   onLoad?: () => void;
-  /** 有更多可选（其他引擎、需要搜索的长清单）时给「更多模型…」。 */
+  /** 旧终端菜单没有 Agent 栏，通过模型市场切换引擎。 */
   onMore?: () => void;
   /** 读不到清单时去终端页用 CLI 自己的菜单切换（远程没有终端页，不给）。 */
   onGoTerminal?: () => void;
@@ -94,6 +94,10 @@ export function ModelMenu({ title, position, items, currentId, starred = [], eff
     if (!query && value) setListHeight(list.current?.offsetHeight);
     setQuery(value);
   });
+  const resetList = () => {
+    nav.clear();
+    if (list.current) list.current.scrollTop = 0;
+  };
   const renderItem = (item: Row, favorite = false) => {
     const active = !favorite && currentId === item.id;
     const label = modelDisplayLabel(item.modelId ?? item.id, item.label);
@@ -163,7 +167,9 @@ export function ModelMenu({ title, position, items, currentId, starred = [], eff
           {cacheNote && <div>{cacheNote}</div>}
         </div>
       )}
-      {onMore && (
+      {sources.accounts.length > 1 && <ModelAccountDropdown accounts={sources.accounts}
+        onSelect={(id) => { sources.browseAccount(id); resetList(); }} />}
+      {!switcher && onMore && (
         <div className="chat-model-quick-section">
           <button type="button" role="menuitem" className="chat-model-item chat-model-quick-more" onClick={onMore}>
             <Icon glyph={icMenu} size={14} />
@@ -183,7 +189,7 @@ export function ModelMenu({ title, position, items, currentId, starred = [], eff
       {visible.map(({ name, rows }) => (
         <div className="chat-model-quick-group" key={name}>
           {/* 只有一组时不写组名：一行组名说的就是当前引擎，纯占地方（2026-11-14 实拍「managed:kimi-code」）。 */}
-          {(sources.ready || groups.size > 1 || favorites.length > 0) && <div className="chat-model-quick-head">{name}</div>}
+          {((sources.ready && !sources.accounts.length) || groups.size > 1 || favorites.length > 0) && <div className="chat-model-quick-head">{name}</div>}
           {rows.map((item) => renderItem(item))}
         </div>
       ))}
@@ -222,8 +228,7 @@ export function ModelMenu({ title, position, items, currentId, starred = [], eff
       {switcher ? <div className="model-source-panel">
         {switcher.agents.length > 1 && <AgentRail agents={switcher.agents} selected={matches ? "" : sources.selected} onSelect={(id) => {
           sources.browse(id);
-          nav.clear();
-          if (list.current) list.current.scrollTop = 0;
+          resetList();
         }} />}
         {modelList}
       </div> : modelList}

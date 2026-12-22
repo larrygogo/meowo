@@ -43,3 +43,4 @@ export const icStopCircle: Glyph = { body: <><circle cx="12" cy="12" r="8.5" /><
 export const icStrip: Glyph = { body: <><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M8 8h8" /></> };
 export const icTerminal: Glyph = { body: <path d="M4 17l6-6-6-6M12 19h8" /> };
 export const icToTop: Glyph = { body: <><path d="M5 3h14" /><path d="m18 13-6-6-6 6" /><path d="M12 7v14" /></> };
+export const icUserCircle: Glyph = { body: <><circle cx="12" cy="12" r="9" /><circle cx="12" cy="10" r="3" /><path d="M6.5 18.2a6.5 6.5 0 0 1 11 0" /></> };

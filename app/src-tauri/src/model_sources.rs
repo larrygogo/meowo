@@ -9,12 +9,7 @@ pub(crate) const USED: &str = "__meowo_used_sources";
 const UNAVAILABLE: &str = "settings/model_source_unavailable";
 const UNKNOWN: &str = "settings/model_unknown";
 
-#[derive(Clone, serde::Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ModelSource {
-    pub(crate) id: Option<String>,
-    pub(crate) relay: bool,
-}
+pub(crate) use meowo_protocol::bridge::ModelSource;
 
 #[derive(serde::Serialize)]
 pub(crate) struct SourceView {
@@ -199,6 +194,36 @@ fn signed_in(agent: &'static dyn AgentPlugin, id: Option<&str>) -> bool {
         || crate::account::installation_for_profile(agent.id(), id)
             .and_then(|inst| crate::account::account_in(agent.id(), &inst))
             .is_some_and(|account| !account.login_expired)
+}
+
+/// 新建时只接受经过校验的账号和模型。内部的会话标记、历史账号都不能用启动选项伪造。
+pub(crate) fn new_session_profile(
+    agent: &'static dyn AgentPlugin,
+    source: Option<ModelSource>,
+    selections: &mut HashMap<String, String>,
+    cwd: &Path,
+) -> Result<Option<String>, String> {
+    clear_pin(selections);
+    let relay_profile = selections.remove("relay_profile");
+    if let Some(source) = source {
+        return select(agent, source, selections, cwd);
+    }
+
+    // 旧手机端只能为活跃 API 账号临时选模型。未选账号时仍按原来的固定模型规则启动。
+    let active = crate::profile::active_id(agent.id().as_str());
+    if let Some(profile) = relay_profile {
+        let model = selections.get_mut("model").ok_or(UNKNOWN)?;
+        if active.as_ref() != Some(&profile) || !crate::profile::active_api_models(agent.id()).contains(model) {
+            return Err(UNKNOWN.into());
+        }
+        *model = agent.profile_model_id(model);
+    } else if crate::profile::pinned_model(agent.id()).is_some() {
+        selections.remove("model");
+    } else {
+        let env = crate::profile::env_of(agent.id(), active.as_deref());
+        crate::session_settings::check_model_selection(agent, selections, &env, Some(cwd))?;
+    }
+    Ok(active)
 }
 
 pub(crate) fn select(

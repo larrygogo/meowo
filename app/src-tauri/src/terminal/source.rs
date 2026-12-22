@@ -2,7 +2,7 @@
 //!
 //! 顺序：查清楚 → 停掉旧进程 → 同步历史 → 账号和模型一次写进会话行 → 照普通恢复重开。
 //! 先落库再重开，应用中途退出时下次打开就落在用户选的账号上，不会一半新一半旧。
-//! 重开失败时写回原账号、原模型和原生会话 id 再开一次，用户仍在原来的对话里。
+//! 重开失败时写回原账号、原模型和原生会话 id，原先已停止的对话保持停止。
 
 use std::collections::HashMap;
 
@@ -38,13 +38,18 @@ fn check_source(header: &SessionHeader, provider: &str, from: &ModelSource, to: 
 /// 回合、子任务、Lead 等待和正在交出的排队消息都不能被打断。没发出的排队消息留着，切完由新账号接着处理。
 pub(super) fn ensure_idle(state: &crate::AppState, store: &Store, sid: i64, header: &SessionHeader) -> Result<(), String> {
     let history = crate::chat::session_snapshot(state, sid).ok_or(CHANGED)?;
-    if !history.connected || !crate::acp::is_active(sid) {
+    // 重新打开应用后，旧对话要到发第一句话才会启动。此时可以直接用目标账号恢复，
+    // 但不能把断开的终端、正在恢复的对话或仍有进程的会话当作已停止的对话。
+    let stopped = header.status == "ended" && history.status == "ended" && history.chat_session
+        && !history.connected && !history.background && !history.pty_managed
+        && !crate::acp::owns_session(sid);
+    if !stopped && (!history.connected || !crate::acp::is_active(sid)) {
         return Err(CHANGED.into());
     }
     let delivering = store.queued_prompts(sid).map_err(|_| BUSY)?.iter().any(|item| item.state == "delivering");
     if header.pending_review.is_some()
         || delivering
-        || !session_settings::host_idle(state, &history)
+        || (!stopped && !session_settings::host_idle(state, &history))
         || session_settings::lead_holds_restart(header)
         || session_settings::queued_session_settings(sid).is_some()
     {
@@ -61,6 +66,9 @@ fn retarget(args: &mut HashMap<String, String>, model: &str) {
 }
 
 pub(super) fn stop_chat(sid: i64) -> Result<(), String> {
+    if !crate::acp::is_active(sid) {
+        return Ok(());
+    }
     if let Err(error) = crate::acp::stop(sid) {
         if crate::acp::is_active(sid) {
             return Err(error);
@@ -163,7 +171,11 @@ fn switch_blocking(
             // Codex 跨服务商会分叉出新线程并改指过去，退回时要指回原来的。
             store.rebind_session_id(sid, &header.cc_session_id).map_err(|e| e.to_string())?;
             store.set_session_source(sid, header.profile.as_deref(), &previous, crate::now_ms()).map_err(|e| e.to_string())?;
-            reopen()
+            if current.status == "ended" {
+                store.end_session(sid, crate::now_ms()).map_err(|e| e.to_string())
+            } else {
+                reopen()
+            }
         },
     );
     crate::watch::emit_board_changed(app, "session-source");
@@ -173,6 +185,40 @@ fn switch_blocking(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ended_chat_can_switch_before_the_next_prompt_but_terminal_cannot() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::AppState {
+            db_path: dir.path().join("board.db"),
+            tx_cache: Default::default(),
+            chat_mtimes: Default::default(),
+            process_snapshots: Default::default(),
+            session_runtimes: Default::default(),
+            confirms: Default::default(),
+            update: Default::default(),
+            downloaded_update: Default::default(),
+            update_downloading: Default::default(),
+            update_download_cancel: tokio::sync::watch::channel(false).0,
+            update_cancel_superseded: Default::default(),
+            update_rollback: Default::default(),
+            update_slot_rollback: Default::default(),
+            update_progress: Default::default(),
+            ptys: Default::default(),
+            bg_ptys: Default::default(),
+        };
+        let store = crate::open_store(&state.db_path).unwrap();
+        let project = store.upsert_project_by_root(dir.path().to_str().unwrap(), "p", 1).unwrap();
+        let (sid, _) = store.start_session(project, "closed-chat-switch", 2).unwrap();
+        store.set_session_provider(sid, "codex").unwrap();
+        store.end_session(sid, 3).unwrap();
+        let check = || ensure_idle(&state, &store, sid, &store.session_header(sid).unwrap());
+        assert_eq!(check().unwrap_err(), CHANGED);
+        store.set_session_launch_args(sid, r#"{"meowo.ui":"chat"}"#).unwrap();
+        assert_eq!(check(), Ok(()));
+        store.revive_if_ended_running(sid, crate::now_ms()).unwrap();
+        assert_eq!(check().unwrap_err(), CHANGED);
+    }
 
     #[test]
     fn only_the_source_shown_in_the_menu_can_be_switched() {
