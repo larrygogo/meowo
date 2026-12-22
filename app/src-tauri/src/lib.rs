@@ -2003,6 +2003,7 @@ pub fn run() {
             read_file_text,
             read_image_preview,
             fsutil::can_preview_file,
+            fsutil::open_chat_file,
             search_project_files,
             diaglog::diag_log,
             island::island_layout,

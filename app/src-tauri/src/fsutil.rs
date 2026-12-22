@@ -39,6 +39,11 @@ pub(crate) async fn list_dir_entries(cwd: String, rel: String) -> Result<Vec<Dir
 }
 
 #[tauri::command]
+pub(crate) async fn open_chat_file(cwd: String, path: String, try_default: bool) -> Result<Option<String>, String> {
+    meowo_git::fsutil::open_chat_file(cwd, path, try_default).await
+}
+
+#[tauri::command]
 pub(crate) async fn can_preview_file(cwd: String, rel: String) -> bool {
     meowo_git::fsutil::can_preview_file(cwd, rel).await
 }

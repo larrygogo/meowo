@@ -20,6 +20,7 @@ const api = vi.hoisted(() => ({
   getGitChangesOverview: vi.fn(),
   leadTaskSnapshot: vi.fn(),
   revealTerminalPath: vi.fn(),
+  openChatFile: vi.fn(),
   canPreviewFile: vi.fn(),
   readImagePreview: vi.fn(),
   terminalPathsExist: vi.fn((_cwd: string, paths: string[]) => Promise.resolve(paths.map(() => true))),
@@ -30,6 +31,7 @@ vi.mock("../../api", async (importActual) => ({
   getGitChangesOverview: api.getGitChangesOverview,
   leadTaskSnapshot: api.leadTaskSnapshot,
   revealTerminalPath: api.revealTerminalPath,
+  openChatFile: api.openChatFile,
   canPreviewFile: api.canPreviewFile,
   terminalPathsExist: api.terminalPathsExist,
   readImagePreview: api.readImagePreview,
@@ -96,6 +98,8 @@ beforeEach(() => {
   api.getGitChangesOverview.mockResolvedValue([]);
   api.leadTaskSnapshot.mockResolvedValue(null);
   api.revealTerminalPath.mockResolvedValue(undefined);
+  api.openChatFile.mockImplementation(async (cwd: string, path: string) =>
+    /^[A-Za-z]:/.test(path) ? path : cwd + "/" + path);
   api.canPreviewFile.mockResolvedValue(true);
 });
 afterEach(() => {
@@ -195,6 +199,7 @@ describe("对话里的文件链接", () => {
     await waitFor(() => expect(view.getByRole("img").getAttribute("src")).toBe(src));
     expect(api.readImagePreview).toHaveBeenCalledWith(CWD, "target/card bin.PNG", hub);
     expect(api.terminalPathsExist).not.toHaveBeenCalled();
+    expect(api.openChatFile).not.toHaveBeenCalled();
     expect(api.canPreviewFile).not.toHaveBeenCalled();
     expect(api.revealTerminalPath).not.toHaveBeenCalled();
     expect(view.queryByTestId("remote-panel")).toBeNull();
@@ -231,6 +236,26 @@ describe("对话里的文件链接", () => {
     expect(api.revealTerminalPath).not.toHaveBeenCalled();
   });
 
+  it("点项目外的截图直接打开，右键可以独立指定 Meowo 或系统文件管理器", async () => {
+    const path = "D:/tmp/截图 1.png";
+    const view = render(<Chat text="[新建页下拉框](file:///D:/tmp/截图%201.png)" />);
+    const link = await view.findByRole("link");
+    expect(api.openChatFile).not.toHaveBeenCalled();
+    api.openChatFile.mockResolvedValueOnce(null);
+    fireEvent.click(link);
+    await waitFor(() => expect(api.openChatFile).toHaveBeenCalledWith(CWD, path, true));
+    expect(api.revealTerminalPath).not.toHaveBeenCalled();
+    expect(view.queryByTestId("side-panel")).toBeNull();
+    fireEvent.contextMenu(link);
+    fireEvent.click(view.getByRole("menuitem", { name: "在 Meowo 中显示" }));
+    expect(await view.findByTestId("side-panel")).toBeTruthy();
+    expect(api.openChatFile).toHaveBeenLastCalledWith(CWD, path, false);
+    expect(api.revealTerminalPath).not.toHaveBeenCalled();
+    fireEvent.contextMenu(link);
+    fireEvent.click(view.getByRole("menuitem", { name: "在系统文件管理器中显示" }));
+    expect(api.revealTerminalPath).toHaveBeenCalledWith(CWD, path);
+  });
+
   it("本地文件右键可以复制实际路径、在文件管理器中显示或按行预览，不能预览的文件不提供预览项", async () => {
     const copy = vi.spyOn(clipboard, "copyPlainText").mockResolvedValue(true);
     const view = render(<Chat text="[文档](docs/a.md#L4) [文件包](out.zip)" />);
@@ -239,19 +264,20 @@ describe("对话里的文件链接", () => {
     fireEvent.click(view.getByRole("menuitem", { name: "复制路径" }));
     expect(copy).toHaveBeenCalledWith("C:/repo/docs/a.md");
     fireEvent.contextMenu(doc);
-    fireEvent.click(view.getByRole("menuitem", { name: "在文件管理器中显示" }));
+    fireEvent.click(view.getByRole("menuitem", { name: "在系统文件管理器中显示" }));
     expect(api.revealTerminalPath).toHaveBeenCalledWith(CWD, "docs/a.md");
     fireEvent.contextMenu(doc);
     fireEvent.click(await view.findByRole("menuitem", { name: "预览文件" }));
     expect(await view.findByTestId("side-panel")).toBeTruthy();
+    expect(api.openChatFile).not.toHaveBeenCalledWith(CWD, "docs/a.md", true);
     api.canPreviewFile.mockResolvedValue(false);
     fireEvent.contextMenu(view.getByText("文件包"));
     await waitFor(() => expect(api.canPreviewFile).toHaveBeenCalledWith(CWD, "out.zip"));
     expect(view.queryByRole("menuitem", { name: "预览文件" })).toBeNull();
-    expect(view.getByRole("menuitem", { name: "在文件管理器中显示" })).toBeTruthy();
+    expect(view.getByRole("menuitem", { name: "在系统文件管理器中显示" })).toBeTruthy();
   });
 
-  it("工作区的交付文件不在项目树里，点链接直接在文件夹中选中，面板保持收起", async () => {
+  it("工作区的安装包在 Meowo 目录树里选中，不用系统文件管理器", async () => {
     __setWorkspacesForTest([workspace]);
     api.canPreviewFile.mockResolvedValueOnce(false);
     const path = "C:/home/.meowo/workspaces/demo/deliverables/Meowo-setup.exe";
@@ -265,10 +291,10 @@ describe("对话里的文件链接", () => {
     );
     const link = await view.findByRole("link");
     fireEvent.click(link);
-    await waitFor(() => expect(api.revealTerminalPath).toHaveBeenCalledWith(hub, path));
+    await waitFor(() => expect(result.current.panelState.reveal).toMatchObject({ tab: "files", path, selectOnly: true }));
     expect(api.canPreviewFile).toHaveBeenCalledWith(hub, "deliverables/Meowo-setup.exe");
-    expect(result.current.panelModel.selectedRoot).toBeNull();
-    expect(result.current.panelState).toEqual(EMPTY_PANEL);
+    expect(result.current.panelModel.selectedRoot).toBe(hub);
+    expect(api.revealTerminalPath).not.toHaveBeenCalled();
   });
 
   it("中枢里的可读交付物可直接预览，仍能跳回非 Git 挂载目录并带上行号", async () => {
@@ -296,7 +322,7 @@ describe("对话里的文件链接", () => {
     expect(view.queryByTestId("remote-panel")).toBeNull();
   });
 
-  it.each(["release/setup.EXE", "dist/test.zip", "report.pdf", "预算.xlsx", "clips/demo.mp4", "cache", "binary.txt", "assets/raw.unknown"])("项目内不可预览的 %s 只在文件夹中选中，保留当前预览", async (path) => {
+  it.each(["release/setup.EXE", "dist/test.zip", "report.pdf", "预算.xlsx", "clips/demo.mp4", "cache", "binary.txt", "assets/raw.unknown"])("未能直接打开且不可预览的 %s 在 Meowo 中定位", async (path) => {
     const { result } = renderHook(() => useSidePanelHost(base));
     await act(async () => result.current.revealFile!.open("src/main.ts", 42));
     const before = result.current.panelState;
@@ -304,8 +330,8 @@ describe("对话里的文件链接", () => {
     api.canPreviewFile.mockResolvedValueOnce(false);
     await act(async () => result.current.revealFile!.open(path, null));
     expect(api.canPreviewFile).toHaveBeenLastCalledWith(CWD, path);
-    expect(api.revealTerminalPath).toHaveBeenCalledWith(CWD, path);
-    expect(result.current.panelState).toBe(before);
+    expect(api.revealTerminalPath).not.toHaveBeenCalled();
+    expect(result.current.panelState.reveal).toMatchObject({ tab: "files", path: "C:/repo/" + path, selectOnly: true });
   });
 
   it.each(["README", "notes.xyz", "logo.png"])("可预览的 %s 仍交给文件页，悬停提示不触发读盘", async (path) => {
@@ -323,9 +349,10 @@ describe("对话里的文件链接", () => {
     const { result } = renderHook(() => useSidePanelHost(base));
     api.canPreviewFile.mockRejectedValueOnce("读取失败");
     await act(async () => result.current.revealFile!.open("out", null));
-    expect(api.revealTerminalPath).toHaveBeenCalledWith(CWD, "out");
+    expect(result.current.panelState.reveal).toMatchObject({ path: "C:/repo/out", selectOnly: true });
     await act(async () => result.current.revealFile!.open("out", null));
     expect(result.current.panelState.reveal?.path).toBe("C:/repo/out");
+    expect(result.current.panelState.reveal?.selectOnly).toBeFalsy();
   });
 
   it("连续点击或切换会话后，较早的检查结果不会打开旧文件", async () => {
@@ -333,29 +360,35 @@ describe("对话里的文件链接", () => {
     let finish!: (preview: boolean) => void;
     api.canPreviewFile.mockImplementationOnce(() => new Promise<boolean>((resolve) => { finish = resolve; }));
     act(() => { void result.current.revealFile!.open("first", null); });
+    await waitFor(() => expect(api.canPreviewFile).toHaveBeenCalledWith(CWD, "first"));
     await act(async () => result.current.revealFile!.open("second", null));
     await act(async () => finish(false));
     expect(result.current.panelState.reveal?.path).toBe("C:/repo/second");
     expect(api.revealTerminalPath).not.toHaveBeenCalled();
     api.canPreviewFile.mockImplementationOnce(() => new Promise<boolean>((resolve) => { finish = resolve; }));
     act(() => { void result.current.revealFile!.open("third", null); });
+    await waitFor(() => expect(api.canPreviewFile).toHaveBeenCalledWith(CWD, "third"));
     rerender({ ...base, sessionId: 2 });
     await act(async () => finish(true));
     expect(result.current.panelState).toEqual(EMPTY_PANEL);
   });
 
-  it.each(["../deliverables/notes.md", "~/Downloads/notes.md"])("项目外的 %s 交给系统按原路径定位", async (path) => {
+  it.each(["../deliverables/notes.md", "~/Downloads/notes.md"])("项目外的 %s 按实际目录预览并保留行号，原仓库不变", async (path) => {
     const { result } = renderHook(() => useSidePanelHost(base));
-    await act(async () => result.current.revealFile!.open(path, null));
-    expect(api.revealTerminalPath).toHaveBeenCalledWith(CWD, path);
-    expect(result.current.panelState).toEqual(EMPTY_PANEL);
+    api.openChatFile.mockResolvedValueOnce("D:\\output\\notes.md");
+    await act(async () => result.current.revealFile!.open(path, 7));
+    expect(api.openChatFile).toHaveBeenCalledWith(CWD, path, false);
+    expect(api.canPreviewFile).toHaveBeenCalledWith("D:/output", "notes.md");
+    expect(result.current.panelState.reveal).toMatchObject({ path: "D:/output/notes.md", externalRoot: "D:/output", line: 7 });
+    expect(result.current.panelModel.selectedRoot).toBeNull();
+    expect(api.revealTerminalPath).not.toHaveBeenCalled();
   });
 
   it("系统文件管理器定位失败时给出原因", async () => {
     const setSendError = vi.fn();
     api.revealTerminalPath.mockRejectedValueOnce("路径不存在");
     const { result } = renderHook(() => useSidePanelHost({ ...base, setSendError }));
-    await act(async () => result.current.revealFile!.open("D:/external/report.md", null));
+    await act(async () => result.current.revealFile!.showInFolder!("D:/external/report.md"));
     expect(setSendError).toHaveBeenCalledWith(expect.stringContaining("路径不存在"));
   });
 });

@@ -19,10 +19,10 @@ export const RevealChangeContext = createContext<((path: string) => void) | null
 
 /**
  * 「打开对话里提到的这个文件」：回复里指向本地文件的链接、读取/搜索行上的路径。path 绝对或相对会话目录，
- * line 有就定位到那一行。inPanel 只判断文件树能否定位。探测预览能力和打开文件管理器只在桌面提供。
+ * line 有就定位到那一行。桌面的右键预览和定位都绕过默认应用。inPanel 只判断是否在会话目录范围内。
  */
 export type RevealFile = {
-  open: (path: string, line: number | null) => Promise<void>;
+  open: (path: string, line: number | null, mode?: "preview" | "locate") => Promise<void>;
   inPanel: (path: string) => boolean;
   canPreview?: (path: string) => Promise<boolean>;
   showInFolder?: (path: string) => Promise<void>;
@@ -160,4 +160,12 @@ export function previewPath(path: string, cwd: string, files: FileRoots) {
   const absolute = absolutePath(path, cwd);
   const target = filesTarget(absolute, files);
   return target && { ...target, absolute };
+}
+
+/** 只有桌面点击后，才把工作区外的本机文件所在目录临时交给文件页。根目录本身没有可选中的文件名。 */
+export function externalFileTarget(absolute: string) {
+  const slash = absolute.lastIndexOf("/");
+  if (slash < 0 || absolute.startsWith("//") || !isAbsolute(absolute) || absolute.endsWith("/")) return null;
+  const root = absolute.slice(0, slash) || "/";
+  return { root: /^[A-Za-z]:$/.test(root) ? root + "/" : root, rel: absolute.slice(slash + 1), absolute };
 }

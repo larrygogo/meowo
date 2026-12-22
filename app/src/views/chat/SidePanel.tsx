@@ -233,6 +233,7 @@ export const SidePanel = memo(function SidePanel(props: Props) {
       {active?.type === "lead" && !collapsed && <LeadPanelTab cwd={cwd} lead={model.lead ?? NO_LEAD} />}
       {active?.type === "files" && (
         <FilesTab
+          key={model.sessionId}
           model={model}
           files={files}
           live={!collapsed}

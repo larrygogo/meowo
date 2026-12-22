@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { canPreviewFile, revealTerminalPath, type ChatItem } from "../../api";
+import { canPreviewFile, openChatFile, revealTerminalPath, type ChatItem } from "../../api";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import { imeComposing } from "../../ime";
@@ -10,7 +10,7 @@ import { usePanel } from "../../views/chat/usePanel";
 import { useDiffPanelWidth } from "../../views/chat/useDiffPanelWidth";
 import { setPanelLinkHandler } from "../../views/chat/panelLinks";
 import { setPreviewSession } from "../../views/chat/phonePreview";
-import { absolutePath, previewPath, type RevealFile } from "../../views/chat/panelReveal";
+import { absolutePath, externalFileTarget, previewPath, type RevealFile } from "../../views/chat/panelReveal";
 import { previewAsImage } from "../../views/chat/filePreview";
 import { useChangesHost } from "../changes/useChangesHost";
 import { useSessionLead } from "../lead/useSessionLead";
@@ -131,13 +131,13 @@ export function useSidePanelHost(deps: SidePanelHostDeps) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [panelActions, isRepoRef]);
-  // 悬停提示与点击共用文件树的可用目录。会话目录已删时面板不挂载，仍能在系统里定位其他目录的文件。
+  // 会话目录已删时面板不挂载，仍能直接打开文件或在系统里定位。
   const { locale } = useT();
   const files = useSessionFileRoots({ cwd: liveCwd ?? "", selectedRoot: changes.selectedRoot, repos: repoChanges });
   const { selectRoot } = changes;
   // 慢盘的检查可能晚于下一次点击、切换会话或关闭面板，旧结果不能再弹出窗口。
   const fileRequest = useRef(0);
-  useEffect(() => () => { fileRequest.current++; }, [sessionId, liveCwd, panelState.active, panelState.visible]);
+  useEffect(() => () => { fileRequest.current++; }, [sessionId, liveCwd, pageCovered, panelState.active, panelState.visible]);
   const [remoteImage, setRemoteImage] = useState<{ sessionId: number; root: string; rel: string } | null>(null);
   const closeRemoteImage = useCallback(() => setRemoteImage(null), []);
   useEffect(() => { closeRemoteImage(); }, [sessionId, liveCwd, pageCovered, closeRemoteImage]);
@@ -147,10 +147,6 @@ export function useSidePanelHost(deps: SidePanelHostDeps) {
     const preview = (path: string) => liveCwd
       ? previewPath(path, cwd, files) ?? previewPath(path, cwd, { root: cwd, roots: [] }) : null;
     const inPanel = (path: string) => preview(path) !== null;
-    const openFile = (target: NonNullable<ReturnType<typeof preview>>, line: number | null) => {
-      if (target.root !== files.root) selectRoot(target.root);
-      panelActions.revealFile(target.absolute, line);
-    };
     // 远程只用「文件」页已经获授权的读接口。图片直接看大图，不改当前页签和文件树。
     if (remoteUi()) return {
       inPanel,
@@ -161,12 +157,21 @@ export function useSidePanelHost(deps: SidePanelHostDeps) {
           setRemoteImage({ sessionId, root: target.root, rel: target.rel });
         } else {
           setRemoteImage(null);
-          openFile(target, line);
+          if (target.root !== files.root) selectRoot(target.root);
+          panelActions.revealFile(target.absolute, line);
         }
       },
     };
-    const check = (target: ReturnType<typeof preview>) => target
-      ? canPreviewFile(target.root, target.rel).catch(() => false) : Promise.resolve(false);
+    const desktopTarget = (resolved: string) => {
+      if (!liveCwd) return null;
+      const absolute = absolutePath(resolved, null);
+      const local = preview(absolute);
+      if (local) return { ...local, externalRoot: undefined };
+      const external = externalFileTarget(absolute);
+      return external && { ...external, externalRoot: external.root };
+    };
+    const check = (target: { root: string; rel: string }) =>
+      canPreviewFile(target.root, target.rel).catch(() => false);
     const showInFolder = async (path: string) => {
       const request = ++fileRequest.current;
       await revealTerminalPath(cwd, path).catch((error) => {
@@ -175,16 +180,26 @@ export function useSidePanelHost(deps: SidePanelHostDeps) {
     };
     return {
       inPanel, showInFolder,
-      canPreview: (path) => check(preview(path)),
-      open: async (path, line) => {
+      canPreview: liveCwd ? async (path) => {
+        const resolved = await openChatFile(cwd, path, false).catch(() => null);
+        const target = resolved && desktopTarget(resolved);
+        return target ? check(target) : false;
+      } : undefined,
+      open: async (path, line, mode) => {
         const request = ++fileRequest.current;
-        const target = preview(path);
-        if (target) {
-          const supported = await check(target);
+        try {
+          // 行号依赖源码视图。右键的两个 Meowo 动作也不能触发外部应用。
+          const resolved = await openChatFile(cwd, path, !mode && line === null);
+          if (resolved === null || request !== fileRequest.current) return;
+          const target = desktopTarget(resolved);
+          if (!target) return showInFolder(path);
+          const selectOnly = mode === "locate" || !(await check(target));
           if (request !== fileRequest.current) return;
-          if (supported) return openFile(target, line);
+          if (!target.externalRoot && target.root !== files.root) selectRoot(target.root);
+          panelActions.revealFile(target.absolute, selectOnly ? null : line, { selectOnly, externalRoot: target.externalRoot });
+        } catch (error) {
+          if (request === fileRequest.current) setSendError(formatBackendError(error, locale));
         }
-        await showInFolder(path);
       },
     };
   }, [panelActions, sessionId, cwd, liveCwd, files, selectRoot, setSendError, locale]);

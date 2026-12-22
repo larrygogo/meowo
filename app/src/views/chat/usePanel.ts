@@ -9,7 +9,7 @@ import { formatBackendError } from "../../i18n/errors";
 import { remoteUi } from "../../remoteMode";
 import {
   activate, activeTab, addTab, closeTabs, consumeReveal, cycle, EMPTY_PANEL, forgetPanel, keysToClose, loadPanel, movePanel, moveTab, newTabKey, openSingleton,
-  revealIn, savePanel, setVisible, updateTab, type PanelState, type PanelTab,
+  revealIn, savePanel, setVisible, updateTab, type FileRevealOptions, type PanelState, type PanelTab,
 } from "./panelTabs";
 import { confirmCloseShells, moveShellOwner, trackShell, untrackShell, untrackShellOwner } from "./windowClose";
 
@@ -258,7 +258,8 @@ export function usePanel(sessionId: number, cwd: string | null, onError: (messag
     /** 对话里点了改过的文件：打开「更改」并定位到它的 diff（path 为绝对路径，见 panelReveal.ts）。 */
     revealDiff: (path: string) => update((prev) => revealIn(prev, "diff", path)),
     /** 在「文件」里打开它：改动页的退路，以及对话里点了回复、读取/搜索行上的文件路径（有行号就定位到那一行）。 */
-    revealFile: (path: string, line: number | null = null) => update((prev) => revealIn(prev, "files", path, line)),
+    revealFile: (path: string, line: number | null = null, options?: FileRevealOptions) =>
+      update((prev) => revealIn(prev, "files", path, line, options)),
     consumeReveal: (nonce: number) => update((prev) => consumeReveal(prev, nonce)),
     newTerminal: () => {
       if (!cwd) return;

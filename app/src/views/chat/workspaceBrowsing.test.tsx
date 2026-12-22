@@ -16,6 +16,20 @@ afterEach(() => {
 });
 
 describe("工作区文件", () => {
+  it("定位文件会展开目录并选中目标，不打开空预览，窄面板也能看到树", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+      if (cmd !== "list_dir_entries") return [];
+      return (args as { rel: string }).rel === ""
+        ? [{ name: "dist", relPath: "dist", isDir: true }]
+        : [{ name: "setup.exe", relPath: "dist/setup.exe", isDir: false }];
+    });
+    const view = render(<FilesView cwd="C:/w" reveal={{ rel: "dist/setup.exe", nonce: 23, selectOnly: true }} />);
+    const row = await screen.findByRole("button", { name: "setup.exe" });
+    expect(row.getAttribute("aria-current")).toBe("true");
+    expect(view.container.querySelector(".chat-files.has-selection")).toBeNull();
+    expect(invoke).not.toHaveBeenCalledWith("read_file_text", expect.anything());
+  });
+
   it("桌面 @ 补全只搜名字，收起后迟到的结果不能重开菜单", async () => {
     let release: (value: string[]) => void = () => {};
     const response = new Promise<string[]>((resolve) => { release = resolve; });

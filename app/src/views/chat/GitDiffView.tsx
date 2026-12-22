@@ -902,7 +902,7 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
   /** 面板正显示着：这时才在后台查打开的文件过期没有。 */
   live?: boolean;
   /** 从对话里点过来、要打开的文件（相对 cwd）。已经没有改动的文件从「更改」退到这里看（见 panelReveal.ts）。 */
-  reveal?: { rel: string; nonce: number; line?: number | null } | null;
+  reveal?: { rel: string; nonce: number; line?: number | null; selectOnly?: boolean } | null;
   onRevealed?: (nonce: number) => void;
   client?: WorkspaceFileClient;
 }) {
@@ -958,6 +958,10 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
   );
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  // 窄面板的预览会完全遮住目录树，定位时要只选中树行，不能同时打开预览。
+  const [located, setLocated] = useState<string | null>(null);
+  const pendingScroll = useRef<string | null>(null);
+  const currentRow = selectedPath ?? located;
   // 从文件页返回树：焦点回到刚才打开的那一行（P-12：以前 Enter 打开、返回后焦点都落到 body）。
   const filesRootRef = useRef<HTMLDivElement>(null);
   const lastOpenedRef = useRef<string | null>(null);
@@ -1132,6 +1136,8 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
   };
 
   const openFile = (rel: string, line: number | null = null) => {
+    setLocated(null);
+    pendingScroll.current = null;
     setTarget(line ? { rel, line } : null);
     // 内容命中和对话里的行号都以磁盘源码为准，渲染 Markdown、SVG 或重新排版 JSON 会错行。
     const source = !!line && (previewKindOf(rel) === "markdown" || extKeyOf(rel) === "svg");
@@ -1142,7 +1148,7 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
   };
 
   // 点中目录命中：回树形态并逐级展开到该目录（沿途未拉取/拉取失败的目录顺手补拉）。
-  const revealDirFromSearch = (rel: string) => {
+  const revealDirFromSearch = (rel: string, refresh = false) => {
     setSearch("");
     const ancestors: string[] = [];
     let acc = "";
@@ -1157,7 +1163,7 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
     });
     for (const path of ancestors) {
       const cached = dirs.get(path);
-      if (!cached || cached.error) fetchDir(path);
+      if (!cached || cached.error || (refresh && !cached.loading)) fetchDir(path, refresh);
     }
   };
 
@@ -1189,17 +1195,31 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
     onChanged?.();
   };
 
-  // 对话里点过来的文件：树逐级展开到它所在的目录（返回树时看得到它在哪），再打开它。每个请求只处理一次。
+  // 交付文件可能在上次加载目录之后才生成，定位时一并刷新沿途目录。
   useEffect(() => {
     if (!reveal) return;
     setHistory(null);
     const slash = reveal.rel.lastIndexOf("/");
-    if (slash > 0) revealDirFromSearch(reveal.rel.slice(0, slash));
+    if (slash > 0) revealDirFromSearch(reveal.rel.slice(0, slash), reveal.selectOnly);
     else setSearch("");
-    openFile(reveal.rel, reveal.line ?? null);
+    if (reveal.selectOnly) {
+      if (dirs.has("") && !dirs.get("")?.loading) fetchDir("", true);
+      lastOpenedRef.current = null;
+      pendingScroll.current = reveal.rel;
+      setSelectedPath(null);
+      setLocated(reveal.rel);
+    } else openFile(reveal.rel, reveal.line ?? null);
     onRevealed?.(reveal.nonce);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- 只按请求号触发，openFile 等每次渲染新建
   }, [reveal?.nonce]);
+
+  useLayoutEffect(() => {
+    if (!located || pendingScroll.current !== located) return;
+    const row = filesRootRef.current?.querySelector<HTMLElement>('[aria-current="true"]');
+    if (row?.dataset.path !== located) return;
+    row.scrollIntoView?.({ block: "nearest" });
+    pendingScroll.current = null;
+  }, [located, dirs, reveal?.nonce]);
 
   if (history) return <GitHistory cwd={cwd} path={history.path} initialBlame={history.blame} onClose={() => setHistory(null)} />;
 
@@ -1228,7 +1248,9 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
           <div className="chat-diff-tree-row">
             <button
               type="button"
-              className="chat-diff-tree-dir"
+              className={"chat-diff-tree-dir" + (entry.relPath === located ? " is-selected" : "")}
+              data-path={entry.relPath}
+              aria-current={entry.relPath === located ? "true" : undefined}
               style={indent(depth)}
               data-depth={depth}
               aria-expanded={expanded.has(entry.relPath)}
@@ -1248,8 +1270,8 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
           <button
             type="button"
             // 并排时树与预览同屏，正在看的那个文件要在树上标出来。
-            className={"chat-diff-tree-file" + (entry.relPath === selectedPath ? " is-selected" : "")}
-            aria-current={entry.relPath === selectedPath ? "true" : undefined}
+            className={"chat-diff-tree-file" + (entry.relPath === currentRow ? " is-selected" : "")}
+            aria-current={entry.relPath === currentRow ? "true" : undefined}
             style={indent(depth)}
             data-depth={depth}
             data-path={entry.relPath}

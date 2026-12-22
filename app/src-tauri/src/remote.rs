@@ -2945,6 +2945,7 @@ Connection: close
             // 任意路径探测只给桌面。手机点对话链接时通过已校验会话目录的文件接口读取。
             "terminal_paths_exist",
             "can_preview_file",
+            "open_chat_file",
             "open_attached_terminal",
             "open_chat_window",
             "confirm_dialog",

@@ -1364,6 +1364,11 @@ export function listDirEntries(cwd: string, rel: string, sessionCwd?: string | n
   return invoke("list_dir_entries", { cwd, rel, ...(sessionCwd ? { sessionCwd } : {}) } satisfies FilePathArgs);
 }
 
+/** 桌面由宿主判断能否直接打开。null 表示系统已接手，否则用返回的绝对路径在文件页打开。 */
+export function openChatFile(cwd: string, path: string, tryDefault: boolean): Promise<string | null> {
+  return invoke("open_chat_file", { cwd, path, tryDefault });
+}
+
 /** 桌面对话里的链接在点击时才查预览能力，手机端没有这个入口。 */
 export function canPreviewFile(cwd: string, rel: string): Promise<boolean> {
   return invoke("can_preview_file", { cwd, rel });

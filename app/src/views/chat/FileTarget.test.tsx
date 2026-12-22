@@ -15,6 +15,7 @@ import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { ChatMarkdown } from "../ChatMarkdown";
 import { resetPathLinks } from "../pathLinks";
 import { ChatCwdContext } from "./chatCwd";
+import { UserBubbleText } from "./UserBubble";
 import { localFileTarget, RevealFileContext, type RevealFile } from "./panelReveal";
 import { revealIn, EMPTY_PANEL } from "./panelTabs";
 import { ReadTool } from "./tools/ReadTool";
@@ -72,11 +73,26 @@ describe("markdown 链接的目标是不是本地文件", () => {
 });
 
 describe("回复里指向本地文件的链接", () => {
+  it("自己发出的附件卡片也能直接打开，右键可以选择文件管理器", () => {
+    const path = "D:/tmp/sales.xlsx";
+    const { reveal, getByRole } = withPanel(<UserBubbleText id="u1" body="" files={[{ key: "1", path }]} />);
+    reveal.canPreview = async () => false;
+    const card = getByRole("button", { name: /sales.xlsx/ });
+    fireEvent.click(card);
+    expect(reveal.open).toHaveBeenCalledWith(path, null);
+    fireEvent.contextMenu(card);
+    fireEvent.click(getByRole("menuitem", { name: "在 Meowo 中显示" }));
+    expect(reveal.open).toHaveBeenCalledWith(path, null, "locate");
+    fireEvent.contextMenu(card);
+    fireEvent.click(getByRole("menuitem", { name: "在系统文件管理器中显示" }));
+    expect(invoke).toHaveBeenCalledWith("reveal_terminal_path", { cwd: "", path });
+  });
+
   it("文件在：点了在面板打开并带上行号", async () => {
     const { container, reveal } = withPanel(<ChatMarkdown text="改在 [x.ts](src/x.ts:42) 里" />);
     const link = await fileLink(container, ".chat-md-file-link");
     expect(link.textContent).toBe("x.ts");
-    expect(link.getAttribute("data-tip")).toBe("预览或在文件夹中显示");
+    expect(link.getAttribute("data-tip")).toBe("打开文件");
     fireEvent.click(link);
     expect(reveal.open).toHaveBeenCalledWith("src/x.ts", 42);
     expect(invoke).toHaveBeenCalledWith("terminal_paths_exist", { cwd: "C:/repo", paths: ["src/x.ts"] });
@@ -98,10 +114,10 @@ describe("回复里指向本地文件的链接", () => {
     expect(invoke).not.toHaveBeenCalledWith("terminal_paths_exist", expect.anything());
   });
 
-  it("面板浏览不到的位置：提示写在文件夹中显示", async () => {
+  it("项目外的文件也可直接打开", async () => {
     const { container } = withPanel(<ChatMarkdown text="[notes](D:/elsewhere/notes.md)" />, false);
     const link = await fileLink(container, ".chat-md-file-link");
-    expect(link.getAttribute("data-tip")).toBe("点击在文件夹中显示");
+    expect(link.getAttribute("data-tip")).toBe("打开文件");
   });
 
   it("按目标区分网页、图片、压缩包和普通文件，不改链接文字，行内路径也走文件预览", async () => {
