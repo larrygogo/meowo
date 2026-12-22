@@ -338,6 +338,7 @@ pub(crate) fn start(
     cwd: &str,
     env: &[(String, String)],
     selections: &HashMap<String, String>,
+    adopt: Option<&crate::acp::adapter::Adopt>,
 ) -> Result<i64, String> {
     let mut launched = launch(&broker, exe, cwd, env, None)?;
     let body = build_create_session_body(&launched.http, cwd, selections);
@@ -349,7 +350,7 @@ pub(crate) fn start(
         launched.kill();
         return Err("Kimi 建会话没有返回会话 id".into());
     };
-    let sid = match crate::acp::session::create_row("kimi", cwd, &kap_id, launched.pid, env) {
+    let sid = match crate::acp::session::claim_row("kimi", cwd, &kap_id, launched.pid, env, adopt) {
         Ok(sid) => sid,
         Err(e) => {
             launched.kill();
@@ -357,7 +358,7 @@ pub(crate) fn start(
         }
     };
     crate::journal::mark_native(sid);
-    register(&app, &broker, launched, sid, kap_id, false)?;
+    register(&app, &broker, launched, sid, kap_id, crate::acp::title::kept(sid, adopt))?;
     Ok(sid)
 }
 
@@ -622,7 +623,7 @@ fn build_kap_content(http: &KapHttp, input: &PromptInput) -> Vec<Value> {
         }
         extra_paths.push(path_str.as_str());
     }
-    let text = input.text_with_paths(extra_paths);
+    let text = input.wire_text(extra_paths);
     if !text.is_empty() {
         parts.insert(0, json!({"type": "text", "text": text}));
     }

@@ -112,6 +112,8 @@ struct AcpSession {
 #[derive(Default)]
 struct Outbox {
     pending: std::collections::VecDeque<String>,
+    /// 换引擎后带给这家的前文，随最先发出的一句带出去。
+    context: Option<String>,
     /// 投递线程在跑：新消息只入列，由它按先后发出。
     draining: bool,
 }
@@ -603,8 +605,9 @@ pub(crate) fn start(
     cwd: &str,
     env: &[(String, String)],
     tier: Option<AcpTier>,
+    adopt: Option<&super::adapter::Adopt>,
 ) -> Result<i64, String> {
-    open_new(app, broker, provider, exe, cwd, env, tier, None)
+    open_new(app, broker, provider, exe, cwd, env, tier, None, adopt)
 }
 
 /// 对话里 `/fork`：拉起新进程，`session/fork` 从 `from_acp_id` 分出一个新会话，建新会话行。
@@ -620,7 +623,7 @@ pub(crate) fn fork(
     tier: Option<AcpTier>,
     from_acp_id: &str,
 ) -> Result<i64, String> {
-    open_new(app, broker, provider, exe, cwd, env, tier, Some(from_acp_id))
+    open_new(app, broker, provider, exe, cwd, env, tier, Some(from_acp_id), None)
 }
 
 /// 这条对话会话能不能 `/fork`（进程在跑且这家声明了分叉能力）。
@@ -659,6 +662,7 @@ fn open_new(
     env: &[(String, String)],
     tier: Option<AcpTier>,
     fork_from: Option<&str>,
+    adopt: Option<&super::adapter::Adopt>,
 ) -> Result<i64, String> {
     let agent = meowo_agent::registry::by_id(provider).ok_or("未知 agent")?;
     let spec = agent.acp().ok_or("这个 agent 没有对话界面")?;
@@ -688,7 +692,7 @@ fn open_new(
         launched.kill();
         return Err(e);
     }
-    let sid = match create_row(provider, cwd, &acp_id, launched.pid, env) {
+    let sid = match claim_row(provider, cwd, &acp_id, launched.pid, env, adopt) {
         Ok(sid) => sid,
         Err(e) => {
             launched.kill();
@@ -757,7 +761,7 @@ pub(crate) fn reopen(
     }
     let (acp_id, opened, rebound) = match reopened {
         Ok(v) => (prior_acp_id.to_string(), v, false),
-        Err(e) => match reopen_verdict(&e, prior_acp_id, || exchanged_turns(sid)) {
+        Err(e) => match reopen_verdict(&e, prior_acp_id, || super::runtime::exchanged_turns(sid)) {
             ReopenVerdict::StartNew => {
                 let created = match launched.peer.request(
                     "session/new",
@@ -853,14 +857,6 @@ fn reopen_verdict(e: &AcpError, prior_acp_id: &str, exchanged: impl FnOnce() -> 
     } else {
         ReopenVerdict::Fail
     }
-}
-
-/// 这条会话交换过回合没有：发过一句或收过回复。读不到会话行时按交换过算，不悄悄换掉。
-fn exchanged_turns(sid: i64) -> bool {
-    crate::open_store(&crate::db_path())
-        .ok()
-        .and_then(|store| store.session_header(sid).ok())
-        .is_none_or(|h| h.last_user_text.is_some() || h.last_ai_text.is_some())
 }
 
 /// 权限档在界面上的名字（出错提示用）。
@@ -983,6 +979,30 @@ fn write_mode(
     Ok(())
 }
 
+/// 新的原生会话建好了：另建一条会话行，或接到 `adopt` 指定的已有对话上。
+pub(crate) fn claim_row(
+    provider: &str,
+    cwd: &str,
+    native_id: &str,
+    pid: u32,
+    env: &[(String, String)],
+    adopt: Option<&super::adapter::Adopt>,
+) -> Result<i64, String> {
+    let Some(adopt) = adopt else { return create_row(provider, cwd, native_id, pid, env) };
+    let next = meowo_store::bindings::Binding {
+        native_id: native_id.into(),
+        provider: provider.into(),
+        profile: profile_in_env(env).map(str::to_owned),
+        launch_args: Some(adopt.launch_args.clone()),
+        seen: 0,
+    };
+    crate::open_store(&crate::db_path())?
+        .switch_binding(adopt.sid, &adopt.expected, &next, adopt.seen, crate::now_ms())
+        .map_err(|e| e.to_string())?;
+    super::revive_row(adopt.sid, pid)?;
+    Ok(adopt.sid)
+}
+
 pub(crate) fn create_row(
     provider: &str,
     cwd: &str,
@@ -1026,7 +1046,7 @@ pub(super) fn profile_in_env(env: &[(String, String)]) -> Option<&str> {
 }
 
 /// 发一句话：立刻返回，回合在后台线程里跑完后把状态写回 waiting。
-pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Result<(), String> {
+pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String, context: Option<String>) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
     if let Some(command) = withheld_command(&text, session.withheld) {
         return Err(format!("/{command} 在 {} 的对话里不能用，没有发出", session.name));
@@ -1043,6 +1063,9 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
     crate::chat::ensure_journal_for(session_id);
     let spawn = {
         let mut outbox = session.outbox.lock().map_err(|_| "对话发送队列失效")?;
+        if context.is_some() {
+            outbox.context = context;
+        }
         outbox.pending.push_back(text);
         !std::mem::replace(&mut outbox.draining, true)
     };
@@ -1198,9 +1221,11 @@ fn run_turn(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64, 
         .map(|mut j| j.begin_prompt(&text, crate::now_ms()))
         .unwrap_or_default();
     crate::journal::write_outs(app, session_id, outs);
+    let context = session.outbox.lock().ok().and_then(|mut o| o.context.take()).unwrap_or_default();
+    let wire = format!("{context}{text}");
     let params = json!({
         "sessionId": session.acp_session_id,
-        "prompt": [{"type": "text", "text": text}],
+        "prompt": [{"type": "text", "text": wire}],
     });
     let result = send_prompt(
         || {

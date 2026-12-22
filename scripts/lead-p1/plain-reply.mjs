@@ -1,8 +1,7 @@
 // 三种模型接口的最小回复，只回一句「收到」。
 import { randomUUID } from 'node:crypto'
 
-export function reply(path,body,res) {
-  const text = '收到'
+export function reply(path,body,res,text='收到') {
   const sse = rows=>{ res.writeHead(200,{'Content-Type':'text/event-stream'}); res.end(rows.join('')) }
   if (path==='/v1/responses') {
     const id = 'resp_'+randomUUID()

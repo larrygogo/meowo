@@ -2256,6 +2256,11 @@ export function switchSessionSource(sessionId: number, provider: AgentId, from: 
   return invoke("switch_session_source", { sessionId, provider, from, source, model });
 }
 
+/** 对话里换引擎：仍是同一条会话。from 是当前引擎；source、model 不给就用目标引擎现在的账号和默认模型。 */
+export function switchSessionEngine(sessionId: number, from: AgentId, provider: AgentId, source?: ModelSource, model?: string): Promise<void> {
+  return invoke("switch_session_engine", { sessionId, from, provider, source: source ?? null, model: model ?? null });
+}
+
 export function copySessionToProvider(
   sessionId: number,
   targetProvider: AgentId,

@@ -24,6 +24,8 @@ mod chat;
 mod restart;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub(crate) mod source;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(crate) mod engine;
 
 pub(crate) use focus::*;
 pub(crate) use account::*;
@@ -400,6 +402,7 @@ pub(crate) async fn new_session_inner(
     let mut selections = options.unwrap_or_default();
     // 账号标记只由换账号的流程写，新建时传来的一律不认。
     crate::model_sources::clear_pin(&mut selections);
+    selections.remove(crate::acp::handoff_context::KEY);
     // 新建时临时选的界面（对话 / 终端）和启动选项一起传来，键就是对话会话标记。取出来不留在选择里：
     // 终端会话的启动选择不该带着它，对话会话的标记下面另写。
     let launch_surface = selections.remove(CHAT_SESSION_MARKER);

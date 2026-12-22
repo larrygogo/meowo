@@ -36,7 +36,7 @@ fn check_source(header: &SessionHeader, provider: &str, from: &ModelSource, to: 
 }
 
 /// 回合、子任务、Lead 等待和正在交出的排队消息都不能被打断。没发出的排队消息留着，切完由新账号接着处理。
-fn ensure_idle(state: &crate::AppState, store: &Store, sid: i64, header: &SessionHeader) -> Result<(), String> {
+pub(super) fn ensure_idle(state: &crate::AppState, store: &Store, sid: i64, header: &SessionHeader) -> Result<(), String> {
     let history = crate::chat::session_snapshot(state, sid).ok_or(CHANGED)?;
     if !history.connected || !crate::acp::is_active(sid) {
         return Err(CHANGED.into());
@@ -59,7 +59,7 @@ fn retarget(args: &mut HashMap<String, String>, model: &str) {
     args.insert("model".into(), model.into());
 }
 
-fn stop_chat(sid: i64) -> Result<(), String> {
+pub(super) fn stop_chat(sid: i64) -> Result<(), String> {
     if let Err(error) = crate::acp::stop(sid) {
         if crate::acp::is_active(sid) {
             return Err(error);
@@ -76,12 +76,12 @@ fn stop_chat(sid: i64) -> Result<(), String> {
 }
 
 /// 切换失败就退回原样；退回也失败时如实说，不能让用户以为还开着。
-fn switch_or_recover(
+pub(super) fn switch_or_recover(
     switch: impl FnOnce() -> Result<(), String>,
     recover: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let Err(error) = switch() else { return Ok(()) };
-    eprintln!("[source] 换账号失败：{}", crate::redact::redact(&error));
+    eprintln!("[source] 切换失败：{}", crate::redact::redact(&error));
     Err(if recover().is_ok() { "settings/source_restored" } else { "settings/source_restore_failed" }.into())
 }
 

@@ -83,6 +83,7 @@ export const ENTRIES: ErrorEntry[] = [
   // 对话里换账号（terminal/source.rs）。
   { m: "settings/model_source_unavailable", exact: true, zh: "这个账号暂时不可用。请检查账号设置后重试", en: "This account is unavailable. Check its settings and try again" },
   { m: "settings/source_busy", exact: true, zh: "会话正在处理任务，没有切换。请等任务结束后重试", en: "The session is busy, so nothing was switched. Try again when it finishes" },
+  { m: "settings/engine_permission", exact: true, zh: "这个 Agent 无法在修改文件前请求批准，没有切换。请先放宽当前会话的权限", en: "This agent can't ask before it edits files, so nothing was switched. Loosen this session's permissions first" },
   { m: "settings/source_missing_history", exact: true, zh: "没能读取完整的对话记录，仍在使用原账号", en: "The full conversation couldn't be read. You're still on the original account" },
   { m: "settings/source_restored", exact: true, zh: "没有切换成功，已恢复原账号。请检查目标账号的设置", en: "The switch didn't work, and the original account was restored. Check the other account's settings" },
   { m: "settings/source_restore_failed", exact: true, zh: "没有切换成功，会话也已断开。请重新打开会话", en: "The switch didn't work and the session disconnected. Reopen the session" },

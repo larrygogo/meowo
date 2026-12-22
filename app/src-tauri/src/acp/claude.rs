@@ -352,9 +352,10 @@ pub(crate) fn start(
     env: &[(String, String)],
     tier: Option<meowo_agent::acp::AcpTier>,
     selections: &HashMap<String, String>,
+    adopt: Option<&super::adapter::Adopt>,
 ) -> Result<i64, String> {
     let claude_id = new_uuid()?;
-    spawn(app, broker, argv, cwd, env, tier, &claude_id, Reopen::No, selections)
+    spawn(app, broker, argv, cwd, env, tier, &claude_id, Reopen::No, selections, adopt)
 }
 
 /// 重新打开已结束的对话会话（恢复回到对话）：沿用原会话行与会话 id。transcript 在就 `--resume`，
@@ -393,7 +394,7 @@ pub(crate) fn reopen(
     if worker && !saved {
         return Err("delegation/resume_failed".into());
     }
-    spawn(app, broker, argv, cwd, env, tier, claude_id, Reopen::Row { sid, saved }, selections).map(|_| ())
+    spawn(app, broker, argv, cwd, env, tier, claude_id, Reopen::Row { sid, saved }, selections, None).map(|_| ())
 }
 
 /// 对话里 `/fork`：`--resume <原会话> --fork-session --session-id <新 id>` 起一个新的对话进程，
@@ -408,7 +409,7 @@ pub(crate) fn fork(
     from_claude_id: &str,
 ) -> Result<i64, String> {
     let claude_id = new_uuid()?;
-    spawn(app, broker, argv, cwd, env, tier, &claude_id, Reopen::Fork { from: from_claude_id }, &HashMap::new())
+    spawn(app, broker, argv, cwd, env, tier, &claude_id, Reopen::Fork { from: from_claude_id }, &HashMap::new(), None)
 }
 
 #[derive(Clone, Copy)]
@@ -429,6 +430,7 @@ fn spawn(
     claude_id: &str,
     reopen: Reopen<'_>,
     selections: &HashMap<String, String>,
+    adopt: Option<&super::adapter::Adopt>,
 ) -> Result<i64, String> {
     let exe = argv.first().ok_or("找不到启动命令")?;
     let claude_id = claude_id.to_string();
@@ -541,7 +543,7 @@ fn spawn(
     // 会话 id 是我们定的，先建行再开读：hook 上报（SessionStart 等）按同一个 id 落到这一行。
     // 重新打开时沿用原行，只换 pid、回到等待。
     let row = match reopen {
-        Reopen::No | Reopen::Fork { .. } => super::session::create_row("claude", cwd, &claude_id, pid, env),
+        Reopen::No | Reopen::Fork { .. } => super::session::claim_row("claude", cwd, &claude_id, pid, env, adopt),
         Reopen::Row { sid, .. } => super::revive_row(sid, pid).map(|_| sid),
     };
     let sid = match row {
@@ -572,7 +574,7 @@ fn spawn(
         None
     };
     // 恢复、分叉出来的会话可能早就有标题（终端里起的、上次对话里起的、分叉时随内容带过来的），有就不再起。
-    let titled = !matches!(reopen, Reopen::No) && transcript_has_title(cwd, &claude_id);
+    let titled = super::title::kept(sid, adopt) || (!matches!(reopen, Reopen::No) && transcript_has_title(cwd, &claude_id));
     let session = Arc::new(ClaudeSession {
         coordinator,
         stdin: Mutex::new(stdin),
@@ -1185,7 +1187,7 @@ pub(crate) fn user_message_input(
         }
         fallback_paths.push(path_str.as_str());
     }
-    let text = input.text_with_paths(fallback_paths);
+    let text = input.wire_text(fallback_paths);
     if !text.is_empty() || blocks.is_empty() {
         blocks.insert(0, json!({"type": "text", "text": text}));
     }

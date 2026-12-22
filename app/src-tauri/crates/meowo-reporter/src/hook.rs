@@ -150,14 +150,15 @@ impl HookEvent {
     /// 把用户输入规整成纯文本：Claude 的字符串原样；kimi 的内容块数组拼接各 text 块（忽略图片等非文本块）。
     pub fn prompt_text(&self) -> Option<String> {
         match self.prompt.as_ref()? {
-            serde_json::Value::String(s) => Some(s.clone()),
+            serde_json::Value::String(s) => Some(meowo_protocol::earlier::strip(s).to_string()),
             serde_json::Value::Array(arr) => {
                 let s = arr
                     .iter()
                     .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
                     .collect::<Vec<_>>()
                     .join("");
-                (!s.is_empty()).then_some(s)
+                let s = meowo_protocol::earlier::strip(&s);
+                (!s.is_empty()).then(|| s.to_string())
             }
             _ => None,
         }

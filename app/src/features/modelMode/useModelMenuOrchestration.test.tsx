@@ -126,6 +126,28 @@ describe("对话里换账号", () => {
     await flush();
     expect(result.current.menu.modelSelect.switcher).toBeUndefined();
   });
+
+  it("选别的 Agent 是在原对话里换，不复制到新会话", async () => {
+    const agents = descriptors(["kimi", "codex"]);
+    const { result, calls } = setup(MENU_UI, agents, true);
+    await flush();
+    vi.mocked(appConfirm).mockReset().mockResolvedValue(true);
+    const engine = () => invoke.mock.calls.filter(([cmd]) => cmd === "switch_session_engine").map(([, args]) => args);
+    await act(async () => { await result.current.menu.modelSelect.switcher!.pick({ ...choice, provider: "codex", from: undefined, model: "gpt" }); });
+    expect(engine()).toEqual([{ sessionId: SESSION, from: "kimi", provider: "codex", source, model: "gpt" }]);
+    // 收藏和模型市场里只有「默认模型」：交给后端用那家当前的账号。
+    await act(async () => { result.current.menu.onModelPick("provider:codex"); });
+    expect(engine()[1]).toEqual({ sessionId: SESSION, from: "kimi", provider: "codex", source: null, model: null });
+    expect(calls.startProviderCopy).not.toHaveBeenCalled();
+  });
+
+  it("终端会话换 Agent 仍复制到新会话", async () => {
+    const agents = descriptors(["kimi", "codex"]);
+    const { result, calls } = setup(MENU_UI, agents, false);
+    await flush();
+    await act(async () => { result.current.menu.onModelPick("provider:codex"); });
+    expect(calls.startProviderCopy).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("经 CLI 菜单选模型（菜单型 CLI）", () => {

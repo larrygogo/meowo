@@ -66,6 +66,24 @@ impl Store {
             .optional()?)
     }
 
+    /// 去掉启动选择里的一项，不动同时被改的其他项。
+    pub fn remove_launch_key(&self, session_id: i64, key: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE sessions SET launch_args = json_remove(launch_args, ?2) WHERE id = ?1 AND json_valid(launch_args)",
+            params![session_id, format!("$.\"{key}\"")],
+        )?;
+        Ok(())
+    }
+
+    /// 这条对话换过引擎。
+    pub fn has_retired_native(&self, session_id: i64) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT 1 FROM session_bindings WHERE session_id = ?1 LIMIT 1", [session_id], |_| Ok(()))
+            .optional()?
+            .is_some())
+    }
+
     /// 这个原生会话是不是某条对话换下来的。
     pub fn is_retired_native(&self, native_id: &str) -> Result<bool, StoreError> {
         Ok(self

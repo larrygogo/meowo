@@ -1,5 +1,5 @@
 import { memo } from "react";
-import { isHandover } from "../../../chat/journal";
+import { engineSwitchText, isHandover } from "../../../chat/journal";
 import { useT } from "../../../i18n";
 import { ClearedDivider, CompactDivider, InterruptedDivider, MessageGuard, NoticeDivider, RetryDivider, TurnErrorCard } from "../../chat/Message";
 import { PlanNote } from "../../chat/PlanPanel";
@@ -18,6 +18,7 @@ export const NoticeRow = memo(function NoticeRow({ item }: RowProps) {
       case "error": return <TurnErrorCard id={item.id} label={body.label ?? ""} text={body.text} latest={false} />;
       case "retry": return <RetryDivider label={body.label ?? null} text={body.text} />;
       case "clear": return <ClearedDivider />;
+      case "engine-switched": return <NoticeDivider text={engineSwitchText(body.label, body.text, t)} />;
       default: {
         const text = isHandover(body.presentation) ? t.delegation.handover[body.presentation] : body.text || body.label || "";
         return text ? <NoticeDivider text={text} /> : null;

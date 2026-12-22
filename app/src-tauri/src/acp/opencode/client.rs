@@ -215,7 +215,7 @@ pub(crate) fn build_parts(input: &PromptInput) -> Vec<Value> {
         }
         extra_paths.push(path_str.as_str());
     }
-    let text = input.text_with_paths(extra_paths);
+    let text = input.wire_text(extra_paths);
     if !text.is_empty() {
         parts.insert(0, json!({"type": "text", "text": text}));
     }

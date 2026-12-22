@@ -234,8 +234,9 @@ pub(crate) fn start(
     cwd: &str,
     env: &[(String, String)],
     policy: Option<Value>,
+    adopt: Option<&super::adapter::Adopt>,
 ) -> Result<i64, String> {
-    let sid = launch(app, broker, argv, cwd, env, policy, None, None)?;
+    let sid = launch(app, broker, argv, cwd, env, policy, None, None, adopt)?;
     // 新开的对话会话：内容从第一条起由适配器写进日志，不再从 rollout 导入（避免首条消息导入一份、写一份）。
     crate::journal::mark_native(sid);
     Ok(sid)
@@ -252,7 +253,7 @@ pub(crate) fn fork(
     policy: Option<Value>,
     from_thread: &str,
 ) -> Result<i64, String> {
-    launch(app, broker, argv, cwd, env, policy, None, Some(from_thread.to_string()))
+    launch(app, broker, argv, cwd, env, policy, None, Some(from_thread.to_string()), None)
 }
 
 /// 重新打开一条已结束的 Codex 对话会话（「恢复」回到对话，decisions D9 ②）：拉起新的 app-server，
@@ -278,7 +279,7 @@ pub(crate) fn reopen(
     let delegated_policy = crate::delegation::worker_policy(sid)?;
     let pinned = crate::delegation::status(sid)?.filter(|d| d.parent_id == sid && !d.can_reassign
         && !matches!(d.state, meowo_protocol::delegation::DelegationState::Accepted | meowo_protocol::delegation::DelegationState::Stopped));
-    let exchanged = delegated_policy.is_some() || crate::open_store(&crate::db_path())
+    let exchanged = delegated_policy.is_some() || !super::handoff_context::unused(sid) && crate::open_store(&crate::db_path())
         .ok()
         .map(|store| {
             store.session_turns(sid).unwrap_or(0) > 0
@@ -296,7 +297,7 @@ pub(crate) fn reopen(
         exchanged,
         parent_model: pinned.and_then(|d|d.model),
     };
-    launch(app, broker, argv, cwd, env, delegated_policy.or(policy), Some(resume), None).map(|_| ())
+    launch(app, broker, argv, cwd, env, delegated_policy.or(policy), Some(resume), None, None).map(|_| ())
 }
 
 struct Resume {
@@ -316,6 +317,7 @@ fn launch(
     policy: Option<Value>,
     resume: Option<Resume>,
     fork_from: Option<String>,
+    adopt: Option<&super::adapter::Adopt>,
 ) -> Result<i64, String> {
     let agent = meowo_agent::registry::by_id("codex").ok_or("未知 agent")?;
     let carries_history = resume.is_some() || fork_from.is_some();
@@ -456,7 +458,7 @@ fn launch(
         return Err(fail(&mut child, "delegation/conflict".into()));
     }
     let sid = match &resume {
-        None => match super::session::create_row("codex", cwd, &opened.thread_id, pid, env) {
+        None => match super::session::claim_row("codex", cwd, &opened.thread_id, pid, env, adopt) {
             Ok(sid) => sid,
             Err(e) => return Err(fail(&mut child, e)),
         },
@@ -478,7 +480,7 @@ fn launch(
     }
     // 恢复、分叉出来的 thread 可能早有名字（终端里起的、上次对话里起的），有就不再起。
     // 恢复、分叉的会话：Codex 线程已有名字，或库里的标题已经不是首句（用户改过名，这时不写回 Codex），就不再起。
-    let titled = carries_history
+    let titled = super::title::kept(sid, adopt) || carries_history
         && (super::title::agent_has_title("codex", cwd, &opened.thread_id) || !super::title::still_provisional(sid));
     let session = Arc::new(CodexSession {
         coordination: capable.then(|| crate::delegation::coordinator::Scope::codex(pid,cwd,super::session::profile_in_env(env).map(String::from))),
@@ -913,7 +915,7 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapt
             fallback_paths.push(path_str.as_str());
         }
     }
-    let text_body = input.text_with_paths(fallback_paths);
+    let text_body = input.wire_text(fallback_paths);
     // 每回合带上协作模式（计划 / 默认），读这条会话存的选择：新建时选的计划、对话里切过的都算。
     // codex 只在计划模式下给模型提问工具（request_user_input）。
     let mut params = turn_start_params(&target, &text_body);

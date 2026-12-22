@@ -12,6 +12,12 @@ export function isHandover(kind: string): kind is keyof Dict["delegation"]["hand
   return kind === "delegated" || kind === "reassigned" || kind === "delegationFailed" || kind === "delegationUnconfirmed";
 }
 
+/** 对话里换引擎的分隔行：label 是「原来的\n现在的」两个名字，按界面语言拼句子。读不懂就照写后端的原文。 */
+export function engineSwitchText(label: string | undefined, text: string, t: Pick<Dict, "chat">): string {
+  const [from, to] = (label ?? "").split("\n");
+  return from && to ? t.chat.engineSwitched(from, to) : text;
+}
+
 function liveBackground(item: JournalItem) {
   return item.body.kind === "tool_call" && item.body.background && item.body.state === "running";
 }

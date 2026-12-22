@@ -2119,6 +2119,8 @@ pub fn run() {
             model_sources::model_sources,
             #[cfg(any(target_os = "windows", target_os = "macos"))]
             terminal::source::switch_session_source,
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            terminal::engine::switch_session_engine,
             session_settings::session_live_settings,
             session_settings::record_session_settings,
             session_settings::queue_session_settings,

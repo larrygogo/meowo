@@ -40,6 +40,8 @@ pub(crate) struct PromptInput {
     pub attachments: Vec<String>,
     // 只在宿主构造，不从 IPC、用户文本或历史消息推断来源。
     delegation: bool,
+    /// 换引擎后带给新引擎的前文（[`super::handoff_context`]）。只进发给 CLI 的正文，不进日志和标题。
+    pub context: Option<String>,
 }
 
 impl PromptInput {
@@ -48,7 +50,7 @@ impl PromptInput {
     }
 
     pub(crate) fn user(text: String, attachments: Vec<String>) -> Self {
-        Self { text, attachments, delegation: false }
+        Self { text, attachments, ..Self::default() }
     }
 
     pub(crate) fn delegation(text: String) -> Self {
@@ -74,6 +76,15 @@ impl PromptInput {
     /// 供对话日志显示、不支持原生附件的协议回退、以及非图片附件降级使用。
     pub(crate) fn to_plain_text(&self) -> String {
         self.text_with_paths(self.attachments.iter().map(String::as_str))
+    }
+
+    /// 发给 CLI 的正文：前文 + [`Self::text_with_paths`]。
+    pub(super) fn wire_text<'a>(&'a self, paths: impl IntoIterator<Item = &'a str>) -> String {
+        let text = self.text_with_paths(paths);
+        match &self.context {
+            Some(context) => format!("{context}{text}"),
+            None => text,
+        }
     }
 
     /// 只按完整路径行去重。目录名、文件名和扩展名都可能互为前缀。
@@ -149,6 +160,18 @@ pub(crate) struct Launch<'a> {
     pub cwd: &'a str,
     pub env: &'a [(String, String)],
     pub selections: &'a HashMap<String, String>,
+    /// 新建的原生会话接到这条已有的对话上（对话里换引擎）；None = 另建会话行。只有 `start` 看它。
+    pub adopt: Option<&'a Adopt>,
+}
+
+/// 换引擎时要接管的会话行。`expected` 是换之前的原生会话 id，对不上说明会话已被别处换过。
+pub(crate) struct Adopt {
+    pub sid: i64,
+    pub expected: String,
+    /// 换下来的引擎看到的日志位置。
+    pub seen: i64,
+    /// 存进会话行的启动选择（带对话标记、账号标记），和传给进程的那份不同。
+    pub launch_args: String,
 }
 
 impl Launch<'_> {
@@ -260,7 +283,7 @@ impl ChatAdapter for ClaudeAdapter {
         &[Optional::Fork]
     }
     fn start(&self, l: &Launch) -> Result<i64, String> {
-        super::claude::start(l.app.clone(), l.broker.clone(), l.argv, l.cwd, l.env, l.tier(), l.selections)
+        super::claude::start(l.app.clone(), l.broker.clone(), l.argv, l.cwd, l.env, l.tier(), l.selections, l.adopt)
     }
     fn reopen(&self, l: &Launch, sid: i64, prior_id: &str) -> Result<(), String> {
         super::claude::reopen(l.app.clone(), l.broker.clone(), sid, l.argv, prior_id, l.cwd, l.env, l.tier(), l.selections)
@@ -330,7 +353,7 @@ impl ChatAdapter for CodexAdapter {
     }
     fn start(&self, l: &Launch) -> Result<i64, String> {
         let policy = codex_permission_policy(l.options, l.selections);
-        super::codex::start(l.app.clone(), l.broker.clone(), l.argv, l.cwd, l.env, policy)
+        super::codex::start(l.app.clone(), l.broker.clone(), l.argv, l.cwd, l.env, policy, l.adopt)
     }
     fn reopen(&self, l: &Launch, sid: i64, prior_id: &str) -> Result<(), String> {
         let policy = codex_permission_policy(l.options, l.selections);
@@ -380,7 +403,7 @@ impl ChatAdapter for KimiKapAdapter {
         &[Optional::Fork, Optional::Undo, Optional::Continue, Optional::Takeover]
     }
     fn start(&self, l: &Launch) -> Result<i64, String> {
-        super::kap::start(l.app.clone(), l.broker.clone(), l.exe()?, l.cwd, l.env, l.selections)
+        super::kap::start(l.app.clone(), l.broker.clone(), l.exe()?, l.cwd, l.env, l.selections, l.adopt)
     }
     fn reopen(&self, l: &Launch, sid: i64, prior_id: &str) -> Result<(), String> {
         super::kap::reopen(l.app.clone(), l.broker.clone(), sid, l.exe()?, prior_id, l.cwd, l.env, l.selections)
@@ -445,7 +468,7 @@ impl ChatAdapter for OpencodeHttpAdapter {
         &[Optional::Fork, Optional::Undo]
     }
     fn start(&self, l: &Launch) -> Result<i64, String> {
-        super::opencode::start(l.app.clone(), l.broker.clone(), l.exe()?, l.cwd, l.env, l.tier(), l.selections)
+        super::opencode::start(l.app.clone(), l.broker.clone(), l.exe()?, l.cwd, l.env, l.tier(), l.selections, l.adopt)
     }
     fn reopen(&self, l: &Launch, sid: i64, prior_id: &str) -> Result<(), String> {
         super::opencode::reopen(
@@ -517,7 +540,7 @@ impl ChatAdapter for AcpAdapter {
         &[Optional::Fork]
     }
     fn start(&self, l: &Launch) -> Result<i64, String> {
-        super::session::start(l.app.clone(), l.broker.clone(), l.provider, l.exe()?, l.cwd, l.env, l.tier())
+        super::session::start(l.app.clone(), l.broker.clone(), l.provider, l.exe()?, l.cwd, l.env, l.tier(), l.adopt)
     }
     fn reopen(&self, l: &Launch, sid: i64, prior_id: &str) -> Result<(), String> {
         super::session::reopen(l.app.clone(), l.broker.clone(), sid, l.provider, l.exe()?, prior_id, l.cwd, l.env, l.tier())
@@ -529,7 +552,7 @@ impl ChatAdapter for AcpAdapter {
         super::session::forkable(sid)
     }
     fn prompt(&self, app: tauri::AppHandle, sid: i64, input: PromptInput) -> Result<(), String> {
-        super::session::prompt(app, sid, input.to_plain_text())
+        super::session::prompt(app, sid, input.to_plain_text(), input.context)
     }
     fn cancel(&self, sid: i64) -> Result<(), String> {
         super::session::cancel(sid)

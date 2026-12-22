@@ -132,6 +132,17 @@ struct ChatLaunch {
     argv: Vec<String>,
 }
 
+/// 按会话头里写明的账号拼启动参数，不看全局活跃账号、不同步历史（换引擎新建原生会话用）。
+pub(super) fn launch_as_given(
+    agent: &'static dyn meowo_agent::AgentPlugin,
+    header: &meowo_store::store::SessionHeader,
+    dir: &str,
+    selections: &mut std::collections::HashMap<String, String>,
+) -> Result<(Vec<(String, String)>, Vec<String>), String> {
+    let launch = prepare_chat_launch(agent, header, dir, selections, ChatHistory::Worker)?;
+    Ok((launch.env, launch.argv))
+}
+
 /// 恢复、分叉、清空都可能是切号后的第一次启动。环境、参数和模型必须按同一个目标账号算。
 fn prepare_chat_launch(
     agent: &'static dyn meowo_agent::AgentPlugin,
@@ -425,6 +436,8 @@ fn chat_relaunch(sid: i64, command: &str) -> Result<ChatRelaunch, String> {
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default();
     selections.remove(CHAT_CLEARED_MARKER);
+    // 里面记的是这条对话的日志位置，对新会话没有意义。
+    selections.remove(crate::acp::handoff_context::KEY);
     let ui = selections.remove(CHAT_SESSION_MARKER);
     let history = if command == "/clear" { ChatHistory::Fresh } else { ChatHistory::Continue };
     let ChatLaunch { env, argv, .. } =

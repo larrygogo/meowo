@@ -67,9 +67,18 @@ pub(crate) fn stored(sid: i64) -> Option<String> {
     crate::open_store(&crate::db_path()).ok()?.session_title(sid).ok().flatten()
 }
 
-/// 采用 agent 起的标题：用户在等标题的这几秒里改了名（库里上锁）就不覆盖。
+/// 换引擎接过来的对话已经有标题：标题说的是整段对话，不让新引擎按中途一句重新起。
+pub(crate) fn kept(sid: i64, adopt: Option<&super::adapter::Adopt>) -> bool {
+    adopt.is_some() && !still_provisional(sid)
+}
+
+/// 采用 agent 起的标题：用户在等标题的这几秒里改了名（库里上锁）就不覆盖。换过引擎的对话同 [`kept`]，
+/// 有的 Agent 不等宿主要就自己推标题过来。
 pub(crate) fn adopt(app: &tauri::AppHandle, sid: i64, title: &str) {
     if let Ok(store) = crate::open_store(&crate::db_path()) {
+        if store.has_retired_native(sid).unwrap_or(false) && !still_provisional(sid) {
+            return;
+        }
         let _ = store.adopt_agent_title(sid, title, crate::now_ms());
     }
     crate::watch::emit_board_changed(app, "chat-title");

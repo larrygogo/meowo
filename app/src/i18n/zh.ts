@@ -1216,7 +1216,10 @@ export const zh = {
     taskEmpty: { recent: "暂无最近任务", running: "暂无运行中的任务", done: "暂无已完成的任务", all: "暂无任务" },
     taskStates: { run: vocab.session.running, done: "已完成", fail: "失败", stop: vocab.session.interrupted },
     // 模型市场（Kimi ModelPicker）：搜索、收藏、空结果。
-    modelSourceSearch: "搜索模型或账号…",
+    switchEngine: "切换 Agent",
+    switchEngineConfirm: (target: string) => `切换到「${target}」？最近的对话内容会发送给它，由它接着处理。`,
+    engineSwitched: (from: string, to: string) => `已从 ${from} 切换到 ${to}`,
+    modelSourceSearch: "搜索模型、Agent 或账号…",
     modelOfficial: "官方",
     modelRelay: "API",
     modelRefresh: "重新读取模型清单",
