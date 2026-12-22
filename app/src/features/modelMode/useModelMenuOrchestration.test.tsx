@@ -38,7 +38,7 @@ const option = (label: string, input: string): TerminalAttentionOption => ({ lab
 /** 跑掉排着的微任务（sendText、清单读取的 then）。 */
 const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
 
-function setup(chatUi: ChatUi, agents: AgentDescriptor[] = [], chatPage = false) {
+function setup(chatUi: ChatUi, agents: AgentDescriptor[] = [], chatPage = false, saveBeforeSwitch?: () => Promise<boolean>) {
   const calls = {
     sendText: vi.fn(async (_content: string) => true),
     setSendError: vi.fn(),
@@ -69,7 +69,7 @@ function setup(chatUi: ChatUi, agents: AgentDescriptor[] = [], chatPage = false)
     const retryRef = useRef<(() => void | Promise<void>) | null>(null);
     const menu = useModelMenuOrchestration({
       t: zh, sessionId: SESSION, history, chatUi, provider: "kimi", chatPage, tone: "idle", toneRef, sending: false,
-      isCurrentOperation: () => true, setSendError: calls.setSendError, retryRef, setTerminalMonitorNeeded,
+      saveBeforeSwitch, isCurrentOperation: () => true, setSendError: calls.setSendError, retryRef, setTerminalMonitorNeeded,
       sendText: calls.sendText, terminalAttentionRef, setTerminalAttention, sessionSettings: { request: calls.request },
       startProviderCopy: calls.startProviderCopy, selectModel: calls.selectModel, selectEffort: calls.selectEffort,
       chooseTerminalOption: calls.chooseTerminalOption, refs, menus, probe, data,
@@ -119,6 +119,15 @@ describe("对话里换账号", () => {
     expect(calls.setSendError).toHaveBeenLastCalledWith(expect.stringContaining("已恢复原账号"));
     expect(calls.startProviderCopy).not.toHaveBeenCalled();
     expect(calls.request).not.toHaveBeenCalled();
+  });
+
+  it("草稿没有保存好时留在原账号", async () => {
+    const { result, calls } = setup(MENU_UI, descriptors(["kimi"]), true, async () => false);
+    await flush();
+    vi.mocked(appConfirm).mockReset().mockResolvedValue(true);
+    await act(async () => { await result.current.menu.modelSelect.switcher!.pick(choice); });
+    expect(requests()).toHaveLength(0);
+    expect(calls.setSendError).toHaveBeenLastCalledWith(zh.chat.saveDraftFailed);
   });
 
   it("终端会话不给换账号的入口", async () => {

@@ -1356,6 +1356,7 @@ export function ChatWindow() {
     t, sessionId, history, chatUi, provider, chatPage, tone, toneRef, sending, isCurrentOperation, setSendError, retryRef,
     setTerminalMonitorNeeded, sendText, terminalAttentionRef, setTerminalAttention, sessionSettings, startProviderCopy,
     setSourceBusy: setSending,
+    saveBeforeSwitch: composer.saveBeforeSwitch,
     refreshSource: () => {
       void refresh();
       void sessionLaunchSelections(sessionId).then((map) => {

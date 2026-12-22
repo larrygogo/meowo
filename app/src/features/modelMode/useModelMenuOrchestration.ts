@@ -233,6 +233,7 @@ export type ModelMenuOrchestrationDeps = {
   startProviderCopy: (target: AgentDescriptor) => Promise<unknown>;
   /** 正在换账号：输入区按发送中处理，期间不能发消息。 */
   setSourceBusy?: (busy: boolean) => void;
+  saveBeforeSwitch?: () => Promise<boolean>;
   refreshSource?: () => void;
   selectModel: (preset: ModelPreset) => Promise<void>;
   selectEffort: (level: string) => Promise<void>;
@@ -529,6 +530,10 @@ export function useModelMenuOrchestration(deps: ModelMenuOrchestrationDeps) {
     deps.setSourceBusy?.(true);
     setSendError("");
     try {
+      const saved = await deps.saveBeforeSwitch?.();
+      if (!isCurrentOperation()) return;
+      if (saved === false) { setSendError(t.chat.saveDraftFailed); return; }
+      if (busy()) { setSendError(t.chat.modelSourceBusy); return; }
       await run();
     } catch (error) {
       if (isCurrentOperation()) setSendError(formatBackendError(error, t.locale));

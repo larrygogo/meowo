@@ -226,6 +226,7 @@ export function useComposerDraft({ sessionId, items, mention, t, promptInputRef 
     attachments, setAttachments, attachmentsRef,
     promptInputRef,
     takeDraft, applyDraft, mergeStoredPrompt,
+    saveBeforeSwitch: () => saveStoredDraft(sessionId, outgoingRef.current, attachmentsRef.current),
     insertIntoPrompt, mentionPath, quoteIntoPrompt, insertReviewComments, insertPanelPrompt,
     acceptSuggestion, fillPromptText, pickStarter, clearSent, restoreDraft,
     recallKey, leaveRecall,

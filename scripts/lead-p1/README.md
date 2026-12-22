@@ -38,6 +38,7 @@ node scripts/lead-p1/model-switch.mjs $probe $env:TEMP
 node scripts/lead-p1/account-switch.mjs $probe $env:TEMP
 node scripts/lead-p1/engine-switch.mjs $probe $env:TEMP
 node scripts/lead-p1/engine-failure.mjs $probe $env:TEMP
+node scripts/lead-p1/engine-restart.mjs $probe $env:TEMP
 node scripts/lead-p1/acp-refuse.mjs $probe $env:TEMP
 node scripts/lead-p1/acp-refuse.mjs $probe $env:TEMP missing
 ~~~
