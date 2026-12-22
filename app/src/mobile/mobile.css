@@ -409,7 +409,7 @@ body.remote-ui .is-remote-compact .chat-model-pill-effort { flex: none; }
      3. 向上弹出的菜单按「键盘之上实际看得见的高度」封顶（--app-height 由 main.tsx 的
         visualViewport 写入）：键盘弹起时斜杠菜单的固定 264px、模型菜单的不封顶，都会把
         菜单顶到标题栏底下去。 */
-  body.remote-ui .chat-compose .chat-attachment button.chat-attachment-annotate { opacity: 1; }
+  body.remote-ui :is(.chat-compose, .nsp-composer) .chat-attachment button.chat-attachment-annotate { opacity: 1; }
   body.remote-ui .chat-slash-item,
   body.remote-ui .chat-model-item,
   body.remote-ui .dd-item { min-height: 44px; }

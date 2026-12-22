@@ -29,6 +29,9 @@ vi.mock("../../remoteMode", async (orig) => ({ ...(await orig<typeof import("../
 const picker = vi.hoisted(() => ({ pickFilesViaInput: vi.fn() }));
 vi.mock("./pickFiles", () => picker);
 vi.mock("./prepareUpload", async (orig) => ({ ...(await orig<typeof import("./prepareUpload")>()), prepareUploadQueued: (file: File) => Promise.resolve(file) }));
+// 画框要真实画布，jsdom 没有：标注层换成一个直接交回结果的桩。
+const annotator = vi.hoisted(() => ({ props: null as null | { path: string; initialBoxes?: unknown[]; onDone: (result: unknown) => void } }));
+vi.mock("./ImageAnnotator", () => ({ ImageAnnotator: (props: NonNullable<typeof annotator.props>) => { annotator.props = props; return <div data-testid="annotator" />; } }));
 import { NewSessionPage } from "./NewSessionPage";
 import { descriptors } from "../../test/agents";
 import { zh } from "../../i18n/zh";
@@ -334,6 +337,52 @@ describe("新建会话页（对话窗主区，对照 Kimi）", () => {
     fireEvent.click(screen.getByTestId("nsp-send"));
     await waitFor(() => expect(onLaunched).toHaveBeenCalledWith(-5, "claude", "", [
       expect.objectContaining({ path: "C:/tmp/meowo-paste/1-0/shot.png", image: true }),
+    ]));
+  });
+
+  it("粘进来的图能标注：换成带框的图、说明进正文并随会话发出；删图带走说明", async () => {
+    api.newSession.mockResolvedValue(-7);
+    let n = 0;
+    api.savePastedAttachment.mockImplementation((name: string) => Promise.resolve(`C:/tmp/meowo-paste/${++n}/${name}`));
+    const onLaunched = vi.fn();
+    render(<NewSessionPage prefill={{}} onLaunched={onLaunched} />);
+    await waitFor(() => expect(screen.getByTestId("nsp-workspace").textContent).toContain("meowo"));
+    const input = screen.getByTestId("nsp-input") as HTMLTextAreaElement;
+    const file = { name: "shot.png", size: 3, arrayBuffer: () => Promise.resolve(new Uint8Array([1]).buffer) } as unknown as File;
+    fireEvent.change(input, { target: { value: "看这里" } });
+    fireEvent.paste(input, { clipboardData: { files: [file] } });
+    await screen.findByAltText("shot.png");
+
+    const boxes = [{ x: 1, y: 1, w: 20, h: 20, note: "按钮歪了" }];
+    const png = { arrayBuffer: () => Promise.resolve(new Uint8Array([2]).buffer) };
+    const annotated = `看这里\n\n${zh.chat.annotateNotesIntro("A")}\nA1. 按钮歪了`;
+    fireEvent.click(screen.getByRole("button", { name: `${zh.chat.annotate} shot.png` }));
+    expect(annotator.props?.path).toBe("C:/tmp/meowo-paste/1/shot.png");
+    annotator.props?.onDone({ png, notes: ["按钮歪了"], boxes });
+    await screen.findByAltText("screenshot-A.png");
+    expect(screen.queryByTestId("annotator")).toBeNull();
+    expect(screen.queryByAltText("shot.png")).toBeNull();
+    expect(input.value).toBe(annotated);
+
+    // 再标一次：从原图和原来的框接着改。
+    fireEvent.click(screen.getByRole("button", { name: `${zh.chat.annotate} screenshot-A.png` }));
+    expect(annotator.props?.path).toBe("C:/tmp/meowo-paste/1/shot.png");
+    expect(annotator.props?.initialBoxes).toEqual(boxes);
+    annotator.props?.onDone({ png, notes: ["按钮歪了"], boxes });
+    await waitFor(() => expect(screen.queryByTestId("annotator")).toBeNull());
+    expect(input.value).toBe(annotated);
+
+    fireEvent.click(screen.getByRole("button", { name: `${zh.chat.removeAttachment} screenshot-A.png` }));
+    expect(input.value).toBe("看这里");
+
+    // 重新粘一张标好，随第一句话发出去的是带框的图。
+    fireEvent.paste(input, { clipboardData: { files: [file] } });
+    fireEvent.click(await screen.findByRole("button", { name: `${zh.chat.annotate} shot.png` }));
+    annotator.props?.onDone({ png, notes: ["按钮歪了"], boxes });
+    await screen.findByAltText("screenshot-A.png");
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(onLaunched).toHaveBeenCalledWith(-7, "claude", annotated, [
+      expect.objectContaining({ path: "C:/tmp/meowo-paste/5/screenshot-A.png" }),
     ]));
   });
 
