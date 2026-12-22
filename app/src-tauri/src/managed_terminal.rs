@@ -300,11 +300,14 @@ pub(crate) async fn send_background_prompt(
         return Err("消息为空".into());
     }
     let db_path = state.db_path.clone();
+    let memory_text = text.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let control = background_endpoint(&db_path, session_id)?
             .control
             .ok_or("找不到 Agent 的控制通道，无法向后台会话发消息")?;
-        super::bgpty::send_prompt(&control, &text)
+        super::bgpty::send_prompt(&control, &text)?;
+        crate::shared_memory::remember(session_id, &memory_text);
+        Ok(())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -397,7 +400,11 @@ pub(crate) async fn write_managed_terminal(
     let submitted = crate::device_context::submitted(&data);
     write_pty(state, session_id, data).await?;
     if let Some((board, line)) = memory_input {
-        crate::shared_memory::remember(board, &line);
+        // 记入公共记忆要读写 SQLite，放到阻塞线程池，避免拖慢异步按键通路。
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            crate::shared_memory::remember(board, &line);
+        })
+        .await;
     }
     if submitted {
         crate::device_context::record_input(session_id);

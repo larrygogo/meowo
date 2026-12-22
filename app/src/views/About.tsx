@@ -358,10 +358,10 @@ export function GeneralSection({ searching = false, onOpenTeam }: { searching?: 
         <LeadProviderRows onInstalledChange={setProviderLeadOn} />
       </div>
 
+      <SharedRules />
+      <SharedMemory expandAll={searching} />
       {/* 网络代理放在通用页最后（审查 2026-11-19）：首屏留给语言、自启、更新和「运行」组；
           代理是装好后很少再动的一项，自定义地址和各 Agent 的单独设置都挂在它名下。 */}
-      <SharedRules />
-      <SharedMemory />
       <div className="sec-caption">{t.settings.networkGroup}</div>
       <div className="row-card">
         <ProxyRows expandAll={searching} onError={setProxyError} />

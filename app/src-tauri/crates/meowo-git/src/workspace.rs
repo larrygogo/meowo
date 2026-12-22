@@ -57,13 +57,10 @@ pub fn grant_dirs(cwd: Option<&str>) -> Vec<PathBuf> {
     grant_dirs_at(&root(), cwd)
 }
 
-fn grant_dirs_at(root: &Path, cwd: Option<&str>) -> Vec<PathBuf> {
-    let Some(cwd) = cwd.map(str::trim).filter(|c| !c.is_empty()) else {
-        return Vec::new();
-    };
-    let Some(manifest) = meowo_protocol::workspace::read_manifest(root, Path::new(cwd)) else {
-        return Vec::new();
-    };
+/// 只读解析工作区当前合法的实体目录（不含刷新说明文件的副作用，供远程文件浏览鉴权等只读路径使用）。
+fn resolve_grant_dirs(root: &Path, cwd: Option<&str>) -> Option<(Manifest, Vec<PathBuf>)> {
+    let cwd = cwd.map(str::trim).filter(|c| !c.is_empty())?;
+    let manifest = meowo_protocol::workspace::read_manifest(root, Path::new(cwd))?;
     // 启动时按建立时的同一套规则复核：登记文件万一被改（手动、或别的程序），越界的目录也不交出去、不预写信任。
     let dirs: Vec<_> = manifest
         .dirs
@@ -71,7 +68,17 @@ fn grant_dirs_at(root: &Path, cwd: Option<&str>) -> Vec<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.is_dir() && dir_rule(p, root).is_ok())
         .collect();
-    shared_rules::refresh(root, Path::new(cwd), &manifest, &dirs);
+    Some((manifest, dirs))
+}
+
+fn grant_dirs_at(root: &Path, cwd: Option<&str>) -> Vec<PathBuf> {
+    let Some(cwd_str) = cwd.map(str::trim).filter(|c| !c.is_empty()) else {
+        return Vec::new();
+    };
+    let Some((manifest, dirs)) = resolve_grant_dirs(root, Some(cwd_str)) else {
+        return Vec::new();
+    };
+    shared_rules::refresh(root, Path::new(cwd_str), &manifest, &dirs);
     dirs
 }
 
@@ -125,7 +132,9 @@ pub fn authorize_file_root_at(
     }
     let anchored = |anchor: &Path| safe(anchor) && within(anchor);
     if anchored(&session)
-        || grant_dirs_at(root, Some(session_cwd))
+        || resolve_grant_dirs(root, Some(session_cwd))
+            .map(|(_, dirs)| dirs)
+            .unwrap_or_default()
             .iter()
             .any(|dir| std::fs::canonicalize(dir).is_ok_and(|granted| anchored(&granted)))
         || related()
@@ -220,7 +229,7 @@ pub fn workspace_key(cwd: &str) -> String {
         .to_lowercase()
 }
 
-fn path_key(p: &Path) -> String {
+pub fn path_key(p: &Path) -> String {
     let s = p.to_string_lossy().replace('\\', "/");
     // canonicalize 在 Windows 返回 //?/ 前缀；不去掉会让数据目录的包含判断与普通路径写法脱节。
     let s = s.strip_prefix("//?/").unwrap_or(&s).trim_end_matches('/');
@@ -359,13 +368,20 @@ fn render_agents_md(manifest: &Manifest, include_context: bool) -> String {
     s
 }
 
-fn write_agent_files(dir: &Path, manifest: &Manifest) -> Result<(), String> {
+fn write_agent_files(dir: &Path, manifest: &Manifest, preserved_suffix: Option<&str>) -> Result<(), String> {
     let write = |file: &str, body: &str| {
         std::fs::write(dir.join(file), body).map_err(|e| format!("workspace/write_failed:{e}"))
     };
     let root = dir.parent().ok_or("workspace/not_found")?;
     let dirs: Vec<_> = manifest.dirs.iter().map(PathBuf::from).filter(|path| path.is_dir() && dir_rule(path, root).is_ok()).collect();
-    let instructions = shared_rules::render(root, manifest, &dirs).unwrap_or_else(|| agents_md(manifest));
+    let instructions = shared_rules::render(root, manifest, &dirs).unwrap_or_else(|| {
+        // rules.json 暂时损坏时仍保留原说明文件里已校验通过的规则尾段，避免编辑工作区时意外清空规则。
+        let mut base = agents_md(manifest);
+        if let Some(suffix) = preserved_suffix {
+            base.push_str(suffix);
+        }
+        base
+    });
     write("AGENTS.md", &instructions)?;
     write("CLAUDE.md", "@AGENTS.md\n")?;
     write("GEMINI.md", "@AGENTS.md\n")
@@ -388,7 +404,7 @@ pub fn create_in(root: &Path, name: &str, dirs: &[String], now: i64) -> Result<W
         }
     };
     let manifest = Manifest { version: 1, name, dirs, created_at: now };
-    write_agent_files(&hub, &manifest)?;
+    write_agent_files(&hub, &manifest, None)?;
     write_manifest(root, &hub, &manifest)?;
     Ok(to_dto(&hub, &manifest))
 }
@@ -402,13 +418,14 @@ pub fn update_in(root: &Path, hub: &str, name: &str, dirs: &[String]) -> Result<
     let name = clean_name(name)?;
     let dirs = clean_dirs(dirs, root, &old.dirs)?;
     check_unique(root, &name, Some(&hub_path))?;
-    if matches!(shared_rules::status(root, &hub_path), "edited" | "unknown")
-        || ["CLAUDE.md", "GEMINI.md"].iter().any(|file| std::fs::read_to_string(hub_path.join(file)).as_deref().ok() != Some("@AGENTS.md\n"))
-    {
+    if shared_rules::is_manually_edited(&hub_path, &old) {
         return Err("workspace/instructions_changed".into());
     }
+    let preserved_suffix = std::fs::read_to_string(hub_path.join("AGENTS.md"))
+        .ok()
+        .and_then(|existing| shared_rules::managed_suffix_of(&existing, &old));
     let manifest = Manifest { name, dirs, ..old };
-    write_agent_files(&hub_path, &manifest)?;
+    write_agent_files(&hub_path, &manifest, preserved_suffix.as_deref())?;
     write_manifest(root, &hub_path, &manifest)?;
     Ok(to_dto(&hub_path, &manifest))
 }
@@ -533,6 +550,53 @@ mod tests {
         assert_eq!(shared_rules::status(&root, Path::new(&multi.hub)), "edited");
         assert!(update_in(&root, &multi.hub, "edited", &[path]).is_err());
         assert_eq!(refresh(&multi.hub), custom);
+    }
+
+    #[test]
+    fn shared_rules_handles_path_variants_crlf_and_broken_json_on_update() {
+        let base = tmp("shared-rules-edge");
+        let root = base.join("fresh-data").join("workspaces");
+        let project = base.join("front");
+        let other = base.join("api");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let path = project.to_string_lossy().into_owned();
+
+        // 冷启动父目录尚不存在时，首次保存规则应自动建目录并成功写入。
+        let empty = shared_rules::load(&root).unwrap();
+        let initial: shared_rules::Rules = serde_json::from_value(
+            serde_json::json!({"global":"use-pnpm", "projects":{(path.clone()):"use-bun"}}),
+        )
+        .unwrap();
+        shared_rules::save(&root, &empty, &initial).unwrap();
+
+        let single = create_in(&root, "single", std::slice::from_ref(&path), 1000).unwrap();
+        // 路径带尾斜杠/正斜杠变体时，direct 仍应命中项目规则，且中枢目录不重复注入。
+        let slashed = format!("{}/", path.replace('\\', "/"));
+        assert!(shared_rules::direct(&root, Path::new(&slashed)).contains("use-bun"));
+        let hub_variant = if cfg!(windows) {
+            single.hub.replace('\\', "/").to_lowercase()
+        } else {
+            format!("{}/", single.hub)
+        };
+        assert!(shared_rules::direct(&root, Path::new(&hub_variant)).is_empty());
+
+        // CRLF 换行与缺失 GEMINI.md（旧工作区）不应被误判为手动修改。
+        let agents_path = Path::new(&single.hub).join("AGENTS.md");
+        let crlf = std::fs::read_to_string(&agents_path)
+            .unwrap()
+            .replace('\n', "\r\n");
+        std::fs::write(&agents_path, crlf).unwrap();
+        let _ = std::fs::remove_file(Path::new(&single.hub).join("GEMINI.md"));
+        assert_eq!(shared_rules::status(&root, Path::new(&single.hub)), "current");
+
+        // rules.json 损坏时，工作区改名/调整目录不应被锁死，且保留已有规则尾段。
+        std::fs::write(root.with_file_name("rules.json"), "{").unwrap();
+        assert_eq!(shared_rules::status(&root, Path::new(&single.hub)), "unknown");
+        update_in(&root, &single.hub, "single-renamed", &[path, other.to_string_lossy().into_owned()]).unwrap();
+        let after_update = std::fs::read_to_string(&agents_path).unwrap();
+        assert!(after_update.contains("single-renamed"));
+        assert!(after_update.contains("use-bun"));
     }
 
     #[test]

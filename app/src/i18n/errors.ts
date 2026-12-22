@@ -261,10 +261,10 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "rules/invalid", zh: "请修正 rules.json 的格式，再重新载入。", en: "Fix the format of rules.json and reload." },
   { m: "memory/capture", zh: "有记忆未能保存。", en: "A memory could not be saved." },
   { m: "workspace/instructions_changed", zh: "工作区说明文件有改动或无法核对，已暂停更新。请先检查说明文件和公共规则。", en: "Workspace instructions changed or could not be verified. Check the files and shared rules before updating." },
-  { m: "memory/read", zh: "暂时无法读取公共记忆。", en: "Couldn’t load shared memories." },
-  { m: "memory/write", zh: "无法更新公共记忆，请重试。", en: "Couldn’t update shared memories. Try again." },
+  { m: "memory/read", zh: "暂时无法读取公共记忆。", en: "Couldn't load shared memories." },
+  { m: "memory/write", zh: "无法更新公共记忆，请重试。", en: "Couldn't update shared memories. Try again." },
   { m: "rules/read", zh: "无法读取 rules.json，请检查读取权限。", en: "Check read permissions for rules.json." },
-  { m: "rules/write", zh: "无法保存规则，请检查写入权限。", en: "Couldn’t save rules. Check write permissions." },
+  { m: "rules/write", zh: "无法保存规则，请检查写入权限。", en: "Couldn't save rules. Check write permissions." },
   { m: "workspace/write_failed:", tail: true, zh: "没能保存工作区：", en: "Couldn't save the workspace: " },
   // ── 已合并 worktree 的清理（worktree.rs）。判定原因码前端另有展示文案，这里兜删除时的失败 ──
   { m: "worktree/busy", exact: true, zh: "目录还被占用（可能有终端停在里面），什么都没删", en: "The folder is still in use (maybe a terminal is open in it). Nothing was deleted." },

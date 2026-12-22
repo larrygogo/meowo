@@ -136,9 +136,9 @@ fn with<T>(session_id: i64, f: impl FnOnce(&mut Typed) -> T) -> T {
     f(map.get_or_insert_with(HashMap::new).entry(session_id).or_default())
 }
 
-/// `write_managed_terminal` 写入前调用：还原行；这次写入是按回车、且提交的行与输入框画面一致、又是对
-/// Lead 关卡的答复，就当场写。`session_id` 是看板会话 id；`composer` 读这一刻输入框里的草稿全文
-/// （认不出返回 None）。只管 Claude Code：其它 CLI 没有 UserPromptSubmit 接回这句话。
+/// `write_managed_terminal` 写入前调用：还原行并在按回车且与输入框画面一致时返回该行
+/// （供调用方写入公共记忆）；若该 CLI 启用了 Lead 终端答复，同时当场记下关卡答复。
+/// `session_id` 是看板会话 id；`composer` 读这一刻输入框里的草稿全文（认不出返回 None）。
 pub(crate) fn feed(db: &Path, session_id: i64, data: &str, composer: impl FnOnce(&'static dyn meowo_agent::AgentPlugin) -> Option<String>) -> Option<String> {
     let line = with(session_id, |typed| typed.feed(data)).filter(|text| !text.trim().is_empty())?;
     let header = meowo_store::Store::open(db).ok()?.session_header(session_id).ok()?;
