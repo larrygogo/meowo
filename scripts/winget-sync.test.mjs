@@ -47,7 +47,7 @@ test("等我们回应的标签要提醒，普通标签和已关闭的不提醒",
 const WORKFLOW = '$wcVersion = "1.0.0.0"';
 const quiet = { log() {} };
 
-function fakeGh({ listed = null, listError = "HTTP 404", latest = "0.9.12", items = [], tool = "1.0.0.0", issue = null, incomplete = false } = {}) {
+function fakeGh({ listed = null, listError = "HTTP 404", latest = "0.9.12", items = [item("0.9.9")], tool = "1.0.0.0", issue = null } = {}) {
   const writes = [];
   const gh = (args) => {
     const line = args.join(" ");
@@ -57,7 +57,7 @@ function fakeGh({ listed = null, listError = "HTTP 404", latest = "0.9.12", item
       if (!listed) throw Object.assign(new Error("gh failed"), { stderr: listError });
       return JSON.stringify(listed.map((name) => ({ type: "dir", name })));
     }
-    if (line.includes("search/issues")) return JSON.stringify({ incomplete_results: incomplete, items });
+    if (line.includes("winget-pkgs/issues")) return JSON.stringify(items);
     if (line.startsWith("issue list")) return JSON.stringify(issue ? [issue] : []);
     if (args[0] === "issue") {
       writes.push(args);
@@ -82,8 +82,8 @@ test("check：排队中不提交也不写 issue；收录后取最高版本来比
   assert.equal(check(f.gh, WORKFLOW, quiet), "0.9.12");
 });
 
-test("check：读取失败或结果不完整时报错，不误报没收录", () => {
-  for (const f of [fakeGh({ listError: "HTTP 502: Bad Gateway" }), fakeGh({ incomplete: true })]) {
+test("check：读取失败或读到空列表时报错，不误报没收录", () => {
+  for (const f of [fakeGh({ listError: "HTTP 502: Bad Gateway" }), fakeGh({ items: [] })]) {
     assert.throws(() => check(f.gh, WORKFLOW, quiet));
     assert.deepEqual(f.writes, []);
   }

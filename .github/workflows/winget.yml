@@ -15,6 +15,7 @@ on:
 permissions:
   contents: read
   issues: write
+  pull-requests: read # 缺了它，读别的仓库的 PR 会静默得到空列表
 
 # 发版和定时撞在一起时串行跑，避免同一版本提交两次。
 concurrency:

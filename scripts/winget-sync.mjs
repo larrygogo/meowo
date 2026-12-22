@@ -72,10 +72,9 @@ function readState(gh) {
     if (!isNotFound(error)) throw error;
   }
 
-  const query = `repo:${PKGS_REPO} is:pr author:larrygogo ${PACKAGE_ID} in:title`;
-  const found = JSON.parse(gh(["api", "-X", "GET", "search/issues", "-f", `q=${query}`, "-f", "sort=created", "-f", "per_page=100"]));
-  if (found.incomplete_results) throw new Error("GitHub 搜索结果不完整，这次不做判断");
-  const pulls = found.items
+  const found = JSON.parse(gh(["api", "-X", "GET", `repos/${PKGS_REPO}/issues`, "-f", "creator=larrygogo", "-f", "state=all", "-f", "per_page=100"]));
+  const pulls = found
+    .filter((i) => i.pull_request)
     .map((i) => ({
       url: i.html_url,
       state: i.state,
@@ -84,6 +83,9 @@ function readState(gh) {
       version: versionFromTitle(i.title),
     }))
     .filter((p) => p.version);
+  // 历史上一定有收录 PR，读到空的说明没读全。令牌缺 pull-requests: read 时 GitHub 不报错，只把 PR 从
+  // 结果里去掉（2026-12-22 在 Actions 上实测），不拦会误报成「没有排队的 PR」。
+  if (!pulls.length) throw new Error("没有读到任何 Meowo 的收录 PR，检查令牌有没有 pull-requests: read 权限");
   return { listed, latest, pulls };
 }
 
