@@ -18,19 +18,16 @@ import {
 import { useFlash } from "../../hooks/useFlash";
 import {
   getGitFileDiff,
-  listFileOpeners,
   openPathWith,
   readImagePreview,
-  revealPathInFileManager,
   type DirEntryDto,
-  type FileOpenerDto,
   type FileTextDto,
   type GitDiffSummaryDto,
   type GitFileDiffDto,
   type ImagePreviewDto,
   type SearchResultDto,
 } from "../../api";
-import { EntryDialog, workspaceMenu, type EntryRequest, type HistoryRequest } from "./WorkspaceActions";
+import { EntryDialog, WorkspaceSelection, workspaceMenu, type EntryRequest, type HistoryRequest } from "./WorkspaceActions";
 import { PlainTextPreview, TextEditor, type EditRequest } from "./WorkspaceTextEditor";
 import { GitHistory } from "./GitHistory";
 import { FileMarkdown } from "./FileMarkdown";
@@ -958,7 +955,7 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
   );
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
-  // 窄面板的预览会完全遮住目录树，定位时要只选中树行，不能同时打开预览。
+  // 定位不读取文件内容。窄面板把文件信息放在树下，保留选中行。
   const [located, setLocated] = useState<string | null>(null);
   const pendingScroll = useRef<string | null>(null);
   const currentRow = selectedPath ?? located;
@@ -1184,13 +1181,14 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
     if (parent) revealDirFromSearch(parent);
     fetchDir(parent, true);
     if (action === "file") openFile(dest);
-    if (!creating && selectedPath && affected(selectedPath)) {
-      if (action === "trash") setSelectedPath(null);
-      else {
-        const next = dest + selectedPath.slice(rel.length);
-        if (entry.isDir) revealDirFromSearch(next.slice(0, next.lastIndexOf("/")));
-        openFile(next);
-      }
+    if (!creating && currentRow && affected(currentRow)) {
+      const next = action === "trash" ? null : dest + currentRow.slice(rel.length);
+      if (next && entry.isDir && next !== dest) revealDirFromSearch(next.slice(0, next.lastIndexOf("/")));
+      if (located) {
+        pendingScroll.current = next;
+        setLocated(next);
+      } else if (next) openFile(next);
+      else setSelectedPath(null);
     }
     onChanged?.();
   };
@@ -1214,11 +1212,24 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
   }, [reveal?.nonce]);
 
   useLayoutEffect(() => {
-    if (!located || pendingScroll.current !== located) return;
+    if (!located) return;
     const row = filesRootRef.current?.querySelector<HTMLElement>('[aria-current="true"]');
     if (row?.dataset.path !== located) return;
-    row.scrollIntoView?.({ block: "nearest" });
-    pendingScroll.current = null;
+    const show = () => row.scrollIntoView?.({ block: "nearest" });
+    if (pendingScroll.current === located) {
+      show();
+      pendingScroll.current = null;
+    }
+    // 宽面板拖窄后，文件信息移到树下，原来在树底的选中行会被挤出视口。
+    const tree = row.closest(".chat-diff-tree");
+    if (!tree || typeof ResizeObserver === "undefined") return;
+    let height = tree.clientHeight;
+    const observer = new ResizeObserver(() => {
+      if (tree.clientHeight && tree.clientHeight < height) show();
+      height = tree.clientHeight;
+    });
+    observer.observe(tree);
+    return () => observer.disconnect();
   }, [located, dirs, reveal?.nonce]);
 
   if (history) return <GitHistory cwd={cwd} path={history.path} initialBlame={history.blame} onClose={() => setHistory(null)} />;
@@ -1362,7 +1373,11 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
   // 文件树与预览两块都渲染，由 CSS 按面板宽度排布（对照 Kimi 的文件页：树在左、预览在右）：
   // 面板窄（默认 400px）时照旧逐级进出，宽到能并排时两块同屏，点一个看一个不用来回返回。
   let preview: ReactNode = <div className="chat-diff-empty">{t.chat.filesPickToPreview}</div>;
-  if (selectedPath) {
+  if (located && !remoteUi()) {
+    const parent = located.slice(0, Math.max(0, located.lastIndexOf("/")));
+    const entry = dirs.get(parent)?.data?.find(item => item.relPath === located);
+    preview = <WorkspaceSelection key={located} cwd={cwd} rel={located} isDir={entry?.isDir} />;
+  } else if (selectedPath) {
     const kind = previewKindOf(selectedPath);
     // md 与 svg 提供「预览/源码」切换（svg 本质是文本）；位图没有可读源码，不出切换。
     const showModeToggle = (kind === "markdown" && !paged) || extKeyOf(selectedPath) === "svg";
@@ -1396,6 +1411,7 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
       if (!entry || entry.loading) return <div className="chat-diff-empty">{t.chat.diffLoading}</div>;
       if (entry.error) return <div className="chat-diff-empty is-error">{entry.error}</div>;
       const file = entry.data;
+      if (file?.binary && !remoteUi()) return <WorkspaceSelection key={selectedPath} cwd={cwd} rel={selectedPath} unavailable />;
       if (!file || file.binary) return <div className="chat-diff-empty">{t.chat.previewUnavailable}</div>;
       if (paged) {
         return (
@@ -1486,7 +1502,7 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
             )}
             <RefreshButton stale={!!staleFile} onClick={refreshFile} />
           </span>
-          {!remoteUi() && <OpenSplitButton cwd={cwd} rel={selectedPath} />}
+          {!remoteUi() && (selectedFile?.binary ? rowMore(selectedPath, false) : <OpenSplitButton cwd={cwd} rel={selectedPath} />)}
         </div>
         {content}
       </>
@@ -1495,7 +1511,7 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
   return (
     <div
       ref={filesRootRef}
-      className={"chat-files" + (selectedPath ? " has-selection" : "") + (treeRight ? " is-tree-right" : "") + (selectedPath && !treeOpen ? " is-tree-hidden" : "")}
+      className={"chat-files" + (selectedPath ? " has-selection" : "") + (located ? " has-location" : "") + (treeRight ? " is-tree-right" : "") + (selectedPath && !treeOpen ? " is-tree-hidden" : "")}
       style={{ "--tree-w": `${treeWidth}px` } as CSSProperties}
     >
       <div className="chat-files-browse">
