@@ -5,8 +5,8 @@ import { useRef, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const { invoke } = vi.hoisted(() => ({
-  invoke: vi.fn((command: string, _args?: unknown): Promise<unknown> => Promise.resolve(command === "list_dir_entries"
-    ? [{ name: "src", relPath: "src", isDir: true }, { name: "main.rs", relPath: "main.rs", isDir: false }]
+  invoke: vi.fn((command: string, _args?: unknown): Promise<unknown> => Promise.resolve(command === "file_mention_candidates"
+    ? ["src/", "main.rs"]
     : null)),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));

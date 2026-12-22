@@ -3,7 +3,6 @@
 use std::path::Path;
 use tauri::State;
 
-use crate::chat::writes_journal;
 
 // ── 对话内容全文搜索 ─────────────────────────────────────────────────────────
 // transcript 不落库(库里只有 last_user_text/last_ai_text 摘要),全文搜索按活跃序
@@ -132,11 +131,7 @@ fn search_transcripts_blocking(
         };
         // 内容归对话日志管的对话会话：搜日志，不定位会话文件（OpenCode、Antigravity 的定位就是导出；
         // Codex、Kimi 的会话文件可能已被挪走，日志里还在。redteam-3 N3）。
-        let journal_owned = writes_journal(&row.provider)
-            && crate::journal::imported(row.session.id)
-            && crate::session_settings::stored_selections_of(row.session.id)
-                .get(crate::terminal::CHAT_SESSION_MARKER)
-                .is_some_and(|ui| ui == "chat");
+        let journal_owned = crate::chat::uses_journal_history(&row.provider, row.session.id);
         let excerpt = if journal_owned {
             search_journal_excerpt(row.session.id, needle)
         } else {

@@ -170,7 +170,7 @@ pub(crate) fn open_settings_window(app: &tauri::AppHandle, section: Option<Strin
     });
 }
 
-/// 前端调用：打开使用引导窗口（首次启动自动弹 / 托盘「使用引导」/ 设置页「使用引导」按钮）。
+/// 前端调用：打开使用引导窗口（托盘「使用引导」/ 设置页「使用引导」按钮）。
 /// 与 open_settings 同理由走子线程创建：同步 command 在主线程 build 会阻塞消息泵致白屏。
 #[tauri::command]
 pub(crate) fn open_onboarding(app: tauri::AppHandle) {
@@ -427,6 +427,9 @@ pub(crate) fn chat_window_in_view(app: &tauri::AppHandle) -> bool {
 /// Windows 上原生 `ShowWindow` 之后**必须**再补一次 `window.show()` 同步 tao 的标志位，
 /// 否则贴纸会在后续某次窗口标志变更时凭空消失，详见函数内注释。
 pub(crate) fn show_window_no_activate(window: &tauri::Window) {
+    if window.label() == "main" && !crate::island::enabled() {
+        return;
+    }
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
@@ -499,20 +502,47 @@ fn raise_window(window: &tauri::Window) {
     let _ = window.set_focus();
 }
 
-/// 托盘点击入口：打开最近活跃会话的对话窗口。托盘没有「当前会话」上下文，
-/// 取 last_event_at 最新的未归档会话最贴近「看看现在在跑什么」。
-/// 一条会话都没有（新装/全归档）时回落到设置窗口，避免点了毫无反应。
-/// 入口：两平台托盘菜单「打开对话窗口」；贴纸底栏按钮（open_latest_chat）。
+/// 重装可以保留旧设置，安装器的显式启动也要打开对话。之后的开机自启保持安静。
+fn should_open_startup_chat(onboarding_seen: bool, args: &[std::ffi::OsString]) -> bool {
+    !onboarding_seen || args.iter().any(|arg| arg == "--open-chat")
+}
+
+pub(crate) fn open_startup_chat(app: &tauri::AppHandle, onboarding_seen: bool) {
+    if should_open_startup_chat(onboarding_seen, &app.env().args_os) {
+        launch_chat(app, !onboarding_seen);
+    }
+}
+
+/// 再次启动时保留已经打开的会话和草稿，隐藏灵动岛后仍能从桌面快捷方式回到对话。
+pub(crate) fn bring_chat_to_front(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_window("chat") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        raise_window(&w);
+    } else {
+        open_latest_chat_window(app);
+    }
+}
+
+/// 托盘和灵动岛打开最近活跃的未归档会话，没有会话时进入新建页。
 pub(crate) fn open_latest_chat_window(app: &tauri::AppHandle) {
+    launch_chat(app, false);
+}
+
+fn launch_chat(app: &tauri::AppHandle, first_run: bool) {
     let app = app.clone();
     // 查库放子线程：与 open_settings_window 同理由，主线程同步 IO 会阻塞消息泵。
     std::thread::spawn(move || {
         let latest = crate::open_store(&crate::db_path())
             .ok()
             .and_then(|store| store.latest_session_id().ok().flatten());
-        // 托盘入口没有 UI 可上报；至少留日志。
         if let Err(error) = open_chat_window_target(&app, latest_chat_target(latest), true) {
             eprintln!("打开对话窗口失败: {error}");
+        } else if first_run {
+            // 建窗失败时保留首次启动机会。复用旧引导标记，升级过来的用户不会再弹一次。
+            if let Err(error) = crate::settings::finish_first_run() {
+                eprintln!("记录首次启动失败: {error}");
+            }
         }
     });
 }
@@ -764,6 +794,10 @@ pub(crate) fn recall_center(window: tauri::WebviewWindow, pinned: bool) -> Resul
 /// 面板，不做下面的改尺寸 + 居中——那会把岛拽到屏幕正中，前端没活着时就一直停在那里。
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn recall_sticker(app: &tauri::AppHandle) {
+    if !crate::island::enabled() {
+        bring_chat_to_front(app);
+        return;
+    }
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
@@ -1018,7 +1052,7 @@ pub(crate) fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
 /// Windows 例外：贴纸已删，只剩灵动岛（2026-11-05 用户定案），单击改为打开对话窗口。
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn toggle_main_window(app: &tauri::AppHandle) {
-    if cfg!(target_os = "windows") {
+    if cfg!(target_os = "windows") || !crate::island::enabled() {
         open_latest_chat_window(app);
         return;
     }

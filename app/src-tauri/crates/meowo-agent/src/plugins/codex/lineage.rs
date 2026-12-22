@@ -158,7 +158,7 @@ pub(super) fn chat_path(current: &Path, thread_id: &str) -> PathBuf {
     compose(current, thread_id).unwrap_or_else(|| current.to_path_buf())
 }
 
-fn compose(current: &Path, thread_id: &str) -> Option<PathBuf> {
+fn parent_segments(current: &Path) -> Option<Vec<(PathBuf, u64)>> {
     // 父段链（从近到远）：(父段文件, 取它前多少字节)。
     let mut parents: Vec<(PathBuf, u64)> = Vec::new();
     let mut child = current.to_path_buf();
@@ -173,10 +173,47 @@ fn compose(current: &Path, thread_id: &str) -> Option<PathBuf> {
         parents.push((parent.clone(), end));
         child = parent;
     }
+    parents.reverse();
+    Some(parents)
+}
+
+/// CLI 恢复会按段 id 读父段。链不完整时让宿主按缺失记录处理，避免迁移半条会话。
+pub(super) fn resume_files(current: PathBuf, thread_id: &str) -> Vec<PathBuf> {
+    let Some(parents) = parent_segments(&current) else {
+        return Vec::new();
+    };
+    // 跨服务方分支引用原线程。只带上明确引用的完整父段，不能把分叉后新写的内容也带过去。
+    let mut child = &current;
+    for (parent, end) in parents.iter().rev() {
+        if !belongs_to(parent, thread_id)
+            && (!fork_parent(child, parent) || std::fs::metadata(parent).map(|m| m.len()).ok() != Some(*end))
+        {
+            return Vec::new();
+        }
+        child = parent;
+    }
+    parents.into_iter().map(|(path, _)| path)
+        .chain(std::iter::once(current))
+        .collect()
+}
+
+fn fork_parent(child: &Path, parent: &Path) -> bool {
+    let Some(first) = std::fs::File::open(child).ok()
+        .and_then(|file| BufReader::new(file).lines().next()?.ok())
+    else { return false };
+    let Ok(meta) = serde_json::from_str::<serde_json::Value>(&first) else { return false };
+    let Some(id) = meta.pointer("/payload/forked_from_id").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    !id.is_empty() && belongs_to(parent, id)
+        && meta.pointer("/payload/history_base/thread_id").and_then(|v| v.as_str()) == Some(id)
+}
+
+fn compose(current: &Path, thread_id: &str) -> Option<PathBuf> {
+    let parents = parent_segments(current)?;
     if parents.is_empty() {
         return None;
     }
-    parents.reverse();
     let prefix_len: u64 = parents.iter().map(|(_, end)| end).sum();
 
     let safe: String = thread_id
@@ -187,6 +224,10 @@ fn compose(current: &Path, thread_id: &str) -> Option<PathBuf> {
     if safe.is_empty() {
         return None;
     }
+    // 切号会原样复制文件名。把账号的 sessions 根也纳入缓存前缀，清旧代时只清本账号。
+    let mut scope = DefaultHasher::new();
+    sessions_root(current)?.hash(&mut scope);
+    let safe = format!("{safe}-{:016x}", scope.finish());
     // 代号 = 整条链（含当前段文件名）的指纹：又回溯一次链就变，换文件名让宿主重置。
     let mut hasher = DefaultHasher::new();
     for (path, end) in &parents {
@@ -261,6 +302,27 @@ fn compose(current: &Path, thread_id: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn provider_fork_keeps_its_parent_but_never_exports_later_messages() {
+        let day = std::env::temp_dir().join(format!("meowo_switch_{}", std::process::id()))
+            .join("sessions/2026/12/22");
+        std::fs::create_dir_all(&day).unwrap();
+        let prior = day.join("rollout-2026-12-22T01-23-45-official.jsonl");
+        let fork = day.join("rollout-2026-12-22T01-25-45-relay.jsonl");
+        let first = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"official\"}}\n";
+        std::fs::write(&prior, first).unwrap();
+        let meta = serde_json::json!({"type":"session_meta","payload":{
+            "id":"relay", "forked_from_id":"official",
+            "history_base":{"thread_id":"official","end_byte_offset": first.len()}
+        }});
+        std::fs::write(&fork, format!("{meta}\n")).unwrap();
+        assert_eq!(resume_files(fork.clone(), "relay"), [prior.clone(), fork.clone()]);
+        std::fs::write(&prior, format!("{first}later\n")).unwrap();
+        assert!(resume_files(fork.clone(), "relay").is_empty());
+        std::fs::remove_file(prior).unwrap();
+        std::fs::remove_file(fork).unwrap();
+    }
+
     /// 0.166 真机形态：根段 + 回溯后的续写段（history_base 指根段的行边界）。拼出「根段前缀 +
     /// 续写段」，续写段增长时原地追加，再回溯一次（新续写段挂在上一段下）换一代文件。
     #[test]
@@ -268,7 +330,7 @@ mod tests {
         let _env = crate::env_guard();
         let home = std::env::temp_dir().join(format!("meowo_codex_lineage_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
-        let day = home.join("sessions/2026/10/30");
+        let day = home.join(".meowo/profiles/codex/official/sessions/2026/10/30");
         std::fs::create_dir_all(&day).unwrap();
         let old_db = std::env::var("MEOWO_DB").ok();
         std::env::set_var("MEOWO_DB", home.join(".meowo").join("board.db"));
@@ -303,6 +365,16 @@ mod tests {
         let body = std::fs::read_to_string(&composed).unwrap();
         assert!(body.contains("先做甲") && body.contains("改做丙") && !body.contains("再做乙"));
 
+        // 切号复制过的分段文件同名、同长，两个账号后来各自写的内容也要能独立读取。
+        let other_day = home.join("api/sessions/2026/10/30");
+        std::fs::create_dir_all(&other_day).unwrap();
+        std::fs::copy(&root, other_day.join(root.file_name().unwrap())).unwrap();
+        let other = other_day.join(seg1.file_name().unwrap());
+        std::fs::write(&other, format!("{}{}", meta(Some((tid, kept.len()))), line("改做丁"))).unwrap();
+        let api_cache = chat_path(&other, tid);
+        assert!(std::fs::read_to_string(&api_cache).unwrap().ends_with(&line("改做丁")));
+        assert_eq!(std::fs::read_to_string(&composed).unwrap(), body);
+
         // 续写段增长 → 同一文件原地追加。
         std::fs::OpenOptions::new()
             .append(true)
@@ -335,6 +407,9 @@ mod tests {
         let body = std::fs::read_to_string(&next).unwrap();
         assert!(body.contains("先做甲") && body.contains("改做丙") && body.contains("最后做丁"));
         assert!(!body.contains("再做乙") && !body.contains("丙好了"));
+
+        let spec = crate::by_id("codex").unwrap().telemetry().unwrap().transcript().unwrap();
+        assert_eq!(spec.resume_files(tid), [root, seg1, seg2]);
 
         // 没有 history_base 的普通会话原样返回，不物化。
         let plain = day.join("rollout-2026-10-30T10-00-00-plain.jsonl");

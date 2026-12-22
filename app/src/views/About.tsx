@@ -161,7 +161,10 @@ function ShortcutsSection() {
 }
 
 // 每个账号读取实际安装状态；磁盘资产存在不能推导自动续跑已可用。
-export function LeadProviderRows({ onInstalledChange }: { onInstalledChange?: (installed: boolean) => void } = {}) {
+export function LeadProviderRows({ onInstalledChange, activeProfiles }: {
+  onInstalledChange?: (installed: boolean) => void;
+  activeProfiles?: Partial<Record<string, string>>;
+} = {}) {
   const t = useT();
   const [rows, setRows] = useState<LeadProviderInstallationDto[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -210,21 +213,25 @@ export function LeadProviderRows({ onInstalledChange }: { onInstalledChange?: (i
       if (mounted.current.active) setBusy(null);
     }
   };
+  const multiAccount = new Set(rows?.filter((row) => row.profileId).map((row) => row.provider));
   return <>
-    {/* 表头行：「其他 CLI」+ 一句说明 + 刷新；各家是它名下的 .row-sub（设置搜索按组显隐）。 */}
+    {/* 账号行紧跟表头，设置搜索才能按组显隐。 */}
     <div className="row">
       <div className="row-text">
         <div className="row-label">{t.settings.leadProviders}<InfoTip tip={t.settings.leadProvidersDesc} /></div>
+        <div className="row-desc">{t.settings.leadStartHint}</div>
       </div>
       <button type="button" className="sbtn" {...busyProps(busy !== null, reload)}>{t.settings.leadRefresh}</button>
     </div>
     {rows === null && !error && <div className="row row-sub"><div className="row-text"><div className="row-desc">{t.settings.leadLoading}</div></div></div>}
     {(rows ?? []).map((row) => {
       const key = JSON.stringify([row.provider, row.profileId]);
-      const title = row.profileId ? `${row.name} · ${row.profileName ?? row.profileId}` : row.name;
+      const named = multiAccount.has(row.provider);
+      const current = named && activeProfiles !== undefined && (activeProfiles[row.provider] ?? null) === row.profileId;
+      const title = named ? `${row.name} · ${row.profileName ?? row.profileId ?? t.settings.leadDefaultProfile}` : row.name;
       const status = row.managed ? row.installed ? row.automaticContinue ? t.settings.leadInstalled : t.settings.leadInstalledNoContinue : t.settings.leadNeedsConfiguration : t.settings.leadNotInstalled;
       return <div className="row row-sub" key={key}>
-        <div className="row-text"><div className="row-label">{title}</div><div className="row-desc">{status}</div>
+        <div className="row-text"><div className="row-label">{title}</div><div className="row-desc">{current && <><span>{t.settings.leadCurrentProfile}</span> · </>}{status}</div>
           {row.automaticContinue && (row.notes ?? []).map((note) => <div className="row-desc" key={note}>{formatBackendError(note, t.locale)}</div>)}
           {row.reason && <div className="row-desc">{formatBackendError(row.reason, t.locale)}</div>}
         </div>
@@ -355,7 +362,7 @@ export function GeneralSection({ searching = false, onOpenTeam }: { searching?: 
           <Switch checked={!!leadOn} onChange={toggleLead} label={t.settings.leadWorkflow} />
         </div>
         <TeamRow leadOn={leadOn} onOpenTeam={onOpenTeam} />
-        <LeadProviderRows onInstalledChange={setProviderLeadOn} />
+        <LeadProviderRows onInstalledChange={setProviderLeadOn} activeProfiles={settings ? settings.active_profile ?? {} : undefined} />
       </div>
 
       {/* 网络代理放在通用页最后（审查 2026-11-19）：首屏留给语言、自启、更新和「运行」组；
@@ -675,6 +682,7 @@ function AppearanceSection() {
   const uiScale = settings?.ui_scale ?? SETTINGS_DEFAULTS.ui_scale;
   const stickerStyle = settings?.sticker_style ?? SETTINGS_DEFAULTS.sticker_style;
   const islandCompact = settings?.island_compact ?? SETTINGS_DEFAULTS.island_compact;
+  const islandVisible = settings?.island_visible ?? SETTINGS_DEFAULTS.island_visible;
   const islandStrip = settings?.island_strip ?? SETTINGS_DEFAULTS.island_strip;
   const islandAutoStrip = settings?.island_auto_strip ?? SETTINGS_DEFAULTS.island_auto_strip;
   const islandAlertSeconds = settings?.island_alert_seconds ?? SETTINGS_DEFAULTS.island_alert_seconds;
@@ -727,20 +735,26 @@ function AppearanceSection() {
       {(IS_WIN || IS_MAC) && <>
         <div className="sec-caption">{t.settings.islandGroup}</div>
         <div className="row-card">
-          {IS_WIN && <div className="row">
+          <div className="row">
+            <div className="row-text">
+              <div className="row-label">{t.settings.islandVisible}<InfoTip tip={t.settings.islandVisibleDesc} /></div>
+            </div>
+            <Switch checked={islandVisible} onChange={() => patch({ island_visible: !islandVisible })} label={t.settings.islandVisible} />
+          </div>
+          {islandVisible && IS_WIN && <div className="row">
             <div className="row-text">
               <div className="row-label">{t.settings.islandStrip}<InfoTip tip={t.settings.islandStripDesc} /></div>
             </div>
             <Switch checked={islandStrip} onChange={() => patch({ island_strip: !islandStrip })} label={t.settings.islandStrip} />
           </div>}
           {/* 最大化窗口在前台时自动收细条（关卡 A 定案，i6）。只有 Windows：macOS 岛钉在刘海/菜单栏，不挡标题栏。 */}
-          {IS_WIN && <div className="row">
+          {islandVisible && IS_WIN && <div className="row">
             <div className="row-text">
               <div className="row-label">{t.settings.islandAutoStrip}<InfoTip tip={t.settings.islandAutoStripDesc} /></div>
             </div>
             <Switch checked={islandAutoStrip} onChange={() => patch({ island_auto_strip: !islandAutoStrip })} label={t.settings.islandAutoStrip} />
           </div>}
-          <div className="row">
+          {islandVisible && <div className="row">
             <div className="row-text">
               <div className="row-label">{t.settings.islandCompact}</div>
               <SearchHint text={t.settings.searchHint.islandCompact} />
@@ -751,8 +765,8 @@ function AppearanceSection() {
               onChange={(v) => patch({ island_compact: v })}
               label={t.settings.islandCompact}
             />
-          </div>
-          <div className="row">
+          </div>}
+          {islandVisible && <div className="row">
             <div className="row-text">
               <div className="row-label">{t.settings.islandAlertSeconds}</div>
               <SearchHint text={t.settings.searchHint.islandAlertSeconds} />
@@ -763,7 +777,7 @@ function AppearanceSection() {
               onChange={(v) => patch({ island_alert_seconds: v })}
               label={t.settings.islandAlertSeconds}
             />
-          </div>
+          </div>}
           {/* 「自动弹出提醒」四个事件搬去「通知」页的矩阵（灵动岛弹出那一列，字段仍是 island_alerts）；
               「提醒停留」管的是岛自己的样子，留在这里。 */}
         </div>

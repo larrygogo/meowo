@@ -34,6 +34,89 @@ struct Env {
     task: PathBuf,
     registry: PathBuf,
 }
+
+fn codex_change(path: &Path) -> Value {
+    json!({
+        "threadId":"thread-main", "turnId":"turn-1",
+        "item":{"id":"item-1","type":"fileChange","status":"completed",
+        "changes":[{"path":path,"kind":{"type":"update","move_path":null}}]}
+    })
+}
+
+fn apply_chat_change(e: &Env, params: &Value) {
+    if let Some(claim) = codex_chat_claim(e.root.path().to_str().unwrap(), "thread-main", params) {
+        claim();
+    }
+}
+
+#[test]
+fn codex_chat_completed_file_change_makes_the_real_owner_visible_without_active() {
+    let e = env();
+    let cwd = e.root.path().to_str().unwrap();
+    let home = meowo_agent::lead_paths::ensure_lead_home(e.root.path()).unwrap();
+    let task = home.join("20261218-agent-parity");
+    fs::create_dir(&task).unwrap();
+    let path = task.join("progress.md");
+    fs::write(&path, "phase: implement\n").unwrap();
+    fs::write(task.join("SPEC.md"), "# task").unwrap();
+    let mut params = codex_change(&path);
+    params["item"]["changes"].as_array_mut().unwrap().push(json!({
+        "path":task.join("SPEC.md"),"kind":{"type":"add"}
+    }));
+    assert!(lead::snapshot_for(cwd, Some("thread-main")).is_none());
+    apply_chat_change(&e, &params);
+    assert_eq!(lead::owner_of(&task), "thread-main");
+    assert!(lead::snapshot_for(cwd, Some("thread-main")).is_some());
+    assert!(lead::snapshot_for(cwd, Some("thread-child")).is_none());
+    assert!(lead::snapshot_for(cwd, None).is_none());
+    assert!(!home.join("active").exists());
+    assert!(!e.task.join(".owner").exists());
+}
+
+#[test]
+fn codex_chat_claim_needs_successful_primary_thread_write_in_this_project() {
+    let e = env();
+    let other = env();
+    let path = e.task.join("progress.md");
+    let valid = codex_change(&path);
+    fs::create_dir(e.task.join("agents")).unwrap();
+    fs::write(e.task.join("agents/reviewer.md"), "review").unwrap();
+    let mut mixed = valid.clone();
+    mixed["item"]["changes"].as_array_mut().unwrap().push(json!({
+        "path":other.task.join("progress.md"),"kind":{"type":"update"}
+    }));
+    apply_chat_change(&e, &mixed);
+    assert!(!e.task.join(".owner").exists());
+    assert!(!other.task.join(".owner").exists());
+    for (key, value) in [
+        ("/threadId", json!("thread-child")),
+        ("/threadId", Value::Null),
+        ("/item/status", json!("failed")),
+        ("/item/status", json!("inProgress")),
+        ("/item/status", Value::Null),
+        ("/item/type", json!("commandExecution")),
+        ("/item/changes/0/kind/type", json!("delete")),
+        ("/item/changes/0/kind/move_path", json!(other.task.join("progress.md"))),
+        ("/item/changes/0/path", json!(other.task.join("progress.md"))),
+        ("/item/changes/0/path", json!(e.task.join("agents/reviewer.md"))),
+        ("/item/changes/0/path", json!(e.task.join(".owner"))),
+        ("/item/changes/0/path", json!(e.task.join("gate.json"))),
+        ("/item/changes/0/path", json!(e.task.join("../20261112-provider/progress.md"))),
+    ] {
+        let mut invalid = valid.clone();
+        *invalid.pointer_mut(key).unwrap() = value;
+        apply_chat_change(&e, &invalid);
+        assert!(!e.task.join(".owner").exists(), "{key}");
+        assert!(!other.task.join(".owner").exists(), "{key}");
+    }
+    fs::write(e.task.join(".owner"), "someone-else").unwrap();
+    apply_chat_change(&e, &valid);
+    assert_eq!(lead::owner_of(&e.task), "someone-else");
+    fs::remove_file(e.task.join(".owner")).unwrap();
+    apply_chat_change(&e, &valid);
+    assert_eq!(lead::owner_of(&e.task), "thread-main");
+}
+
 fn env() -> Env {
     crate::lead::test_data_root();
     let root = tempfile::tempdir().unwrap();

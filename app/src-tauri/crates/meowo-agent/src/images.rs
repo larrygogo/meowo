@@ -1528,8 +1528,11 @@ pub fn neutralize_untrusted_refs(text: &mut String) {
         return;
     }
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    // 与前端 Message.tsx / ChatImage.tsx 的 IMAGE_REF 同一个式子。
-    let re = RE.get_or_init(|| regex::Regex::new(r"\[Image( #\d+)?: source: ([^\]]+?)\]").unwrap());
+    // 引用路径必须带图片扩展名。这样仍能处理正文中内嵌的合法引用，
+    // 同时不会把 `text.split("[Image: source: ").nth(...strip_suffix(']'))`
+    // 这类源码字符串当成引用再改写。
+    // 路径允许包含 `]`，因此用非换行字符配合图片扩展名收口。
+    let re = RE.get_or_init(|| regex::Regex::new(r"\[Image( #\d+)?: source: ([^\r\n]*?\.(?i:png|jpe?g|gif|webp|bmp|svg|avif|ico))\]").unwrap());
     if !re.is_match(text) {
         return;
     }
@@ -1879,6 +1882,16 @@ mod tests {
         neutralize_untrusted_refs(&mut text);
         assert!(text.starts_with("[Image source:  "), "{text}");
         assert!(text.ends_with(&format!("\n[Image: source: {}]", ours.display())), "{text}");
+    }
+
+    #[test]
+    fn inline_image_marker_in_source_code_is_not_rewritten() {
+        let mut text = String::from(
+            r#"let path = text.split("[Image: source: ").nth(1).and_then(|rest| rest.strip_suffix(']'));"#,
+        );
+        let original = text.clone();
+        neutralize_untrusted_refs(&mut text);
+        assert_eq!(text, original);
     }
 
     /// 可信根的两种写法都认：根是经符号链接 / junction 的别名（macOS 上 TMPDIR 的 `/var/…` 与真实

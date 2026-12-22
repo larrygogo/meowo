@@ -89,6 +89,8 @@ describe("团队一行", () => {
     api.leadWorkflowInstalled.mockResolvedValue(false);
     render(<GeneralSection />);
     expect((await teamSwitch()).disabled).toBe(true);
+    expect(zh.settings.leadWorkflow).toContain("Claude Code");
+    expect(zh.settings.teamNeedsLead).toContain("Claude Code");
     expect(screen.getByText(zh.settings.teamNeedsLead)).toBeTruthy();
     expect(screen.getByText(zh.settings.teamDesc)).toBeTruthy();
   });

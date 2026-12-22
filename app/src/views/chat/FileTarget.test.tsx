@@ -15,6 +15,7 @@ import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { ChatMarkdown } from "../ChatMarkdown";
 import { resetPathLinks } from "../pathLinks";
 import { ChatCwdContext } from "./chatCwd";
+import { UserBubbleText } from "./UserBubble";
 import { localFileTarget, RevealFileContext, type RevealFile } from "./panelReveal";
 import { revealIn, EMPTY_PANEL } from "./panelTabs";
 import { ReadTool } from "./tools/ReadTool";
@@ -63,14 +64,35 @@ describe("markdown 链接的目标是不是本地文件", () => {
     expect(localFileTarget("src/views/")).toBeNull();
     expect(localFileTarget("")).toBeNull();
   });
+
+  it("file 网址保留行号，文件名里编码的井号不算锚点，Windows 路径兼容开头的斜杠", () => {
+    expect(localFileTarget("file:///C:/repo/a%23b.ts#L27")).toEqual({ path: "C:/repo/a#b.ts", line: 27 });
+    expect(localFileTarget("/C:/repo/demo%23v2.png")).toEqual({ path: "C:/repo/demo#v2.png", line: null });
+    expect(localFileTarget("file://elsewhere/C:/repo/demo.png")).toBeNull();
+  });
 });
 
 describe("回复里指向本地文件的链接", () => {
+  it("自己发出的附件卡片也能直接打开，右键可以选择文件管理器", () => {
+    const path = "D:/tmp/sales.xlsx";
+    const { reveal, getByRole } = withPanel(<UserBubbleText id="u1" body="" files={[{ key: "1", path }]} />);
+    reveal.canPreview = async () => false;
+    const card = getByRole("button", { name: /sales.xlsx/ });
+    fireEvent.click(card);
+    expect(reveal.open).toHaveBeenCalledWith(path, null);
+    fireEvent.contextMenu(card);
+    fireEvent.click(getByRole("menuitem", { name: "在 Meowo 中显示" }));
+    expect(reveal.open).toHaveBeenCalledWith(path, null, "locate");
+    fireEvent.contextMenu(card);
+    fireEvent.click(getByRole("menuitem", { name: "在系统文件管理器中显示" }));
+    expect(invoke).toHaveBeenCalledWith("reveal_terminal_path", { cwd: "", path });
+  });
+
   it("文件在：点了在面板打开并带上行号", async () => {
     const { container, reveal } = withPanel(<ChatMarkdown text="改在 [x.ts](src/x.ts:42) 里" />);
     const link = await fileLink(container, ".chat-md-file-link");
     expect(link.textContent).toBe("x.ts");
-    expect(link.getAttribute("data-tip")).toBe("在「文件」中打开");
+    expect(link.getAttribute("data-tip")).toBe("打开文件");
     fireEvent.click(link);
     expect(reveal.open).toHaveBeenCalledWith("src/x.ts", 42);
     expect(invoke).toHaveBeenCalledWith("terminal_paths_exist", { cwd: "C:/repo", paths: ["src/x.ts"] });
@@ -85,17 +107,61 @@ describe("回复里指向本地文件的链接", () => {
     expect(container.textContent).toContain("见 gone");
   });
 
-  it("没有右侧面板（手机远程页不提供）：纯文字，也不去问", async () => {
+  it("没有文件预览上下文时保持纯文字，也不去问", async () => {
     const { container } = render(<ChatCwdContext.Provider value="C:/repo"><ChatMarkdown text="[x.ts](src/x.ts)" /></ChatCwdContext.Provider>);
     await new Promise((r) => setTimeout(r, 50));
     expect(container.querySelector(".chat-md-file-link")).toBeNull();
     expect(invoke).not.toHaveBeenCalledWith("terminal_paths_exist", expect.anything());
   });
 
-  it("面板浏览不到的位置：提示写在文件夹中显示", async () => {
+  it("项目外的文件也可直接打开", async () => {
     const { container } = withPanel(<ChatMarkdown text="[notes](D:/elsewhere/notes.md)" />, false);
     const link = await fileLink(container, ".chat-md-file-link");
-    expect(link.getAttribute("data-tip")).toBe("点击在文件夹中显示");
+    expect(link.getAttribute("data-tip")).toBe("打开文件");
+  });
+
+  it("按目标区分网页、图片、压缩包和普通文件，不改链接文字，行内路径也走文件预览", async () => {
+    const { container, reveal } = withPanel(<ChatMarkdown text={"[部署流水线](https://example.org/runs/1) [效果](target/foo.PNG) [包](a.zip) [说明](a.md) `src/a.ts:17`"} />);
+    await waitFor(() => expect(container.querySelectorAll('[role="link"]')).toHaveLength(4));
+    expect(Array.from(container.querySelectorAll("[data-link-kind]"), (el) => el.getAttribute("data-link-kind")))
+      .toEqual(["web", "image", "archive", "file", "file"]);
+    expect(container.textContent).toBe("部署流水线 效果 包 说明 src/a.ts:17");
+    fireEvent.click(container.querySelector("code")!);
+    expect(reveal.open).toHaveBeenCalledWith("src/a.ts", 17);
+  });
+
+  it("识别中文行内路径和 file 网址，读屏能按显示的标题找到链接", async () => {
+    const { findByRole, reveal } = withPanel(<ChatMarkdown text={'[示例](docs/sample.md) `文档/截图.png` `file:///C:/repo/a.ts#L9`'} />);
+    fireEvent.click(await findByRole("link", { name: "示例" }));
+    expect(reveal.open).toHaveBeenCalledWith("docs/sample.md", null);
+    fireEvent.click(await findByRole("link", { name: "文档/截图.png" }));
+    expect(reveal.open).toHaveBeenCalledWith("文档/截图.png", null);
+    fireEvent.click(await findByRole("link", { name: "file:///C:/repo/a.ts#L9" }));
+    expect(reveal.open).toHaveBeenCalledWith("C:/repo/a.ts", 9);
+  });
+
+  it("右键菜单异步增加预览项后仍完整留在窗口内", async () => {
+    const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.querySelectorAll('[role="menuitem"]').length * 32;
+    });
+    try {
+      const { findByRole, getByRole, reveal } = withPanel(<ChatMarkdown text="[示例](docs/sample.md)" />);
+      reveal.canPreview = async () => true;
+      fireEvent.contextMenu(await findByRole("link"), { clientX: 50, clientY: window.innerHeight - 2 });
+      await findByRole("menuitem", { name: "预览文件" });
+      const menu = getByRole("menu");
+      expect(parseFloat(menu.style.top) + menu.offsetHeight).toBeLessThanOrEqual(window.innerHeight);
+    } finally {
+      height.mockRestore();
+    }
+  });
+
+  it("显式链接里的代码标签只有外层入口，点击以实际链接为准", async () => {
+    const { container, reveal } = withPanel(<ChatMarkdown text={"[`src/wrong.ts`](src/actual.ts:27)"} />);
+    const link = await fileLink(container, ".chat-md-file-link");
+    fireEvent.click(link.querySelector("code")!);
+    expect(container.querySelectorAll('[role="link"]')).toHaveLength(1);
+    expect(reveal.open).toHaveBeenCalledWith("src/actual.ts", 27);
   });
 });
 

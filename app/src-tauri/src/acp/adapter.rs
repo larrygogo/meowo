@@ -5,7 +5,7 @@
 //! `structured-agent-session-adapter.ts`、`agent-session-capabilities.ts`、`structured-agent-registry.ts`（MIT）。
 //! 五个实现：Claude（stream-json）、Codex（app-server）、Kimi（KAP 1.0.0）、OpenCode（HTTP+SSE）、ACP（通用）。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
@@ -156,6 +156,10 @@ pub(crate) trait ChatAdapter: Sync {
     fn start(&self, launch: &Launch) -> Result<i64, String>;
     /// 恢复已结束的会话，沿用原会话行 `sid` 和原生会话 id `prior_id`。
     fn reopen(&self, launch: &Launch, sid: i64, prior_id: &str) -> Result<(), String>;
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn prepare_source_thread(&self, _launch: &Launch, _prior: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
     fn fork(&self, _launch: &Launch, _native_id: &str) -> Result<i64, String> {
         Err("这个对话不支持分叉".into())
     }
@@ -299,8 +303,19 @@ impl ChatAdapter for CodexAdapter {
         super::codex::start(l.app.clone(), l.broker.clone(), l.argv, l.cwd, l.env, policy)
     }
     fn reopen(&self, l: &Launch, sid: i64, prior_id: &str) -> Result<(), String> {
-        let policy = codex_permission_policy(l.options, l.selections);
+        let policy = super::codex::resume_policy(
+            codex_permission_policy(l.options, l.selections),
+            l.selections,
+        )?;
         super::codex::reopen(l.app.clone(), l.broker.clone(), sid, l.argv, prior_id, l.cwd, l.env, policy)
+    }
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn prepare_source_thread(&self, l: &Launch, prior: &str) -> Result<Option<String>, String> {
+        let policy = super::codex::resume_policy(
+            codex_permission_policy(l.options, l.selections),
+            l.selections,
+        )?.ok_or("settings/model_source_unavailable")?;
+        super::codex::prepare_source_thread(l, &policy, prior).map(Some)
     }
     fn fork(&self, l: &Launch, native_id: &str) -> Result<i64, String> {
         let policy = codex_permission_policy(l.options, l.selections);
@@ -579,15 +594,72 @@ pub(crate) fn writes_journal(provider: &str) -> bool {
     capabilities(provider).is_some_and(|c| c.writes_journal)
 }
 
-fn live() -> &'static Mutex<HashMap<i64, Kind>> {
-    static LIVE: OnceLock<Mutex<HashMap<i64, Kind>>> = OnceLock::new();
+struct LiveSession {
+    kind: Kind,
+    shells: HashSet<String>,
+    subagents: HashSet<String>,
+}
+
+fn live() -> &'static Mutex<HashMap<i64, LiveSession>> {
+    static LIVE: OnceLock<Mutex<HashMap<i64, LiveSession>>> = OnceLock::new();
     LIVE.get_or_init(Default::default)
+}
+
+/// 终端记录未必包含对话协议的后台回执。只在当前宿主的生命周期内按日志条目去重，
+/// 会话退出即清空。Claude 已按 Stop 清单对账，不能再用较早的日志覆盖清单。
+pub(crate) fn track_background(sid: i64, item_id: &str, tool: meowo_protocol::ipc::ToolKind, running: bool) {
+    use meowo_protocol::ipc::ToolKind;
+    let Ok(mut live) = live().lock() else { return };
+    let Some(session) = live.get_mut(&sid) else { return };
+    let items = match (tool, session.kind) {
+        // ACP 的异步委派由磁盘对账收尾，不能让早期日志盖住已结算的结果。
+        (ToolKind::Agent, Kind::KimiKap) => &mut session.subagents,
+        (ToolKind::Run, Kind::Codex | Kind::KimiKap) => &mut session.shells,
+        _ => return,
+    };
+    if running {
+        items.insert(item_id.to_owned());
+    } else {
+        items.remove(item_id);
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct BackgroundCounts {
+    pub shells: u32,
+    pub subagents: u32,
+}
+
+impl BackgroundCounts {
+    pub(crate) fn busy(&self) -> bool {
+        self.shells > 0 || self.subagents > 0
+    }
+
+    /// 转录记录与对话日志可能描述同一项活动，不能相加。
+    pub(crate) fn merge(&self, shells: &mut u32, subagents: &mut u32) {
+        *shells = (*shells).max(self.shells);
+        *subagents = (*subagents).max(self.subagents);
+    }
+}
+
+pub(crate) fn background_counts(sid: i64) -> BackgroundCounts {
+    live().lock().ok().and_then(|all| all.get(&sid).map(|s| BackgroundCounts {
+        shells: s.shells.len() as u32,
+        subagents: s.subagents.len() as u32,
+    })).unwrap_or_default()
+}
+
+/// 分页首屏只按当前存活的任务补取日志，不扫描历次回合里的工具输出。
+pub(crate) fn background_ids(sid: i64) -> Vec<String> {
+    let Ok(live) = live().lock() else { return Vec::new() };
+    let Some(session) = live.get(&sid) else { return Vec::new() };
+    session.shells.iter().chain(&session.subagents).cloned().collect()
 }
 
 /// 宿主把进程登记进自己的会话表时调：之后发消息、停止、中断按这里找适配器。
 pub(crate) fn bind(sid: i64, kind: Kind) {
     if let Ok(mut live) = live().lock() {
-        live.insert(sid, kind);
+        live.insert(sid, LiveSession { kind, shells: HashSet::new(), subagents: HashSet::new() });
     }
 }
 
@@ -595,7 +667,7 @@ pub(crate) fn bind(sid: i64, kind: Kind) {
 pub(crate) fn unbind(sid: i64, kind: Kind) {
     if let Ok(mut live) = live().lock() {
         // 同一会话行可能已被新进程顶替成别的种类（恢复时换了协议），不误删。
-        if live.get(&sid) == Some(&kind) {
+        if live.get(&sid).map(|s| s.kind) == Some(kind) {
             live.remove(&sid);
         }
     }
@@ -608,7 +680,7 @@ pub(crate) fn live_ids() -> Vec<i64> {
 
 /// 正在跑的对话会话的适配器。
 pub(crate) fn of(sid: i64) -> Option<&'static dyn ChatAdapter> {
-    let kind = *live().lock().ok()?.get(&sid)?;
+    let kind = live().lock().ok()?.get(&sid)?.kind;
     Some(by_kind(kind))
 }
 

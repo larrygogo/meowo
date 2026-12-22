@@ -56,6 +56,9 @@ impl Host {
 
     fn queue(&mut self, sid: i64, item_id: String, turn_id: Option<String>, mut body: JournalBody) {
         crate::mcp_receipts::upgrade_journal_body(sid, &mut body);
+        if let JournalBody::ToolCall { tool_kind: kind @ (ToolKind::Run | ToolKind::Agent), state, background, .. } = &body {
+            crate::acp::adapter::track_background(sid, &item_id, *kind, *background && *state == JournalToolState::Running);
+        }
         if let JournalBody::Turn { turn_id: id, state, .. } = &body {
             if *state == meowo_protocol::journal::JournalTurnState::Running {
                 self.open_turns.insert(sid, id.clone());
@@ -315,7 +318,7 @@ fn missing_turns(
         return Ok(Vec::new());
     }
     let rows = store.turns_before(sid, min_ord).map_err(|e| e.to_string())?;
-    Ok(rows
+    let mut context: Vec<_> = rows
         .iter()
         .filter_map(to_item)
         .filter(|item| match &item.body {
@@ -327,7 +330,22 @@ fn missing_turns(
             }
             _ => false,
         })
-        .collect())
+        .collect();
+    // turns 是不参与分页下沿计算的上下文。跨回合后台任务可能比窗口里最早一条还早，
+    // 切回会话时仍要在停靠栏显示。只按宿主记着的主键取，拒绝已结束或陈旧的状态。
+    if include_running {
+        for id in crate::acp::adapter::background_ids(sid) {
+            let Ok(row) = store.row(sid, &id) else { continue };
+            if row.ord >= min_ord {
+                continue;
+            }
+            let Some(item) = to_item(&row) else { continue };
+            if matches!(item.body, JournalBody::ToolCall { state: JournalToolState::Running, background: true, .. }) {
+                context.push(item);
+            }
+        }
+    }
+    Ok(context)
 }
 
 fn page_in(store: &JournalStore, sid: i64, before: Option<i64>, limit: usize) -> Result<JournalBatch, String> {
@@ -972,6 +990,50 @@ pub(crate) fn request_kind(body: &JournalBody) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn live_commands_follow_item_identity_and_host_lifetime() {
+        use crate::acp::adapter::{background_counts, bind, unbind, Kind};
+        let busy_shells = |id| background_counts(id).shells;
+        use JournalToolState::{Completed, Failed, Interrupted, Running};
+        let sid = -94539;
+        let mut host = Host::default();
+        let mut put = |id: &str, tool_kind, state, background| {
+            host.queue(sid, id.into(), None, JournalBody::ToolCall {
+                name: "shell".into(), tool_kind, detail: None, title: "cmd".into(), input: None,
+                output: None, state, exit_code: None, background, subagent: None,
+            });
+        };
+        bind(sid, Kind::Codex);
+        put("fg", ToolKind::Run, Running, false);
+        put("agent", ToolKind::Agent, Running, true);
+        assert_eq!(busy_shells(sid), 0);
+        for id in ["a", "a", "b", "c", "d"] {
+            put(id, ToolKind::Run, Running, true);
+        }
+        assert_eq!(busy_shells(sid), 4);
+        assert_eq!(busy_shells(sid - 1), 0);
+        for (id, state) in [("a", Completed), ("b", Failed), ("c", Interrupted)] {
+            put(id, ToolKind::Run, state, false);
+        }
+        unbind(sid, Kind::Claude);
+        assert_eq!(busy_shells(sid), 1);
+        unbind(sid, Kind::Codex);
+        put("late", ToolKind::Run, Running, true);
+        assert_eq!(busy_shells(sid), 0);
+        bind(sid, Kind::Codex);
+        assert_eq!(busy_shells(sid), 0);
+        unbind(sid, Kind::Codex);
+        bind(sid, Kind::KimiKap);
+        put("agent", ToolKind::Agent, Running, true);
+        put("agent", ToolKind::Agent, Running, true);
+        let counts = background_counts(sid);
+        assert!(counts.busy());
+        assert_eq!((counts.subagents, counts.shells), (1, 0));
+        put("agent", ToolKind::Agent, Completed, false);
+        assert!(!background_counts(sid).busy());
+        unbind(sid, Kind::KimiKap);
+    }
+
     /// 对话模式写进库的工具输出带着 CLI 另存截图的路径（2026-12-08 kimi-cu 截图实测，已写进库的旧条目
     /// 也是这样）：读出时这一行改成普通文字，前端不会拿它去加载；指向 Meowo 图片目录的引用行原样保留。
     #[test]
@@ -1254,6 +1316,36 @@ mod tests {
 
     /// 长回合超过一页时，首屏尾部页的 `items` 里不含回合行，`turns` 必须补回该回合的回合行，
     /// 并且 `items` 的起始 `ord` 保持分页下沿不变（不把回合行混进 items 破坏向上翻页）。
+    #[test]
+    fn live_background_is_pinned_across_long_pages_without_moving_the_floor() {
+        use crate::acp::adapter::{bind, unbind, Kind};
+        for (sid, kind) in [(-4021, Kind::Codex), (-4022, Kind::KimiKap)] {
+            bind(sid, kind);
+            let mut host = Host { store: Some(JournalStore::open_in_memory().unwrap()), ..Host::default() };
+            let command = |state, background| JournalBody::ToolCall {
+                name: "shell".into(), tool_kind: ToolKind::Run, detail: None, title: "cmd".into(),
+                input: None, output: None, state, exit_code: None, background, subagent: None,
+            };
+            host.queue(sid, "long".into(), Some("previous".into()), command(JournalToolState::Running, true));
+            for i in 0..=PAGE_ITEMS {
+                host.queue(sid, format!("n{i}"), Some("next".into()), command(JournalToolState::Completed, false));
+            }
+            host.flush_session(sid).unwrap();
+            let store = host.store().unwrap();
+            let first = page_in(store, sid, None, PAGE_ITEMS).unwrap();
+            assert_eq!(first.items.len(), PAGE_ITEMS);
+            assert_eq!(first.items[0].id, "n1");
+            assert_eq!(first.turns.iter().filter(|t| t.id == "long").count(), 1);
+            let earlier = page_in(store, sid, Some(first.items[0].ord), PAGE_ITEMS).unwrap();
+            assert_eq!(earlier.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["long", "n0"]);
+            assert!(earlier.turns.is_empty());
+            host.queue(sid, "long".into(), None, command(JournalToolState::Failed, false));
+            host.flush_session(sid).unwrap();
+            assert!(page_in(host.store().unwrap(), sid, None, PAGE_ITEMS).unwrap().turns.is_empty());
+            unbind(sid, kind);
+        }
+    }
+
     #[test]
     fn page_carries_cropped_turn_rows_without_shifting_floor() {
         use meowo_protocol::journal::JournalTurnState;

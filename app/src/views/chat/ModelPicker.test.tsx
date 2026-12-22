@@ -43,6 +43,20 @@ describe("ModelPicker 模型市场", () => {
     expect(screen.getByText(zh.chat.modelSearchEmpty)).toBeTruthy();
   });
 
+  it("支持跨字段搜索和方向键选中，保留模型的原始标识", () => {
+    const props = renderPicker({ items: [
+      { id: "gpt-5-5", label: "GPT 5.5", provider: "OpenAI" },
+      { id: "gpt-5.5-mini", label: "GPT 5.5 Mini", provider: "OpenAI" },
+      ...ITEMS,
+    ] });
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "openai GPT5.5" } });
+    expect(screen.getAllByRole("menuitem")).toHaveLength(2);
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(props.onSelect).toHaveBeenCalledExactlyOnceWith("gpt-5.5-mini");
+  });
+
   it("收藏独立触发、写入本地并在重开后保留", () => {
     const props = renderPicker();
     const sonnetRow = screen.getByRole("menuitem", { name: "Sonnet" }).parentElement!;

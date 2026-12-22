@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { act, cleanup, render } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { useEffect, useRef } from "react";
 import type { ChatItem } from "../../api";
 import { unseenKind, useStickToBottom } from "./useStickToBottom";
@@ -69,6 +69,72 @@ describe("useStickToBottom", () => {
 
     expect(scroll.scrollTop).toBe(480);
     expect(view.getByRole("button").textContent).toBe("回到最新 1");
+  });
+
+  it("连续小幅上滚时，运行条刷新和新消息都不会把前几步拉回去，滚回末尾后继续跟随", async () => {
+    const view = render(<Harness items={[say("a1")]} />);
+    const scroll = view.getByTestId("scroll");
+    geometry(scroll, { scrollHeight: 1000, clientHeight: 400, scrollTop: 600 });
+    fireEvent.scroll(scroll);
+    // Chromium 实测：每次只上滚 20px，下一次运行条转圈的文本变化就把 580 写回 600。
+    for (const top of [580, 560]) {
+      fireEvent.wheel(scroll, { deltaY: -20 });
+      scroll.scrollTop -= 20;
+      fireEvent.scroll(scroll);
+      view.getByTestId("inner").textContent = String(top);
+      await act(async () => { await Promise.resolve(); await new Promise(requestAnimationFrame); });
+      expect(scroll.scrollTop).toBe(top);
+    }
+
+    geometry(scroll, { scrollHeight: 1100, clientHeight: 400 });
+    view.rerender(<Harness items={[say("a1"), say("a2")]} />);
+    expect(scroll.scrollTop).toBe(560);
+    expect(view.getByRole("button").textContent).toBe("回到最新 1");
+
+    scroll.scrollTop = 699.5;
+    fireEvent.scroll(scroll);
+    geometry(scroll, { scrollHeight: 1200, clientHeight: 400 });
+    view.rerender(<Harness items={[say("a1"), say("a2"), say("a3")]} />);
+    expect(scroll.scrollTop).toBe(1200);
+    expect(view.queryByRole("button")).toBeNull();
+  });
+
+  it("上滚再等量滚回，按钮收起后刚好到底，即使没有第二次 scroll 也恢复跟随", () => {
+    const view = render(<Harness items={[say("a1")]} />);
+    const scroll = view.getByTestId("scroll");
+    geometry(scroll, { scrollHeight: 1000, clientHeight: 400, scrollTop: 600 });
+    // Chromium 实测：悬浮钮参与排版，滚回原位时量到距底 28px，收起后才是 0。
+    Object.defineProperty(scroll, "scrollHeight", { get: () => scroll.querySelector("button") ? 1028 : 1000 });
+    fireEvent.scroll(scroll);
+    scroll.scrollTop -= 120;
+    fireEvent.scroll(scroll);
+    expect(scroll.scrollHeight).toBe(1028);
+    scroll.scrollTop += 120;
+    fireEvent.scroll(scroll);
+    expect(scroll.scrollHeight).toBe(1000);
+    expect(api.followRef.current).toBe(true);
+  });
+
+  it("触摸小幅上滑，惯性结束时仍保留阅读位置", () => {
+    vi.useFakeTimers();
+    try {
+      const view = render(<Harness items={[say("a1")]} />);
+      const scroll = view.getByTestId("scroll");
+      geometry(scroll, { scrollHeight: 1000, clientHeight: 400, scrollTop: 600 });
+      fireEvent.scroll(scroll);
+      fireEvent.touchStart(scroll);
+      scroll.scrollTop = 575;
+      fireEvent.scroll(scroll);
+      fireEvent.touchEnd(scroll);
+      act(() => { vi.advanceTimersByTime(250); });
+      expect(api.touchingRef.current).toBe(false);
+      geometry(scroll, { scrollHeight: 1100, clientHeight: 400 });
+      view.rerender(<Harness items={[say("a1"), say("a2")]} />);
+      expect(scroll.scrollTop).toBe(575);
+      expect(view.getByRole("button").textContent).toBe("回到最新 1");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("贴底时 Ctrl/⌘+向上滚轮（调字号）：主区没滚，不释放跟随，字号变大后照旧吸底", () => {

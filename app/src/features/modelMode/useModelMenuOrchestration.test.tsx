@@ -11,6 +11,9 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
 import type { AgentDescriptor, ChatHistory, ChatUi } from "../../api";
 import { zh } from "../../i18n/zh";
+import { descriptors } from "../../test/agents";
+import { appConfirm } from "../../confirm";
+vi.mock("../../confirm", () => ({ appConfirm: vi.fn() }));
 import type { TerminalAttention, TerminalAttentionOption } from "../../terminalAttention";
 import { useSessionScope } from "../../views/chat/sessionScope";
 import {
@@ -35,7 +38,7 @@ const option = (label: string, input: string): TerminalAttentionOption => ({ lab
 /** 跑掉排着的微任务（sendText、清单读取的 then）。 */
 const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
 
-function setup(chatUi: ChatUi) {
+function setup(chatUi: ChatUi, agents: AgentDescriptor[] = []) {
   const calls = {
     sendText: vi.fn(async (_content: string) => true),
     setSendError: vi.fn(),
@@ -55,7 +58,7 @@ function setup(chatUi: ChatUi) {
       learnModelLabelsRef: refs.learnModelLabelsRef,
     });
     const data = useModelModeData({
-      sessionId: SESSION, history, chatUi, provider: "kimi", agentsForOptions: [] as AgentDescriptor[], currentAgentDescriptor: null,
+      sessionId: SESSION, history, chatUi, provider: "kimi", agentsForOptions: agents, currentAgentDescriptor: agents.find((a) => a.id === "kimi") ?? null,
       permissionOption: null, menuWatchUntil: menus.menuWatchUntil, setUnreachableModes: menus.setUnreachableModes, beforePlanRef: menus.beforePlanRef,
     });
     const [monitorNeeded, setTerminalMonitorNeeded] = useState(false);
@@ -88,6 +91,45 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+});
+
+it("同一 Agent 换账号沿用会话，取消、忙碌、切换失败都不另开会话", async () => {
+  const { result, calls } = setup(MENU_UI, descriptors(["kimi"]));
+  await flush();
+  const from = { id: null, relay: false };
+  const source = { id: "work", relay: true };
+  const choice = { provider: "kimi", account: "中转 · 团队", from, source, model: "k3", label: "K3", models: [] };
+  const pick = result.current.menu.modelSelect.switcher!.pick;
+  const requests = () => invoke.mock.calls.filter(([cmd]) => cmd === "switch_session_source");
+  vi.mocked(appConfirm).mockResolvedValueOnce(false).mockResolvedValue(true);
+  await act(async () => { await pick(choice); });
+  expect(requests()).toHaveLength(0);
+  result.current.toneRef.current = "running";
+  await act(async () => { await pick(choice); });
+  expect(requests()).toHaveLength(0);
+  result.current.toneRef.current = "idle";
+  await act(async () => { await pick(choice); });
+  expect(requests()).toEqual([["switch_session_source", { sessionId: SESSION, provider: "kimi", from, source, model: "k3" }]]);
+  invoke.mockRejectedValueOnce("settings/model_source_unavailable");
+  await act(async () => { await pick(choice); });
+  expect(calls.setSendError).toHaveBeenCalledWith(expect.stringContaining("账号"));
+  expect(calls.startProviderCopy).not.toHaveBeenCalled();
+  expect(calls.request).not.toHaveBeenCalled();
+});
+
+it("复制记录前确认目标账号，取消不交接，确认才传递模型和账号", async () => {
+  const agents = descriptors(["kimi", "codex"]);
+  const { result, calls } = setup(MENU_UI, agents);
+  await flush();
+  const choice = { provider: "codex", account: "中转 · 团队", source: { id: "work", relay: true }, model: "shared", label: "Shared", models: [] };
+  const pick = result.current.menu.modelSelect.switcher!.pick;
+  vi.mocked(appConfirm).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  await act(async () => { await pick(choice); });
+  expect(appConfirm).toHaveBeenCalledWith(expect.stringContaining("团队"), expect.anything());
+  expect(calls.startProviderCopy).not.toHaveBeenCalled();
+  await act(async () => { await pick(choice); });
+  expect(calls.startProviderCopy).toHaveBeenCalledExactlyOnceWith(agents.find((a) => a.id === "codex"), "shared", choice.source);
+  expect(calls.request).not.toHaveBeenCalled();
 });
 
 describe("经 CLI 菜单选模型（菜单型 CLI）", () => {

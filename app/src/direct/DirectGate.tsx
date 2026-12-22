@@ -10,7 +10,9 @@ export function DirectGate({ children, onReady }: { children: ReactNode; onReady
   const [link, setLink] = useState("");
   const [started, setStarted] = useState(restoringDirect);
   const ready = state === "connected";
-  const resuming = started && state === "connecting";
+  const keepShell = started && state !== "empty";
+  const resuming = keepShell && state === "connecting";
+  const reconnectFailed = keepShell && state === "failed";
   const diagnostic = state === "failed" ? directDiagnostic() : undefined;
   useEffect(() => {
     if (ready) {
@@ -21,10 +23,13 @@ export function DirectGate({ children, onReady }: { children: ReactNode; onReady
   const pairing = directKeyFromLink(link.trim(), location.origin);
   // 断线重试保留已挂载的对话和输入草稿，主动更换配对时才清空。
   return <>
-    {(ready || started) && state !== "empty" && <div className="direct-shell"
-      ref={el => { el?.toggleAttribute("inert", !ready); }}>{children}</div>}
+    {keepShell && <div className="direct-shell">{children}</div>}
     {resuming && <div className="direct-resuming" role="status" aria-label={t.remote.gateConnecting} />}
-    {!ready && !resuming && <div className="remote-gate direct-gate">
+    {reconnectFailed && <div className="direct-reconnect" role="alert">
+      <span>{t.remote[directFailure()]}</span>
+      <button type="button" onClick={() => connectDirect()}>{t.settings.retry}</button>
+    </div>}
+    {(!started || state === "empty") && <div className="remote-gate direct-gate">
       <div className="remote-gate-card">
         <div className="remote-gate-brand">
           <img src={logoUrl} width="42" height="42" alt="" />

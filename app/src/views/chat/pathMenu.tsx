@@ -11,6 +11,8 @@ import { Icon } from "../../icons/Icon";
 import { icAt, icCode, icCopy } from "../../icons/glyphs.chat";
 import { icFolderOpen, icMore, icExternal } from "../../icons/glyphs";
 import { icAppWindow } from "../../icons/glyphs.scm";
+import { extKeyOf } from "./filePreview";
+export { extKeyOf } from "./filePreview";
 
 /** cwd + rel 拼绝对路径（复制路径用）：cwd 是本机形态，Windows 下 rel 的正斜杠翻成反斜杠。 */
 export function joinAbsPath(cwd: string, rel: string): string {
@@ -18,13 +20,6 @@ export function joinAbsPath(cwd: string, rel: string): string {
   if (!rel) return base || cwd;
   const windows = cwd.includes("\\") || /^[A-Za-z]:/.test(cwd);
   return windows ? `${base}\\${rel.replace(/\//g, "\\")}` : `${base}/${rel}`;
-}
-
-/** rel 路径的小写扩展名（无扩展名/点文件返回空串），打开方式清单按它缓存。 */
-export function extKeyOf(rel: string): string {
-  const base = rel.split("/").pop() ?? "";
-  const dot = base.lastIndexOf(".");
-  return dot > 0 ? base.slice(dot + 1).toLowerCase() : "";
 }
 
 /** 打开方式清单按扩展名跨组件缓存：同类型文件共用一份，右键/切文件不重复枚举。 */
@@ -116,7 +111,8 @@ export function buildPathMenuItems(
 
 /** 树行/结果行右键菜单：按需拉该文件类型的打开方式清单（目录不拉——只有
  *  复制/定位/系统默认三项）；清单异步到位后条目就地补齐（有扩展名缓存，通常瞬时）。 */
-export function PathContextMenu({ cwd, rel, isDir, x, y, onClose }: {
+export function PathContextMenu({ cwd, rel, isDir, x, y, onClose, extraItems = [] }: {
+  extraItems?: (PathMenuItem | "sep")[];
   cwd: string;
   rel: string;
   isDir: boolean;
@@ -127,7 +123,7 @@ export function PathContextMenu({ cwd, rel, isDir, x, y, onClose }: {
   const t = useT();
   const openers = useFileOpeners(cwd, isDir ? null : rel);
   const mention = useContext(PathMentionContext);
-  return <PathMenu x={x} y={y} items={buildPathMenuItems(cwd, rel, openers, t, mention)} onClose={onClose} />;
+  return <PathMenu x={x} y={y} items={[...extraItems, ...buildPathMenuItems(cwd, rel, openers, t, mention)]} onClose={onClose} />;
 }
 
 /** 树行悬停时右端的「…」：和右键同一份路径菜单，照 Kimi Code 的文件树（不知道能右键的人也找得到）。 */

@@ -49,7 +49,8 @@ it.each(links)("右键菜单复制完整网址，按所选方式打开 %s", asyn
   await screen.findByRole("button", { name: "在系统浏览器打开" });
   expect(fireEvent.contextMenu(link)).toBe(false);
   expect(screen.queryByRole("button", { name: "在系统浏览器打开" })).toBeNull();
-  fireEvent.click(screen.getByRole("menuitem", { name: "复制" }));
+  expect(link.querySelector('[data-link-kind="web"] svg[aria-hidden="true"]')).toBeTruthy();
+  fireEvent.click(screen.getByRole("menuitem", { name: "复制链接地址" }));
   expect(copy).toHaveBeenCalledWith(url);
   expect(screen.queryByRole("menu")).toBeNull();
   expect(panel).not.toHaveBeenCalled();

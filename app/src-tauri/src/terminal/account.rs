@@ -4,10 +4,9 @@
 
 use super::*;
 
-/// 声明了跨账号迁移的 agent 用**当前活跃账号**恢复（恢复前会把会话资料同步过去）；
-/// 其余沿用该会话原先所属的账号。判据取自插件声明，不认识任何具体 agent。
+/// 恢复、切号重启和前端询问共用插件声明，避免重启后又落回原账号。
 pub(super) fn supports_cross_account_resume(provider: Option<&str>) -> bool {
-    meowo_agent::resolve(provider).is_some_and(|agent| agent.cross_account_session().is_some())
+    meowo_agent::resolve(provider).is_some_and(|agent| agent.supports_cross_account_resume())
 }
 
 /// 恢复会话的账号推导。唯一的生产调用方曾是 macOS 聚焦回退的 `launch_env_for_session`——
@@ -197,19 +196,35 @@ pub(super) fn fallback_profile_when_transcript_missing(
 /// 只复制 session 级数据（按插件声明的规格），绝不复制 credentials/settings/plugins。
 /// 源文件保留，因此之后切回任意账号仍可按最新副本继续。
 ///
-/// 未声明跨账号迁移的 agent 直接返回会话原账号，不做任何搬运。
+/// 共用会话库时只换启动账号，未声明支持跨账号恢复时保留原账号。
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-pub(super) fn prepare_session_for_active_profile(
+pub(crate) fn prepare_session_for_active_profile(
     provider: &str,
     session_id: &str,
 ) -> Result<Option<String>, String> {
     let Some(agent) = meowo_agent::resolve(Some(provider)) else {
         return Ok(profile_of_session(session_id));
     };
-    let Some(spec) = agent.cross_account_session() else {
+    if let Some(profile) = crate::model_sources::pinned_profile(agent, session_id)? {
+        return Ok(profile);
+    }
+    if !agent.supports_cross_account_resume() {
         return Ok(profile_of_session(session_id));
+    }
+    prepare_session_for_profile(agent, session_id, crate::profile::active_id(provider))
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(super) fn prepare_session_for_profile(
+    agent: &'static dyn meowo_agent::AgentPlugin,
+    session_id: &str,
+    target_profile: Option<String>,
+) -> Result<Option<String>, String> {
+    let provider = agent.id().as_str();
+    let Some(spec) = agent.cross_account_session() else {
+        // 共用会话库，无需查找或同步文件。None 就是切回默认登录，不能回退到原中转。
+        return Ok(target_profile);
     };
-    let target_profile = crate::profile::active_id(provider);
     // 先对齐目标账号的共享目录（如把 `projects/` 链回 `~/.claude/projects`），再查/同步会话文件：
     // 否则新账号或未对齐账号下查不到历史、或 `sync_session_files` 跑在 `sync_shared` 之前。
     if let Some(id) = target_profile.as_deref() {
@@ -219,12 +234,12 @@ pub(super) fn prepare_session_for_active_profile(
     // 用户自设该 agent 的 config-home（插件本就当一等配置支持）或 transcript 被清理策略
     // 删掉时都查不到，而 agent 自己的 resume 找得到会话。若目标账号已与默认共享历史目录，
     // 直接按目标账号恢复；未共享时退回该会话记录的账号原样恢复。
-    let Some(source) = agent
+    let sources = agent
         .telemetry()
         .and_then(|cap| cap.transcript())
-        // 只给 session_id：hook 路径与 cwd 都不在手边，交给该 agent 的全局查找。
-        .and_then(|spec| spec.resolve_transcript_path(None, None, session_id))
-    else {
+        .map(|transcript| transcript.resume_files(session_id))
+        .unwrap_or_default();
+    if sources.is_empty() {
         let shares_history = crate::profile::shares_history_with_default(
             agent.id().as_str(),
             target_profile.as_deref(),
@@ -234,15 +249,68 @@ pub(super) fn prepare_session_for_active_profile(
             profile_of_session(session_id),
             shares_history,
         ));
-    };
+    }
     let target_root = crate::profile::data_dir(provider, target_profile.as_deref())
         .ok_or("无法定位当前账号目录")?;
-    sync_session_files(spec, &source, &target_root, session_id)?;
+    for source in sources {
+        sync_session_files(spec, &source, &target_root, session_id)?;
+    }
     Ok(target_profile)
 }
 
+/// 切到另一套 API 或切回登录账号时，旧模型会覆盖目标账号的默认值。
+/// 先只调整本次启动参数，接上后再清理存档，免得恢复失败时丢掉旧账号的选择。
+pub(super) fn prepare_resume_model(
+    agent: &'static dyn meowo_agent::AgentPlugin,
+    source: Option<&str>,
+    target: Option<&str>,
+    cwd: Option<&std::path::Path>,
+    selections: &mut std::collections::HashMap<String, String>,
+) -> Option<String> {
+    if source == target || !selections.contains_key("model") {
+        return None;
+    }
+    let api = |id: &str| crate::profile::api_of(agent.id().as_str(), id);
+    let source_api = source.and_then(api);
+    let target_api = target.and_then(api);
+    filter_resume_model(agent, selections, source_api.as_ref(), target_api.as_ref(), |model| {
+        if meowo_agent::declared_model(agent, model) {
+            return true;
+        }
+        let env = crate::profile::env_of(agent.id(), target);
+        let catalog = crate::session_settings::catalog_for(agent, &env, cwd);
+        meowo_agent::model_id_allowed(model, &catalog)
+    })
+}
+
+fn filter_resume_model(
+    agent: &dyn meowo_agent::AgentPlugin,
+    selections: &mut std::collections::HashMap<String, String>,
+    source_api: Option<&crate::relay::ProfileApi>,
+    target_api: Option<&crate::relay::ProfileApi>,
+    official_supports: impl FnOnce(&str) -> bool,
+) -> Option<String> {
+    let model = selections.get("model")?;
+    let compatible = match target_api {
+        Some(api) => {
+            // 存档里是会话选项，账号里是中转的原始型号。用启动时同一套映射校验。
+            let offered: Vec<_> = std::iter::once(api.model.trim())
+                .chain(api.models.iter().map(|item| item.id.as_str()))
+                .filter(|id| !id.is_empty())
+                .collect();
+            offered.is_empty()
+                || offered.iter().any(|id| agent.profile_model_id(id) == *model)
+                || agent.relay().is_some_and(|cap| {
+                    cap.profile_variant(model, selections.get("effort").map(String::as_str), &offered).is_some()
+                })
+        }
+        None => source_api.is_none() || official_supports(model),
+    };
+    if compatible { None } else { selections.remove("model") }
+}
+
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-pub(super) fn record_resumed_profile(session_id: &str, profile: Option<&str>) {
+pub(super) fn record_resumed_profile(session_id: &str, profile: Option<&str>, stale_model: Option<&str>) {
     let Ok(store) = open_store(&db_path()) else {
         return;
     };
@@ -250,11 +318,73 @@ pub(super) fn record_resumed_profile(session_id: &str, profile: Option<&str>) {
         return;
     };
     let _ = store.set_session_profile(id, profile);
+    if let Some(model) = stale_model {
+        let _ = store.clear_launch_model_if(id, model);
+    }
 }
 
 #[cfg(all(test, any(target_os = "windows", target_os = "macos")))]
 mod cross_account_resume_tests {
     use super::sync_session_files;
+
+    #[test]
+    fn relay_review_switch_account_accepts_qualified_and_grouped_models() {
+        for (provider, selected, offered) in [
+            ("antigravity", "gemini-4-neon", vec!["gemini-4-neon-high", "gemini-4-neon-low"]),
+            ("opencode", "meowo-relay/openai/gpt-5.5", vec!["openai/gpt-5.5"]),
+        ] {
+            let api = crate::relay::ProfileApi {
+                models: offered.into_iter().map(|id| meowo_agent::RelayModel::new(id, id)).collect(),
+                ..Default::default()
+            };
+            let mut picks = std::collections::HashMap::from([
+                ("model".into(), selected.to_owned()),
+                ("effort".into(), "low".into()),
+            ]);
+            let agent = meowo_agent::by_id(provider).unwrap();
+            let dropped = super::filter_resume_model(agent, &mut picks, None, Some(&api), |_| false);
+            assert_eq!(dropped, None, "{provider}");
+        }
+    }
+
+    #[test]
+    fn switching_api_accounts_replays_only_compatible_models() {
+        let api = crate::relay::ProfileApi {
+            model: "api-default".into(),
+            models: vec![meowo_agent::RelayModel::new("shared", "shared")],
+            ..Default::default()
+        };
+        let check = |from, to, model: &str| {
+            let mut selections = std::collections::HashMap::from([
+                ("model".into(), model.to_string()),
+                ("permission".into(), "ask".into()),
+            ]);
+            let agent = meowo_agent::by_id("codex").unwrap();
+            let removed = super::filter_resume_model(agent, &mut selections, from, to, |id| id == "shared");
+            assert_eq!(selections["permission"], "ask");
+            assert_eq!(removed.is_some(), !selections.contains_key("model"));
+            removed
+        };
+        assert_eq!(check(None, Some(&api), "official").as_deref(), Some("official"));
+        assert_eq!(check(Some(&api), None, "api-default").as_deref(), Some("api-default"));
+        assert_eq!(check(None, Some(&api), "shared"), None);
+        assert_eq!(check(Some(&api), None, "shared"), None);
+        assert_eq!(check(None, None, "official"), None);
+        assert_eq!(check(None, Some(&api), "api-default"), None);
+    }
+
+    #[test]
+    fn clearing_a_stale_model_keeps_concurrent_edits() {
+        let store = meowo_store::Store::open_in_memory().unwrap();
+        let pid = store.upsert_project_by_root("C:/root", "root", 100).unwrap();
+        let (sid, _) = store.start_session(pid, "test", 100).unwrap();
+        let args = r#"{"model":"new","permission":"ask"}"#;
+        store.set_session_launch_args(sid, args).unwrap();
+        store.clear_launch_model_if(sid, "old").unwrap();
+        assert_eq!(store.session_launch_args(sid).unwrap().as_deref(), Some(args));
+        store.clear_launch_model_if(sid, "new").unwrap();
+        assert_eq!(store.session_launch_args(sid).unwrap().as_deref(), Some(r#"{"permission":"ask"}"#));
+    }
 
     /// 目标账号上接着写过的副本比源新：再从旧副本同步过去不能盖掉它（否则那段对话就丢了）。
     /// 源比目标新时照常复制。
@@ -470,16 +600,14 @@ mod session_profile_tests {
         assert!(error.contains("无法恢复"));
     }
 
-    /// 判据是插件有没有声明跨账号迁移，**不是** agent 身份：声明了的（claude/codex/kimi，
-    /// 各自的实测出处在插件里）按当前活跃账号恢复，没声明的（opencode：会话存储没取证过）
-    /// 沿用会话原先所属的账号。
+    /// 共享会话库和可同步会话文件的插件均按当前账号恢复，独立且不能迁移的保留原账号。
     #[test]
     fn agents_that_can_move_sessions_resume_on_the_active_account() {
-        for provider in ["claude", "codex", "kimi"] {
+        for provider in ["claude", "codex", "kimi", "antigravity"] {
             assert_eq!(
                 resume_profile(Some(provider), None, Some("work".into())).as_deref(),
                 Some("work"),
-                "{provider} 声明了跨账号迁移，该按活跃账号恢复"
+                "{provider} 支持跨账号恢复，该按活跃账号恢复"
             );
             // 切回默认账号必须得到明确的 None，不能又回落到会话之前所属的 profile。
             assert_eq!(
@@ -912,7 +1040,7 @@ pub(crate) async fn sessions_off_active_profile_count(
 /// 于是「不弹确认、也不重启」，账号切了会话却还挂在旧账号上。
 ///
 /// 三道收窄，每道都是为了不白杀用户的进程：
-/// - **只对声明了跨账号迁移的 agent 生效**：其余 agent 恢复时仍回到会话原本的账号
+/// - **只对声明了跨账号恢复的 agent 生效**：其余 agent 恢复时仍回到会话原本的账号
 ///   （`prepare_resume_launch` 算出的 target_profile 恒等于原账号），重启只是白跑一趟，
 ///   还把正在生成的回答丢了；
 /// - **只动本进程托管的会话**：外部终端里的进程不归我们管（用户得先接管）；
@@ -961,7 +1089,7 @@ fn filter_sessions_off_profile(
         else {
             continue;
         };
-        if session_provider != provider {
+        if session_provider != provider || crate::model_sources::stored_source(store, sid)?.is_some() {
             continue;
         }
         if store.session_profile(sid).map_err(|e| e.to_string())?.as_deref() == target {

@@ -3,7 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   confirmStopSession, copySessionToProvider, forkChatSession, forkSession, getLiveSessionsPage, historyTone,
   renameSession as renameSessionCmd, setArchived as setArchivedCmd,
-  type AgentDescriptor, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type PullRequestDto, type SessionTone,
+  type AgentDescriptor, type AgentId, type ChatHistory, type ChatItem, type ChatUi, type PullRequestDto, type SessionTone, type ModelSource,
 } from "../../api";
 import { confirmMarkDone, markDoneEndsWork, useSessionActions } from "../../hooks/useSessionActions";
 import type { useT } from "../../i18n";
@@ -193,12 +193,13 @@ export function useSessionTitleActions(deps: SessionTitleActionsDeps) {
   /// 复制到其他引擎（用户要求：转移不如直接复制）：后端导出交接文件并起独立的新会话 →
   /// 本窗切到临时负 id（既有 binding 轮询会把它换成真 id）→ 注入 effect 在新终端就绪后
   /// 发交接提示。原会话不结束也不改，所以不弹确认——想回去点回原会话即可。
-  const startProviderCopy = async (target: AgentDescriptor, model?: string) => {
+  const startProviderCopy = async (target: AgentDescriptor, model?: string, source?: ModelSource) => {
     closeModelMenus();
     setSending(true);
     setSendError("");
     try {
-      const started = await copySessionToProvider(sessionId, target.id, model ? { model } : undefined);
+      const started = source && model ? await copySessionToProvider(sessionId, target.id, { model }, source)
+        : await copySessionToProvider(sessionId, target.id, model ? { model } : undefined);
       abandonFirstPrompt();
       handoffRef.current = { prompt: t.chat.handoffPrompt(started.handoffPath), failMessage: t.chat.handoffInjectFailed, expectProvider: target.id, at: Date.now(), tempId: started.tempId, realId: null };
       resetTo(started.tempId);

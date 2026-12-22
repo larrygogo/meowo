@@ -6,6 +6,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type ReactNode, type SetStateAction } from "react";
 import { COMPACTING_ACTIVITY } from "../../activity";
+import type { ModelSwitcher } from "../../features/modelMode/ModelSources";
 import { agentName as apiAgentName, clearChatContext, continueChatTurn, historyTone, takeoverChatSession, undoChatTurn, type AgentDescriptor, type ChatHistory, type ChatUi, type SessionTone } from "../../api";
 import { formatBackendError } from "../../i18n/errors";
 import { useEarlierSentinel } from "../../features/timeline/useEarlierSentinel";
@@ -30,7 +31,7 @@ import { runningPlaceholder, runningSendMode } from "../chat/sendCopy";
 import { SessionAliveContext, turnActivityOf } from "../chat/toolState";
 import { TranscriptSearch } from "../chat/TranscriptSearch";
 import { useOverlayMetrics } from "../chat/useOverlayMetrics";
-import { ANCHOR_PX, FOLLOW_PX, useStickToBottom } from "../chat/useStickToBottom";
+import { bottomState, useStickToBottom } from "../chat/useStickToBottom";
 import { useDismissKeyboardOnDrag } from "../chat/useDismissKeyboardOnDrag";
 import { NewRowsContext, useNewRowsMarker } from "../chat/newRows";
 import { UserMessageNav } from "../chat/UserMessageNav";
@@ -105,6 +106,7 @@ type Props = {
   permissionButtonRef: MutableRefObject<HTMLButtonElement | null>;
   starred?: { id: string; label: string; detail: string }[];
   onModelMore?: () => void;
+  switcher?: ModelSwitcher;
   onPickOther?: (id: string) => void;
   /** 外壳的模型市场选中了这家的模型：交给这里的设置。 */
   pickModelRef: MutableRefObject<((id: string) => void) | null>;
@@ -129,6 +131,7 @@ export function ChatSessionPage(props: Props) {
   const shown = entries;
   const showsAnything = useMemo(() => journalShowsAnything(entries), [entries]);
   const running = tone === "running" || journal.turnRunning;
+  const switching = props.switcher?.switching === true;
 
   const sessionRef = useRef(sessionId);
   sessionRef.current = sessionId;
@@ -146,6 +149,7 @@ export function ChatSessionPage(props: Props) {
       : null,
   });
   const settings = useChatSettings({
+    switching,
     sessionId, history, setHistory, tone, chatUi, provider, cwd, agents,
     setSendError: (message) => setSendError(message),
     moveTo: props.onReset,
@@ -319,7 +323,7 @@ export function ChatSessionPage(props: Props) {
   const submit = async (interrupt = false) => {
     const sent = { prompt: draft.outgoing, attachments: draft.attachments };
     const bare = sent.prompt.trim();
-    if ((!bare && sent.attachments.length === 0) || send.sending) return;
+    if ((!bare && sent.attachments.length === 0) || send.sending || switching) return;
     if (sendBlocked) { setSendError(sendBlocked); return; }
     if (sent.attachments.length === 0 && slash) {
       // 进程停了（应用重启后）顺手在后台重新打开：模型、思考档这些要它报。/clear、/fork 不等它。
@@ -395,7 +399,7 @@ export function ChatSessionPage(props: Props) {
       const el = scrollRef.current;
       const distance = el ? el.scrollHeight - el.scrollTop : 0;
       // 只有原本贴底时才放宽误差，否则短首屏刚上翻就会被拉回底部。
-      const threshold = followRef.current ? ANCHOR_PX : FOLLOW_PX;
+      const wasFollowing = followRef.current;
       // 跳过一次自动吸底，否则用户会被弹回最新消息；落位后按位置重算吸底状态（同终端会话的做法）。
       followRef.current = false;
       requestAnimationFrame(() => {
@@ -407,9 +411,9 @@ export function ChatSessionPage(props: Props) {
         node.style.scrollBehavior = "auto";
         node.scrollTop = node.scrollHeight - distance;
         node.style.scrollBehavior = behavior;
-        const at = node.scrollHeight - node.scrollTop - node.clientHeight <= threshold;
-        followRef.current = at;
-        setAtBottom(at);
+        const { near, follow } = bottomState(node, wasFollowing, true);
+        followRef.current = follow;
+        setAtBottom(near);
       });
     } catch {
       if (sessionRef.current === sid) setEarlierError(true);
@@ -445,7 +449,8 @@ export function ChatSessionPage(props: Props) {
   const dockLive = useMemo(() => ({ activity: dockActivity, alive: dockAlive }), [dockActivity, dockAlive]);
   const taskUpdateCacheRef = useRef<TaskUpdateCache>(new Map());
   useEffect(() => { taskUpdateCacheRef.current = new Map(); }, [sessionId]);
-  const dockFacts = useMemo(() => journalDockFacts(entries, dockLive, taskUpdateCacheRef.current), [entries, dockLive]);
+  const dockEntries = journal.dockList ?? entries;
+  const dockFacts = useMemo(() => journalDockFacts(dockEntries, dockLive, taskUpdateCacheRef.current), [dockEntries, dockLive]);
 
   // ↑ 取回的历史：自己发过的消息正文（规则见 journalPromptHistory）。
   const userHistory = useMemo(() => journalPromptHistory(entries), [entries]);
@@ -554,7 +559,7 @@ export function ChatSessionPage(props: Props) {
           history={userHistory}
           placeholder={placeholder}
           disabled={gated}
-          sending={send.sending}
+          sending={send.sending || switching}
           canInterrupt={running}
           interrupting={send.interrupting}
           sendBlocked={sendBlocked}
@@ -581,12 +586,13 @@ export function ChatSessionPage(props: Props) {
             tone,
             agentName,
             disabled: gated,
-            sending: send.sending,
+            sending: send.sending || switching,
             phone,
             hasContent: contentCount > 0,
             modelButtonRef: props.modelButtonRef,
             permissionButtonRef: props.permissionButtonRef,
             starred: props.starred,
+            switcher: props.switcher,
             onMore: props.onModelMore,
             onPickOther: props.onPickOther,
             onCompact: chatUi?.compact_command

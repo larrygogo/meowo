@@ -10,6 +10,14 @@
 
 const KEY = "meowo-model-labels";
 
+// 2026-12-19 手机实拍：中转的 1M 版显示为「Claude Fable 5 1[1m]」。只整理显示名，
+// 让实时清单和目录沿用预设的「(1M)」写法，切换和匹配仍用带 [1m] 的原始 id。
+export function withContextLabel<T extends { label: string }>(entry: T): T {
+  if (!/\[1m\]$/i.test(entry.label)) return entry;
+  const name = entry.label.slice(0, -4).trimEnd().replace(/^(Claude \w+ \d+) (\d{1,2})$/, "$1.$2");
+  return { ...entry, label: `${name} (1M)` };
+}
+
 /** 规范化：去掉大小写与所有非字母数字，用于把菜单标签匹配回别名。 */
 const normalize = (text: string): string => text.toLowerCase().replace(/[^a-z0-9]/g, "");
 
@@ -100,12 +108,16 @@ export function currentPresetId<T extends { id: string; label: string }>(presets
 
 function matchPresetId<T extends { id: string; label: string }>(presets: T[], current: string | null | undefined): string | null {
   if (!current) return null;
+  // 同名模型可能来自不同提供商。只有完整 id 能直接指明来源，名字或后缀有歧义时不要随便勾第一项。
+  if (presets.some((preset) => preset.id === current)) return current;
   const wanted = normalize(current);
-  const exact = presets.find((preset) => normalize(preset.label) === wanted || normalize(preset.id) === wanted);
-  if (exact) return exact.id;
+  const exact = presets.filter((preset) => preset.label === current || (wanted &&
+    (normalize(preset.label) === wanted || normalize(preset.id) === wanted)));
+  if (exact.length) return exact.length === 1 ? exact[0].id : null;
+  if (!wanted) return null;
   // 带分组前缀的别名（kimi `反向推理/DeepSeek-V4.1-Flash-1017`）：CLI 报的当前模型只是斜杠后那段。
-  const suffix = presets.find((preset) => preset.id.includes("/") && normalize(preset.id.slice(preset.id.lastIndexOf("/") + 1)) === wanted);
-  if (suffix) return suffix.id;
+  const suffix = presets.filter((preset) => preset.id.includes("/") && normalize(preset.id.slice(preset.id.lastIndexOf("/") + 1)) === wanted);
+  if (suffix.length) return suffix.length === 1 ? suffix[0].id : null;
   let best: T | null = null;
   for (const preset of presets) {
     const id = normalize(preset.id);

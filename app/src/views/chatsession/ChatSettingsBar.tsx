@@ -4,12 +4,14 @@
 
 import { useState, type MutableRefObject } from "react";
 import type { ChatHistory, ChatUi } from "../../api";
+import type { ModelSwitcher } from "../../features/modelMode/ModelSources";
 import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
 import { icChevronDown } from "../../icons/glyphs";
 import { icSparkles } from "../../icons/glyphs.chat";
 import { useMenuPopup } from "../menu";
 import { ChoiceMenu, ChoiceRow } from "../../features/modelMode/ChoiceMenu";
+import { effortLabel } from "../../features/modelMode/EffortChoices";
 import { ContextMeter } from "../chat/ContextMeter";
 import { ModelMenu, ModelLabel } from "../chat/ModelMenu";
 import { modelMenuState, modeMenuAvailability } from "../chat/availability";
@@ -36,6 +38,7 @@ type Props = {
   starred?: { id: string; label: string; detail: string }[];
   onMore?: () => void;
   onPickOther?: (id: string) => void;
+  switcher?: ModelSwitcher;
   /** 发这家声明的压缩命令；不给 = 上下文卡片不出「压缩」按钮。 */
   onCompact?: (() => void) | null;
 };
@@ -44,7 +47,7 @@ function assignRef<T>(ref: { current: T | null }, node: T | null) {
   ref.current = node;
 }
 
-export function ChatSettingsBar({ settings, history, chatUi, tone, agentName, disabled, sending, phone, hasContent, modelButtonRef, permissionButtonRef, starred, onMore, onPickOther, onCompact = null }: Props) {
+export function ChatSettingsBar({ settings, history, chatUi, tone, agentName, disabled, sending, phone, hasContent, modelButtonRef, permissionButtonRef, starred, onMore, onPickOther, switcher, onCompact = null }: Props) {
   const t = useT();
   const [modelOpen, setModelOpen] = useState(false);
   const [modeMenu, setModeMenu] = useState<string | null>(null);
@@ -153,6 +156,7 @@ export function ChatSettingsBar({ settings, history, chatUi, tone, agentName, di
 
   const { models, effortMenu, shownEffort } = settings;
   const modelName = settings.modelLabel || t.chat.model;
+  const modelTip = shownEffort ? `${modelName} · ${effortLabel(shownEffort)}` : modelName;
   const hasModelMenu = models.length > 0 || !!effortMenu || (starred?.length ?? 0) > 0 || !!onMore;
   return <>
     {modeButtons}
@@ -165,7 +169,7 @@ export function ChatSettingsBar({ settings, history, chatUi, tone, agentName, di
         compactBlocked={disabled || sending || tone === "running"}
       />
     )}
-    {(hasModelMenu || history?.model) && <div className="chat-model chat-model-select" ref={modelUi.ref} onKeyDown={modelUi.onKeyDown}>
+    {(hasModelMenu || settings.modelLabel) && <div className="chat-model chat-model-select" ref={modelUi.ref} onKeyDown={modelUi.onKeyDown}>
       <button
         ref={(node) => { assignRef(modelUi.btnRef, node); modelButtonRef.current = node; }}
         type="button"
@@ -173,17 +177,18 @@ export function ChatSettingsBar({ settings, history, chatUi, tone, agentName, di
         disabled={!hasModelMenu || disabled}
         aria-label={t.chat.switchModel}
         aria-expanded={modelOpen}
-        data-tip={history?.model ? `${t.chat.switchModel}: ${history.model}` : t.chat.switchModel}
+        data-tip={settings.modelLabel ? `${t.chat.switchModel}: ${modelTip}` : t.chat.switchModel}
         onClick={() => { setModeMenu(null); setModelOpen((open) => !open); }}
       >
         <span className="chat-model-narrow-icon" aria-hidden="true"><Icon glyph={icSparkles} size={14} /></span>
-        <ModelLabel name={modelName} effort={effortMenu ? shownEffort : null} />
-        {settings.settings.applying
+        <ModelLabel name={modelName} effort={shownEffort} />
+        {settings.settings.applying || switcher?.switching
           ? <span className="chat-model-spinner" aria-hidden="true" />
           : models.length > 0 && <Icon glyph={icChevronDown} size={12} className="chat-model-chevron" />}
       </button>
       {modelOpen && (
         <ModelMenu
+          switcher={switcher && { ...switcher, refresh: settings.reloadCatalog }}
           title={agentName ?? t.chat.model}
           items={models}
           currentId={settings.currentModelId}

@@ -5,7 +5,7 @@
 //! 猜测和恢复用户原值，也不会与 hooks 接线争用同一份配置文件。
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 fn default_auth() -> String {
@@ -137,11 +137,20 @@ pub(crate) struct ProfileApi {
     pub(crate) protocol: String,
     /// 中转报出来的全部模型：保存账号后、Meowo 启动时后台拉取（[`refresh_profile_models`]），
     /// 会话里据此能换模型。表单不填它；改账号时沿用旧值，等下一次刷新。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) models: Vec<String>,
+    #[serde(flatten, with = "catalog")]
+    pub(crate) models: Vec<meowo_agent::RelayModel>,
 }
 
+pub(crate) mod catalog;
+use catalog::parse_model_catalog;
+
 impl ProfileApi {
+    /// 同一主机下的不同接口路径、协议或凭据类型可以列出不同的模型。
+    pub(crate) fn same_catalog_source(&self, other: &Self) -> bool {
+        self.base_url.trim_end_matches('/') == other.base_url.trim_end_matches('/')
+            && self.protocol == other.protocol && self.auth == other.auth
+    }
+
     fn as_rule(&self) -> RelayRule {
         RelayRule {
             enabled: true,
@@ -167,6 +176,8 @@ pub(crate) fn api_profile_cap(agent: &str) -> Option<&'static dyn meowo_agent::R
 
 /// 清洗并校验 API 账号配置（保存前调用）。校验规则与全局中转一致，只是模型可以留空。
 pub(crate) fn normalize_profile_api(agent: &str, api: &mut ProfileApi) -> Result<(), String> {
+    // 表单只编辑接入参数，模型白名单来自后端查询。
+    api.models.clear();
     let cap = api_profile_cap(agent).ok_or_else(|| coded("relay/api-profile-unsupported", agent))?;
     api.base_url = sanitize_relay_field(&api.base_url);
     api.model = sanitize_relay_field(&api.model);
@@ -755,32 +766,8 @@ fn models_url(base_url: &str) -> Result<String, String> {
     }
 }
 
-fn parse_model_ids(body: &str) -> Result<Vec<String>, String> {
-    let value: serde_json::Value =
-        serde_json::from_str(body).map_err(|_| "中转返回的模型列表不是有效 JSON".to_string())?;
-    let list = value
-        .as_array()
-        .or_else(|| value.get("data").and_then(|v| v.as_array()))
-        .or_else(|| value.get("models").and_then(|v| v.as_array()))
-        .ok_or_else(|| "中转返回的模型列表格式不受支持".to_string())?;
-
-    let mut ids = BTreeSet::new();
-    for item in list {
-        let id = item
-            .as_str()
-            .or_else(|| item.get("id").and_then(|v| v.as_str()))
-            .or_else(|| item.get("name").and_then(|v| v.as_str()));
-        if let Some(id) = id.map(str::trim).filter(|id| !id.is_empty()) {
-            ids.insert(id.to_string());
-            if ids.len() >= 500 {
-                break;
-            }
-        }
-    }
-    if ids.is_empty() {
-        return Err("中转没有返回可用模型".into());
-    }
-    Ok(ids.into_iter().collect())
+fn model_ids(models: Vec<meowo_agent::RelayModel>) -> Vec<String> {
+    models.into_iter().map(|model| model.id).collect()
 }
 
 /// 使用已保存的中转密钥查询兼容 `/models` 端点。密钥只在后端组装请求，不返回前端。
@@ -834,9 +821,9 @@ pub(crate) async fn list_relay_models(
     };
     cap.validate(config, installation.variant_tag)?;
     let request = cap.model_request(config);
-    let url = models_url(&base_url)?;
+    let url = profile_models_url(&base_url, request.base_omits_v1)?;
     let key = secret(id).ok_or_else(|| "请先保存中转密钥".to_string())?;
-    fetch_models(id, request, url, key).await
+    fetch_models(id, request, url, key).await.map(model_ids)
 }
 
 /// 用 API 账号的配置查模型列表。`secret` 是表单里正在填的密钥（新建账号时还没存）；
@@ -850,6 +837,19 @@ pub(crate) async fn list_profile_api_models(
     protocol: Option<String>,
     secret: Option<String>,
 ) -> Result<Vec<String>, String> {
+    list_profile_api_model_catalog(provider, id, base_url, auth, protocol, secret)
+        .await
+        .map(model_ids)
+}
+
+pub(crate) async fn list_profile_api_model_catalog(
+    provider: String,
+    id: Option<String>,
+    base_url: String,
+    auth: String,
+    protocol: Option<String>,
+    secret: Option<String>,
+) -> Result<Vec<meowo_agent::RelayModel>, String> {
     let agent = crate::agent_id(&provider).ok_or_else(|| "未知 agent".to_string())?;
     let cap = api_profile_cap(&provider).ok_or_else(|| coded("relay/api-profile-unsupported", &provider))?;
     let typed = secret.map(|s| strip_invisible(&s).trim().to_string()).filter(|s| !s.is_empty());
@@ -885,7 +885,7 @@ async fn fetch_models(
     request: meowo_agent::RelayModelRequest,
     url: String,
     key: String,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<meowo_agent::RelayModel>, String> {
     tauri::async_runtime::spawn_blocking(move || fetch_models_blocking(id, request, &url, &key))
         .await
         .map_err(|e| format!("查询模型失败：{e}"))?
@@ -896,7 +896,7 @@ fn fetch_models_blocking(
     request: meowo_agent::RelayModelRequest,
     url: &str,
     key: &str,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<meowo_agent::RelayModel>, String> {
     use meowo_agent::{Body, HttpError, HttpRequest};
     {
         let mut headers = vec![("Accept", "application/json")];
@@ -933,23 +933,22 @@ fn fetch_models_blocking(
                 }
                 HttpError::Transport(message) => format!("连接中转失败：{message}"),
             })?;
-        parse_model_ids(&body)
+        parse_model_catalog(&body)
     }
 }
 
 /// API 账号所接中转站的模型列表，会话模型菜单与启动参数白名单用（同步、可在任意线程调）。
 /// 登录账号、不支持账号级 API 的 agent、没存密钥 → None（调用方照旧用 CLI 的清单）；
-/// 查询失败 → `Some(Err)`。按（账号、地址、凭据类型、密钥）缓存：成功 10 分钟、失败 1 分钟内不重查——
+/// 查询失败 → `Some(Err)`。按（账号、地址、协议、凭据类型、密钥）缓存：成功 10 分钟、失败 1 分钟内不重查——
 /// 新建页、对话页、启动校验都会来问，不能每次都打一遍中转站。
-pub(crate) fn profile_relay_models(agent: &str, profile: &str) -> Option<Result<Vec<String>, String>> {
+fn profile_relay_models(agent: &str, profile: &str, api: &ProfileApi) -> Option<Result<Vec<meowo_agent::RelayModel>, String>> {
     // 键里带密钥的摘要（只在内存里）：换了密钥立刻重拉，不等缓存过期。
-    type Key = (String, String, String, String, u64);
-    type Cache = std::collections::HashMap<Key, (std::time::Instant, Result<Vec<String>, String>)>;
+    type Key = (String, String, String, String, String, u64);
+    type Cache = std::collections::HashMap<Key, (std::time::Instant, Result<Vec<meowo_agent::RelayModel>, String>)>;
     static CACHE: std::sync::Mutex<Option<Cache>> = std::sync::Mutex::new(None);
 
     let id = crate::agent_id(agent)?;
     let cap = api_profile_cap(agent)?;
-    let api = crate::profile::api_of(agent, profile)?;
     let key = named_secret(&profile_secret_key(agent, profile))?;
     let key_digest = {
         use std::hash::{Hash, Hasher};
@@ -957,7 +956,10 @@ pub(crate) fn profile_relay_models(agent: &str, profile: &str) -> Option<Result<
         key.hash(&mut hasher);
         hasher.finish()
     };
-    let cache_key = (agent.to_string(), profile.to_string(), api.base_url.clone(), api.auth.clone(), key_digest);
+    let cache_key = (
+        agent.to_owned(), profile.to_owned(), api.base_url.clone(),
+        api.auth.clone(), api.protocol.clone(), key_digest,
+    );
     let now = std::time::Instant::now();
     if let Some((at, result)) = CACHE.lock().ok().and_then(|c| c.as_ref().and_then(|m| m.get(&cache_key).cloned())) {
         let ttl = Duration::from_secs(if result.is_ok() { 600 } else { 60 });
@@ -967,7 +969,11 @@ pub(crate) fn profile_relay_models(agent: &str, profile: &str) -> Option<Result<
     }
     let rule = api.as_rule();
     let request = cap.model_request(relay_config_for(&rule, cap));
-    let result = profile_models_url(&rule.base_url, request.anthropic_version)
+    // 这里决定的是地址是否需要补 `/v1`，与是否附带 Anthropic 请求头是两件事。
+    // Antigravity 的 OpenAI 网关不带 `anthropic_version`，但同样约定中转地址省略 `/v1`。
+    // 误用前者会把模型清单请求发到 `/models`，拿不到 `gemini-…-high` 等档位变体，
+    // 后续本机网关也就无法把 `reasoning_effort` 还原回中转实际模型名。
+    let result = profile_models_url(&rule.base_url, request.base_omits_v1)
         .and_then(|url| fetch_models_blocking(id, request, &url, &key));
     if let Ok(mut cache) = CACHE.lock() {
         cache.get_or_insert_with(Default::default).insert(cache_key, (now, result.clone()));
@@ -1014,6 +1020,26 @@ mod tests {
         assert_eq!(profile_models_url("https://relay.example.com/v1/", true).unwrap(), "https://relay.example.com/v1/models");
         assert_eq!(profile_models_url("https://relay.example.com/v1", false).unwrap(), "https://relay.example.com/v1/models");
         assert!(profile_models_url("http://remote.example.com", true).is_err());
+    }
+
+    #[test]
+    fn antigravity_gateway_model_list_uses_base_omits_v1_flag() {
+        let cap = meowo_agent::by_id("antigravity").unwrap().relay().unwrap();
+        let config = meowo_agent::RelayConfig {
+            base_url: "https://relay.example.com",
+            model: "gemini-4-neon-high",
+            protocol: "openai",
+            auth: "bearer",
+            env_options: &[],
+            models: &[],
+        };
+        let request = cap.model_request(config);
+        assert!(!request.anthropic_version);
+        assert!(request.base_omits_v1);
+        assert_eq!(
+            profile_models_url(config.base_url, request.base_omits_v1).unwrap(),
+            "https://relay.example.com/v1/models"
+        );
     }
 
     #[test]
@@ -1178,6 +1204,39 @@ mod tests {
     }
 
     #[test]
+    fn relay_catalog_preserves_capabilities_and_legacy_ids() {
+        let models = parse_model_catalog(r#"{"data":[" z ", " ", "a",
+            {"id":"a","displayName":"Alpha","supportedReasoningEfforts":[
+                {"reasoningEffort":"low"},{"reasoningEffort":"high"},{"reasoningEffort":"high"}],
+                "defaultReasoningEffort":"high"},
+            {"id":"b","variants":{"high":{},"low":{},"off":{"disabled":true}},"default_effort":"max"},
+            {"id":"c","supportsEffort":false,"efforts":["high"]}
+        ]}"#).unwrap();
+        assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["a", "b", "c", "z"]);
+        assert_eq!(models[0].label, "Alpha");
+        assert_eq!(models[0].efforts, ["low", "high"]);
+        assert_eq!(models[0].default_effort.as_deref(), Some("high"));
+        assert_eq!(models[1].efforts, ["high", "low"]);
+        assert!(models[1].default_effort.is_none());
+        assert!(models[2].efforts.is_empty());
+        let mut api: ProfileApi = serde_json::from_str(r#"{"models":["old"]}"#).unwrap();
+        assert_eq!(api.models[0].id, "old");
+        api.models = models;
+        let saved = serde_json::to_value(&api).unwrap();
+        assert_eq!(saved["models"][0], "a");
+        assert_eq!(serde_json::from_value::<ProfileApi>(saved).unwrap(), api);
+    }
+
+    #[test]
+    fn relay_catalog_reads_kap_and_claude_shapes() {
+        let models = parse_model_catalog(r#"{"items":[
+            {"model":"kimi","display_name":"Kimi","support_efforts":["low","high"]},
+            {"value":"opus","supportedEffortLevels":["low", "max"]}]}"#).unwrap();
+        assert_eq!(models[0].efforts, ["low", "high"]);
+        assert_eq!(models[1].efforts, ["low", "max"]);
+    }
+
+    #[test]
     fn models_endpoint_and_common_response_shapes() {
         assert_eq!(
             models_url("https://relay.example/v1/").unwrap(),
@@ -1188,14 +1247,14 @@ mod tests {
             "https://relay.example/v1/models"
         );
         assert_eq!(
-            parse_model_ids(r#"{"data":[{"id":"z"},{"id":"a"}]}"#).unwrap(),
+            model_ids(parse_model_catalog(r#"{"data":[{"id":"z"},{"id":"a"}]}"#).unwrap()),
             vec!["a", "z"]
         );
         assert_eq!(
-            parse_model_ids(r#"{"models":[{"name":"model-a"},"model-b"]}"#).unwrap(),
+            model_ids(parse_model_catalog(r#"{"models":[{"name":"model-a"},"model-b"]}"#).unwrap()),
             vec!["model-a", "model-b"]
         );
-        assert!(parse_model_ids(r#"{"data":[]}"#).is_err());
+        assert!(parse_model_catalog(r#"{"data":[]}"#).is_err());
     }
 
     #[test]

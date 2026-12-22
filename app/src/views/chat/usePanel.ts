@@ -9,7 +9,7 @@ import { formatBackendError } from "../../i18n/errors";
 import { remoteUi } from "../../remoteMode";
 import {
   activate, activeTab, addTab, closeTabs, consumeReveal, cycle, EMPTY_PANEL, forgetPanel, keysToClose, loadPanel, movePanel, moveTab, newTabKey, openSingleton,
-  revealIn, savePanel, setVisible, updateTab, type PanelState, type PanelTab,
+  revealIn, savePanel, setVisible, updateTab, type FileRevealOptions, type PanelState, type PanelTab,
 } from "./panelTabs";
 import { confirmCloseShells, moveShellOwner, trackShell, untrackShell, untrackShellOwner } from "./windowClose";
 
@@ -40,6 +40,9 @@ export function usePanel(sessionId: number, cwd: string | null, onError: (messag
 
   const stateRef = useRef(state);
   stateRef.current = state;
+  const sessionRef = useRef(sessionId);
+  sessionRef.current = sessionId;
+  const openingPanes = useRef(new Map<string, { owner: number; done: Promise<void> }>());
   const update = useCallback((change: (state: PanelState) => PanelState) => {
     setPanel((prev) => ({ ...prev, state: change(prev.state) }));
   }, []);
@@ -57,7 +60,12 @@ export function usePanel(sessionId: number, cwd: string | null, onError: (messag
   useEffect(() => {
     if (remoteUi()) return;
     let cancelled = false;
-    Promise.all([listShellTerminals(sessionId), listBrowserPanes(sessionId)])
+    // 切回会话时等原来的创建结果绑定到页签，避免把同一个原生视图又补成一个新页签。
+    const pending = [...openingPanes.current.values()].filter((p) => p.owner === sessionId);
+    const browsers = pending.length
+      ? Promise.all(pending.map((p) => p.done)).then(() => listBrowserPanes(sessionId))
+      : listBrowserPanes(sessionId);
+    Promise.all([listShellTerminals(sessionId), browsers])
       .then(([shellList, paneList]) => {
         if (cancelled) return;
         // 关窗确认要问全部会话的终端，这里登记到窗口级账本（windowClose.ts）。
@@ -103,6 +111,9 @@ export function usePanel(sessionId: number, cwd: string | null, onError: (messag
   // 会话换了编号（新会话认领真实编号、/clear 换代）：后端已把进程归属换过去，这里把页签
   // 记录也挪过去。对话窗还没切过去的，切过去时按新编号读到；已经切过去的当场重读。
   useTauriEvent<{ from: number; to: number }>("panel-session-moved", ({ payload: { from, to } }) => {
+    for (const pending of openingPanes.current.values()) {
+      if (pending.owner === from) pending.owner = to;
+    }
     if (from === sessionId) savePanel(from, stateRef.current);
     movePanel(from, to);
     moveShellOwner(from, to);
@@ -188,13 +199,30 @@ export function usePanel(sessionId: number, cwd: string | null, onError: (messag
         .finally(() => spawning.current.delete(key));
     } else if (active.type === "browser" && (active.paneId === null || !panes.has(active.paneId))) {
       spawning.current.add(key);
-      openBrowserPane(owner, active.url === "about:blank" ? undefined : active.url)
+      const done = openBrowserPane(owner, active.url === "about:blank" ? undefined : active.url)
         .then((info) => {
-          setPanes((prev) => new Map(prev).set(info.id, info));
-          update((prev) => updateTab(prev, key, (tab) => (tab.type === "browser" ? { ...tab, paneId: info.id } : tab)));
+          const target = openingPanes.current.get(key)?.owner ?? info.owner;
+          const here = target === sessionRef.current;
+          const latest = here ? stateRef.current : loadPanel(target);
+          if (!latest.tabs.some((tab) => tab.type === "browser" && tab.key === key)) {
+            // 创建期间点了关闭，当时还没有 paneId，只能等原生视图建好再收掉。
+            return closeBrowserPane(info.id);
+          }
+          const bind = (prev: PanelState) => updateTab(prev, key, (tab) => tab.type === "browser"
+            ? { ...tab, paneId: info.id, url: info.url, title: info.title } : tab);
+          if (here) {
+            setPanes((prev) => new Map(prev).set(info.id, info));
+            update(bind);
+          } else {
+            savePanel(target, bind(latest));
+          }
         })
         .catch((e) => onError(formatBackendError(e, t.locale)))
-        .finally(() => spawning.current.delete(key));
+        .finally(() => {
+          spawning.current.delete(key);
+          openingPanes.current.delete(key);
+        });
+      openingPanes.current.set(key, { owner, done });
     }
   }, [active, state.visible, liveLoaded, shells, panes, sessionId, cwd, update, onError, t.locale, ended, blocked]);
 
@@ -230,7 +258,8 @@ export function usePanel(sessionId: number, cwd: string | null, onError: (messag
     /** 对话里点了改过的文件：打开「更改」并定位到它的 diff（path 为绝对路径，见 panelReveal.ts）。 */
     revealDiff: (path: string) => update((prev) => revealIn(prev, "diff", path)),
     /** 在「文件」里打开它：改动页的退路，以及对话里点了回复、读取/搜索行上的文件路径（有行号就定位到那一行）。 */
-    revealFile: (path: string, line: number | null = null) => update((prev) => revealIn(prev, "files", path, line)),
+    revealFile: (path: string, line: number | null = null, options?: FileRevealOptions) =>
+      update((prev) => revealIn(prev, "files", path, line, options)),
     consumeReveal: (nonce: number) => update((prev) => consumeReveal(prev, nonce)),
     newTerminal: () => {
       if (!cwd) return;

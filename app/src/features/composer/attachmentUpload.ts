@@ -4,6 +4,7 @@
 
 import { open } from "@tauri-apps/plugin-dialog";
 import { savePastedAttachment } from "../../api";
+import { directCanBinaryUpload, directMode, directUpload } from "../../direct/client";
 import type { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import { remoteUi } from "../../remoteMode";
@@ -35,7 +36,26 @@ export async function uploadFiles(files: File[]): Promise<{ fresh: UploadedAttac
   const upload = async (picked: File) => {
     const file = remoteUi() ? await prepareUploadQueued(picked) : picked;
     if (file.size > limit) throw new Error("attachment/size");
-    const path = await savePastedAttachment(file.name || "pasted.png", base64OfBuffer(await file.arrayBuffer()));
+    const fileName = file.name || "pasted.png";
+    const buffer = await file.arrayBuffer();
+    let path: string;
+    if (directMode && directCanBinaryUpload()) {
+      const res = await directUpload(fileName, new Uint8Array(buffer));
+      const text = await res.text();
+      if (!res.ok) {
+        let msg = "";
+        try {
+          const parsed = JSON.parse(text);
+          if (typeof parsed === "string") msg = parsed;
+        } catch {
+          /* 落回状态码提示 */
+        }
+        throw new Error(msg || `remote/http_${res.status}`);
+      }
+      path = JSON.parse(text) as string;
+    } else {
+      path = await savePastedAttachment(fileName, base64OfBuffer(buffer));
+    }
     return { ...attachmentOf(path), size: file.size };
   };
   for (let offset = 0; offset < selected.length; offset += 2) {

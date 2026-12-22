@@ -4,11 +4,48 @@
 
 pub(crate) use meowo_git::fsutil::*;
 
-use meowo_protocol::ipc::{DirEntryDto, FileOpenerDto, FileTextDto, ImagePreviewDto, SearchResultDto};
+use meowo_protocol::ipc::{DirEntryDto, FileOpenerDto, FileTextDto, ImagePreviewDto, SearchResultDto, WorkspaceTextIndexDto, WorkspaceTextPageDto};
+
+#[tauri::command]
+pub(crate) async fn open_workspace_text(cwd: String, rel: String) -> Result<WorkspaceTextIndexDto, String> {
+    meowo_git::fsutil::open_workspace_text(cwd, rel).await
+}
+
+#[tauri::command]
+pub(crate) async fn read_workspace_page(cwd: String, rel: String, page: WorkspaceTextPageDto, gbk: bool) -> Result<String, String> {
+    meowo_git::fsutil::read_workspace_page(cwd, rel, page, gbk).await
+}
+
+#[tauri::command]
+pub(crate) async fn save_workspace_pages(
+    cwd: String, rel: String, revision: String, gbk: bool, changes: Vec<(u32, String)>,
+) -> Result<(), String> {
+    meowo_git::fsutil::save_workspace_pages(cwd, rel, revision, gbk, changes).await
+}
+
+#[tauri::command]
+pub(crate) async fn save_workspace_text(cwd: String, rel: String, original: String, text: String) -> Result<Option<String>, String> {
+    meowo_git::fsutil::save_workspace_text(cwd, rel, original, text).await
+}
+
+#[tauri::command]
+pub(crate) async fn workspace_entry(cwd: String, action: String, rel: String, name: String) -> Result<(), String> {
+    meowo_git::fsutil::workspace_entry(cwd, action, rel, name).await
+}
 
 #[tauri::command]
 pub(crate) async fn list_dir_entries(cwd: String, rel: String) -> Result<Vec<DirEntryDto>, String> {
     meowo_git::fsutil::list_dir_entries(cwd, rel).await
+}
+
+#[tauri::command]
+pub(crate) async fn open_chat_file(cwd: String, path: String, try_default: bool) -> Result<Option<String>, String> {
+    meowo_git::fsutil::open_chat_file(cwd, path, try_default).await
+}
+
+#[tauri::command]
+pub(crate) async fn can_preview_file(cwd: String, rel: String) -> bool {
+    meowo_git::fsutil::can_preview_file(cwd, rel).await
 }
 
 #[tauri::command]

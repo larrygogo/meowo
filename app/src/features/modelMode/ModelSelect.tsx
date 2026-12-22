@@ -12,8 +12,10 @@ import { ModelMenu, ModelLabel } from "../../views/chat/ModelMenu";
 import type { useSessionSettings } from "../../views/chat/useSessionSettings";
 import type { useMenuPopup } from "../../views/menu";
 import { assignRef } from "./assignRef";
+import type { ModelSwitcher } from "./ModelSources";
 
 export type ModelSelectProps = {
+  switcher?: ModelSwitcher;
   history: ChatHistory | null;
   chatUi: ChatUi | null;
   tone: SessionTone;
@@ -126,6 +128,7 @@ export function ModelSelect(props: ModelSelectProps) {
       </button>
       {modelPickerOpen && (
         <ModelMenu
+          switcher={props.switcher}
           title={agentDisplayName ?? t.chat.model}
           items={modelPresets.length > 0
             ? modelPresets.map((preset) => ({ id: preset.id, label: preset.label,

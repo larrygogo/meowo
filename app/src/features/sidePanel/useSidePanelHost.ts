@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
-import { revealTerminalPath, type ChatItem } from "../../api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { canPreviewFile, openChatFile, revealTerminalPath, type ChatItem } from "../../api";
+import { useT } from "../../i18n";
+import { formatBackendError } from "../../i18n/errors";
 import { imeComposing } from "../../ime";
 import { remoteUi } from "../../remoteMode";
 import type { JournalItem } from "../../generated/contracts/JournalItem";
@@ -8,10 +10,11 @@ import { usePanel } from "../../views/chat/usePanel";
 import { useDiffPanelWidth } from "../../views/chat/useDiffPanelWidth";
 import { setPanelLinkHandler } from "../../views/chat/panelLinks";
 import { setPreviewSession } from "../../views/chat/phonePreview";
-import { absolutePath, filesTarget, type RevealFile } from "../../views/chat/panelReveal";
+import { absolutePath, externalFileTarget, previewPath, type RevealFile } from "../../views/chat/panelReveal";
+import { previewAsImage } from "../../views/chat/filePreview";
 import { useChangesHost } from "../changes/useChangesHost";
 import { useSessionLead } from "../lead/useSessionLead";
-import { useSessionPanelModel } from "./model";
+import { useSessionFileRoots, useSessionPanelModel } from "./model";
 import { useSessionInfoToggle } from "./useSessionInfoToggle";
 
 export type SidePanelHostDeps = {
@@ -90,8 +93,7 @@ export function useSidePanelHost(deps: SidePanelHostDeps) {
     setPreviewSession(sessionId);
     return () => setPreviewSession(null);
   }, [sessionId]);
-  // 对话里点改过的文件 → 面板「更改」里它的 diff（panelReveal.ts）。手机远程页没有右侧面板，不提供，
-  // 工具行和改动卡也就不出这个入口。
+  // 对话里点改过的文件 → 面板「更改」里它的 diff（panelReveal.ts）。手机只接入文件预览，改动卡保留原来的展开操作。
   const revealChange = useMemo(
     () => (remoteUi() || !cwd ? null : (path: string) => panelActions.revealDiff(absolutePath(path, cwd))),
     [panelActions, cwd],
@@ -129,20 +131,78 @@ export function useSidePanelHost(deps: SidePanelHostDeps) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [panelActions, isRepoRef]);
-  // 对话里点了回复、读取/搜索行上的文件路径（panelReveal.ts 的 RevealFileContext）：在面板「文件」里打开，
-  // 有行号就定位。面板浏览不到的位置（会话目录和「更改」列出的仓库之外）退回在文件夹中选中，同行内代码路径。
-  // 手机远程页没有右侧面板，不提供，路径保持纯文字。
+  // 会话目录已删时面板不挂载，仍能直接打开文件或在系统里定位。
+  const { locale } = useT();
+  const files = useSessionFileRoots({ cwd: liveCwd ?? "", selectedRoot: changes.selectedRoot, repos: repoChanges });
+  const { selectRoot } = changes;
+  // 慢盘的检查可能晚于下一次点击、切换会话或关闭面板，旧结果不能再弹出窗口。
+  const fileRequest = useRef(0);
+  useEffect(() => () => { fileRequest.current++; }, [sessionId, liveCwd, pageCovered, panelState.active, panelState.visible]);
+  const [remoteImage, setRemoteImage] = useState<{ sessionId: number; root: string; rel: string } | null>(null);
+  const closeRemoteImage = useCallback(() => setRemoteImage(null), []);
+  useEffect(() => { closeRemoteImage(); }, [sessionId, liveCwd, pageCovered, closeRemoteImage]);
   const revealFile = useMemo<RevealFile | null>(() => {
-    if (remoteUi() || !cwd) return null;
-    const inPanel = (path: string) => filesTarget(absolutePath(path, cwd), cwd, repoChanges ?? []) !== null;
-    return {
+    if (!cwd || (remoteUi() && !liveCwd)) return null;
+    // 虚拟工作区平时只列挂载目录。Agent 也可能把交付物写到会话目录本身，按真实位置读取。
+    const preview = (path: string) => liveCwd
+      ? previewPath(path, cwd, files) ?? previewPath(path, cwd, { root: cwd, roots: [] }) : null;
+    const inPanel = (path: string) => preview(path) !== null;
+    // 远程只用「文件」页已经获授权的读接口。图片直接看大图，不改当前页签和文件树。
+    if (remoteUi()) return {
       inPanel,
-      open: (path, line) => {
-        if (inPanel(path)) panelActions.revealFile(absolutePath(path, cwd), line);
-        else void revealTerminalPath(cwd, path).catch(() => {});
+      open: async (path, line) => {
+        const target = preview(path);
+        if (!target) return;
+        if (previewAsImage(target.rel, line)) {
+          setRemoteImage({ sessionId, root: target.root, rel: target.rel });
+        } else {
+          setRemoteImage(null);
+          if (target.root !== files.root) selectRoot(target.root);
+          panelActions.revealFile(target.absolute, line);
+        }
       },
     };
-  }, [panelActions, cwd, repoChanges]);
+    const desktopTarget = (resolved: string) => {
+      if (!liveCwd) return null;
+      const absolute = absolutePath(resolved, null);
+      const local = preview(absolute);
+      if (local) return { ...local, externalRoot: undefined };
+      const external = externalFileTarget(absolute);
+      return external && { ...external, externalRoot: external.root };
+    };
+    const check = (target: { root: string; rel: string }) =>
+      canPreviewFile(target.root, target.rel).catch(() => false);
+    const showInFolder = async (path: string) => {
+      const request = ++fileRequest.current;
+      await revealTerminalPath(cwd, path).catch((error) => {
+        if (request === fileRequest.current) setSendError(formatBackendError(error, locale));
+      });
+    };
+    return {
+      inPanel, showInFolder,
+      canPreview: liveCwd ? async (path) => {
+        const resolved = await openChatFile(cwd, path, false).catch(() => null);
+        const target = resolved && desktopTarget(resolved);
+        return target ? check(target) : false;
+      } : undefined,
+      open: async (path, line, mode) => {
+        const request = ++fileRequest.current;
+        try {
+          // 行号依赖源码视图。右键的两个 Meowo 动作也不能触发外部应用。
+          const resolved = await openChatFile(cwd, path, !mode && line === null);
+          if (resolved === null || request !== fileRequest.current) return;
+          const target = desktopTarget(resolved);
+          if (!target) return showInFolder(path);
+          const selectOnly = mode === "locate" || !(await check(target));
+          if (request !== fileRequest.current) return;
+          if (!target.externalRoot && target.root !== files.root) selectRoot(target.root);
+          panelActions.revealFile(target.absolute, selectOnly ? null : line, { selectOnly, externalRoot: target.externalRoot });
+        } catch (error) {
+          if (request === fileRequest.current) setSendError(formatBackendError(error, locale));
+        }
+      },
+    };
+  }, [panelActions, sessionId, cwd, liveCwd, files, selectRoot, setSendError, locale]);
   // 新建会话页 / 会话管理页 / 应用内设置页盖住主区时，右侧面板跟着让位（用户实拍 2026-11-09：新建页还挂着上一个
   // 会话的「更改」）。只把可见性压成收起、不卸载：回到会话时终端、浏览器、打开的文件原样还在；
   // 走 visible=false 而不是藏 DOM，面板里的浏览器是原生 webview，只有收起态才会把它藏掉。
@@ -235,6 +295,8 @@ export function useSidePanelHost(deps: SidePanelHostDeps) {
     lead,
     revealChange,
     revealFile,
+    remoteImage: remoteImage?.sessionId === sessionId && !pageCovered ? remoteImage : null,
+    closeRemoteImage,
     panelModel,
     onRemoteTabChange,
     titleBar,

@@ -544,8 +544,8 @@ fn register(
     super::options::forget(sid);
     let dialect = super::acp_dialect::of(dialect);
     let mut config: Vec<Value> = opened["configOptions"].as_array().cloned().unwrap_or_default();
-    prefer_gateway_models(&mut config, &opened["models"], dialect, &env);
-    match super::options::acp_options(&config, &opened["models"]) {
+    let gateway = prefer_gateway_models(&mut config, &opened["models"], dialect, &env);
+    match super::options::acp_options(&config, &opened["models"], gateway) {
         Some(options) => super::options::set(sid, options),
         None => super::options::forget(sid),
     }
@@ -1469,29 +1469,31 @@ fn prefer_gateway_models(
     models: &Value,
     dialect: &super::acp_dialect::Dialect,
     env: &[(String, String)],
-) {
+) -> bool {
     if dialect.gateway_models
         && env.iter().any(|(key, _)| key == "AGY_LLM_GATEWAY_MODELS")
         && models["availableModels"].as_array().is_some_and(|list| !list.is_empty())
     {
         config.retain(|item| item["id"] != "model" && item["category"] != "model" && item["category"] != "thought_level");
+        return true;
     }
+    false
 }
 
-fn selection_state(session: &AcpSession) -> (Vec<Value>, Value) {
+fn selection_state(session: &AcpSession) -> (Vec<Value>, Value, bool) {
     let mut config = session.config.lock().map(|cfg| cfg.clone()).unwrap_or_default();
     let mut models = session.opened["models"].clone();
-    prefer_gateway_models(&mut config, &models, session.dialect, &session.launch_env);
+    let gateway = prefer_gateway_models(&mut config, &models, session.dialect, &session.launch_env);
     if let Some(model) = session.current_model.lock().ok().and_then(|model| model.clone()) {
         models["currentModelId"] = Value::String(model);
     }
-    (config, models)
+    (config, models, gateway)
 }
 
 fn apply_selections(session: &AcpSession, sid: i64) {
     let selections = crate::session_settings::stored_selections_of(sid);
-    let (config, models) = selection_state(session);
-    for (want, label) in pending_writes(&config, &models, &selections, session.plan_option) {
+    let (config, models, gateway) = selection_state(session);
+    for (want, label) in pending_writes(&config, &models, &selections, session.plan_option, gateway) {
         let result = match &want {
             Write::Config { id, value } => session
                 .peer
@@ -1544,6 +1546,7 @@ fn pending_writes(
     models_state: &Value,
     selections: &HashMap<String, String>,
     plan_option: Option<&str>,
+    gateway: bool,
 ) -> Vec<(Write, &'static str)> {
     use super::options::{config_option, select_choices};
     let mut out = Vec::new();
@@ -1558,7 +1561,8 @@ fn pending_writes(
         }
         true
     };
-    let model = selections.get("model");
+    let variant = gateway.then(|| super::agy_gateway::selected_variant(models_state, selections)).flatten();
+    let model = variant.as_ref().or_else(|| selections.get("model"));
     let has_model_config = config_write("model", model, "模型");
     config_write("thought_level", selections.get("effort"), "思考档");
     if let Some(option) = plan_option {
@@ -1579,8 +1583,8 @@ fn pending_writes(
 
 /// 配置项变了：重算推给前端的模型、思考档清单。
 fn refresh_options(session: &AcpSession, sid: i64) {
-    let (config, models) = selection_state(session);
-    match super::options::acp_options(&config, &models) {
+    let (config, models, gateway) = selection_state(session);
+    match super::options::acp_options(&config, &models, gateway) {
         Some(options) => super::options::set(sid, options),
         None => super::options::forget(sid),
     }
@@ -2235,21 +2239,32 @@ mod tests {
             ("effort".to_string(), "high".to_string()),
             ("agent".to_string(), "plan".to_string()),
         ]);
-        let writes: Vec<_> = pending_writes(&config, &Value::Null, &picked, Some("agent")).into_iter().map(|(w, _)| w).collect();
+        let writes: Vec<_> = pending_writes(&config, &Value::Null, &picked, Some("agent"), false).into_iter().map(|(w, _)| w).collect();
         assert_eq!(writes, [
             Write::Config { id: "model".into(), value: "b".into() },
             Write::Config { id: "mode".into(), value: "plan".into() },
         ]);
         // 没声明计划选项的家（Kimi、Antigravity 的 mode 是权限档）不写计划；Agent 没报的值不写。
         let odd = HashMap::from([("model".to_string(), "zzz".to_string()), ("agent".to_string(), "plan".to_string())]);
-        assert!(pending_writes(&config, &Value::Null, &odd, None).is_empty());
+        assert!(pending_writes(&config, &Value::Null, &odd, None, false).is_empty());
+    }
+
+    #[test]
+    fn relay_gateway_writes_the_exact_offered_variant() {
+        let state = json!({"currentModelId":"gemini-4-neon-high","availableModels":[
+            {"modelId":"gemini-4-neon-high"},{"modelId":"gemini-4-neon-low"}
+        ]});
+        let mut picked = HashMap::from([("model".into(),"gemini-4-neon".into()),("effort".into(),"low".into())]);
+        assert_eq!(pending_writes(&[], &state, &picked, None, true)[0].0, Write::Model("gemini-4-neon-low".into()));
+        picked.insert("effort".into(), "ultra".into());
+        assert!(pending_writes(&[], &state, &picked, None, true).is_empty());
     }
 
     #[test]
     fn model_falls_back_to_set_model_without_a_model_config() {
         let state = json!({"availableModels": [{"modelId": "g1"}, {"modelId": "g2"}], "currentModelId": "g1"});
         let picked = HashMap::from([("model".to_string(), "g2".to_string())]);
-        let writes: Vec<_> = pending_writes(&[], &state, &picked, None).into_iter().map(|(w, _)| w).collect();
+        let writes: Vec<_> = pending_writes(&[], &state, &picked, None, false).into_iter().map(|(w, _)| w).collect();
         assert_eq!(writes, [Write::Model("g2".into())]);
     }
 

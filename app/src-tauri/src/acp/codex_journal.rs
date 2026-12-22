@@ -17,6 +17,9 @@ use serde_json::Value;
 pub(crate) use super::timeline::Out;
 use super::timeline::{compaction_status, Assembler, TextItem, TimelineEvent};
 
+#[path = "codex_journal/background.rs"]
+mod background;
+
 /// Codex app-server 通知的翻译层：只把通知翻成中间事件，条目怎么写由公共组装器决定（和 ACP 共用）。
 pub(crate) struct CodexJournal {
     asm: Assembler,
@@ -24,6 +27,10 @@ pub(crate) struct CodexJournal {
     streams: HashMap<String, (String, String)>,
     /// 进行中的条目最近一次 started 的原样：增量到达时补标题。
     started: HashMap<String, Value>,
+    /// 从原回合移交的命令，含回合结束后正核对进程的条目。键含原回合 id。
+    commands: HashMap<String, background::Command>,
+    /// 清单漏掉了刚退出的命令时，允许原回合的完成通知补正一次。只留标识，不留输出。
+    awaiting_exit: HashMap<String, Option<String>>,
     /// 子代理活动：子线程 id → 它那一行的条目 id。started、completed 两条的条目 id 不同，按子线程认作一行；
     /// 子代理在后面的回合才结束时也回到原来那一行。
     subagents: HashMap<String, (String, String, bool)>,
@@ -31,7 +38,14 @@ pub(crate) struct CodexJournal {
 
 impl Default for CodexJournal {
     fn default() -> Self {
-        Self { asm: Assembler::new("codex"), streams: HashMap::new(), started: HashMap::new(), subagents: HashMap::new() }
+        Self {
+            asm: Assembler::new("codex"),
+            streams: HashMap::new(),
+            started: HashMap::new(),
+            commands: HashMap::new(),
+            awaiting_exit: HashMap::new(),
+            subagents: HashMap::new(),
+        }
     }
 }
 
@@ -340,20 +354,25 @@ impl CodexJournal {
     pub(crate) fn on_stopped(&mut self, at: i64) -> Vec<Out> {
         self.streams.clear();
         self.started.clear();
+        let mut out = self.interrupt_commands();
         if self.asm.is_idle() {
-            return Vec::new();
+            return out;
         }
-        self.asm.apply(TimelineEvent::TurnEnd {
+        out.extend(self.asm.apply(TimelineEvent::TurnEnd {
             turn: None,
             at,
             state: JournalTurnState::Interrupted,
             open_tools: JournalToolState::Interrupted,
             divider: false,
-        })
+        }));
+        out
     }
 
     /// 一条通知 → 要写的条目。`at` 是收到通知的本机时间（毫秒）。
     pub(crate) fn on(&mut self, method: &str, params: &Value, at: i64) -> Vec<Out> {
+        if let Some(out) = self.command_event(method, params) {
+            return out;
+        }
         match method {
             "turn/started" => {
                 let Some(turn) = s(&params["turn"], "id") else { return Vec::new() };
@@ -373,6 +392,9 @@ impl CodexJournal {
                 let mut out = Vec::new();
                 if status == Some("failed") {
                     out.extend(self.item(format!("error:{turn}"), error_row(&params["turn"]["error"]), false));
+                }
+                if s(&params["turn"], "id").is_some() {
+                    self.keep_open_commands(&turn);
                 }
                 self.streams.clear();
                 self.started.clear();
@@ -580,6 +602,10 @@ fn text_role(ty: Option<&str>) -> Option<JournalRole> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[path = "codex_journal/background_tests.rs"]
+mod background_tests;
 
 #[cfg(test)]
 mod tests {

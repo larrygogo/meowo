@@ -20,6 +20,8 @@ pub mod adapter;
 pub mod claude_journal;
 pub mod codex_journal;
 pub mod timeline;
+#[cfg(test)]
+mod parity_tests;
 pub mod commands;
 pub mod options;
 pub mod failure;
@@ -37,9 +39,11 @@ pub(crate) fn legacy_subagent_locator(item_id: &str, input: Option<&str>) -> Opt
     claude_journal::legacy_subagent_locator(item_id).or_else(|| codex_journal::legacy_subagent_locator(input))
 }
 
-/// 旧日志里尚未标成 `ToolKind::Agent` 的子代理调用（Antigravity `acp:tool:*` 的 `invoke_subagent`）：读出时补齐。
+/// 读旧日志也要有和新会话一样的子任务入口，不重写历史库。
 pub(crate) fn fill_legacy_subagent(item_id: &str, body: &mut meowo_protocol::journal::JournalBody) {
     acp_journal::fill_legacy_subagent(item_id, body);
+    kap::journal::fill_delegation(item_id, body);
+    opencode::journal::fill_delegation(item_id, body);
 }
 
 /// 重新打开已结束的对话会话时沿用原会话行：复活成等待、记新进程 pid。各宿主的 `reopen` 共用。
@@ -591,6 +595,8 @@ fn send_prompt_input_blocking(
     session_id: i64,
     input: adapter::PromptInput,
 ) -> Result<(), String> {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    crate::terminal::source::check_not_switching(session_id)?;
     let plain = input.to_plain_text();
     // 先判再写：CLI 收到这句就触发 UserPromptSubmit，答复得在那之前写好（同 write_managed_terminal）。
     crate::typed_input::submitted(&crate::db_path(), session_id, &plain);

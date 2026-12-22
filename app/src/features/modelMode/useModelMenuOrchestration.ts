@@ -12,6 +12,10 @@ import { useEffect, useRef, useState, type Dispatch, type MutableRefObject, type
 import { refreshSessionModel, writeManagedTerminal, type AgentDescriptor, type AgentId, type ChatHistory, type ChatUi, type LaunchOption, type ModelPreset } from "../../api";
 import type { useT } from "../../i18n";
 import { remoteUi } from "../../remoteMode";
+import { appConfirm } from "../../confirm";
+import { switchSessionSource } from "../../api";
+import { formatBackendError } from "../../i18n/errors";
+import type { ModelSwitcher, SourcePick } from "./ModelSources";
 import type { TerminalAttention, TerminalAttentionOption } from "../../terminalAttention";
 import { effortEntry, modelMenuState } from "../../views/chat/availability";
 import { logChatEvent } from "../../views/chat/chatDiag";
@@ -199,7 +203,7 @@ export function useModelModeData({
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- beforePlanRef 是 useRef 对象，引用稳定，依赖同原来
   }, [history?.agentModes]);
-  return { switchTargets, menuWatching, modeControls, permissionDimension };
+  return { switchTargets, currentAgentDescriptor, menuWatching, modeControls, permissionDimension };
 }
 export type ModelModeData = ReturnType<typeof useModelModeData>;
 
@@ -227,7 +231,9 @@ export type ModelMenuOrchestrationDeps = {
   terminalAttentionRef: MutableRefObject<TerminalAttention | null>;
   setTerminalAttention: Dispatch<SetStateAction<TerminalAttention | null>>;
   sessionSettings: Pick<SessionSettings, "request">;
-  startProviderCopy: (target: AgentDescriptor) => Promise<unknown>;
+  startProviderCopy: (target: AgentDescriptor, model?: string, source?: SourcePick["source"]) => Promise<unknown>;
+  setSourceBusy?: (busy: boolean) => void;
+  refreshSource?: () => void;
   selectModel: (preset: ModelPreset) => Promise<void>;
   selectEffort: (level: string) => Promise<void>;
   /** 卡片作答：按下菜单里的一项（自动选中模型时用）。 */
@@ -503,12 +509,55 @@ export function useModelMenuOrchestration(deps: ModelMenuOrchestrationDeps) {
     return true;
   };
   // 模型按钮与就地菜单（ModelSelect）里归模型菜单管的那些 props；页面级的（history、tone、sessionSettings 等）由装配层补。
+  const current = data.currentAgentDescriptor;
+  const [changingSession, setChangingSession] = useState<number>();
+  const switching = changingSession === sessionId;
+  const switcher: ModelSwitcher | undefined = current && (current.supports_chat_export || current.moves_sessions_across_accounts) && !remoteUi() && sessionId > 0 ? {
+    switching,
+    provider: current.id, agents: [current, ...switchTargets], sessionId, cwd: history?.cwd, refresh: probe.reloadCatalog,
+    pick: async (choice) => {
+      const target = current.id === choice.provider ? current : switchTargets.find((agent) => agent.id === choice.provider);
+      if (!target || !isCurrentOperation() || switching) return;
+      const label = [target.display_name, choice.account, choice.label].join(" · ");
+      if (target.id === current.id && current.moves_sessions_across_accounts) {
+        const busy = () => sending || toneRef.current === "running" || toneRef.current === "blocked";
+        if (busy()) { setSendError(t.chat.modelSourceBusy); return; }
+        if (!choice.from) { setSendError(t.chat.modelSourceFailed); return; }
+        const confirmed = await appConfirm(t.chat.modelSourceConfirm(label), {
+          title: t.chat.modelSourceSwitch, confirmLabel: t.chat.modelSourceSwitch,
+        });
+        if (!confirmed || !isCurrentOperation()) return;
+        if (busy()) { setSendError(t.chat.modelSourceBusy); return; }
+        setChangingSession(sessionId);
+        deps.setSourceBusy?.(true);
+        setSendError("");
+        try {
+          await switchSessionSource(sessionId, current.id, choice.from, choice.source, choice.model);
+        } catch (error) {
+          if (isCurrentOperation()) setSendError(formatBackendError(error, t.locale));
+        } finally {
+          setChangingSession((id) => id === sessionId ? undefined : id);
+          if (isCurrentOperation()) {
+            deps.setSourceBusy?.(false);
+            probe.reloadCatalog();
+            deps.refreshSource?.();
+          }
+        }
+        return;
+      }
+      const confirmed = await appConfirm(t.chat.modelCopyConfirm(label), {
+        title: t.chat.switchModel, confirmLabel: t.chat.modelCopy,
+      });
+      if (confirmed && isCurrentOperation()) await startProviderCopy(target, choice.model, choice.source);
+    },
+  } : undefined;
   const modelSelect = {
+    switcher,
     modelPresets, modelCatalog, modelMenuCommand, modelDropdownReady: probe.modelDropdownReady, switchTargets,
     effortMenu, shownEffort, pickEffort, modelMenuAvailability,
     modelPickerOpen: menus.modelPickerOpen, setModelPickerOpen, setModeMenu, setModelMarketOpen,
     modelPickerOpenUi: menus.modelPickerOpenUi, modelButtonRef: menus.modelButtonRef,
-    menuWatching, modelProbing, modelPicking: refs.modelPicking, modelProbeFailed: probe.modelProbeFailed,
+    menuWatching, modelProbing, modelPicking: refs.modelPicking || switching, modelProbeFailed: probe.modelProbeFailed,
     reloadCatalog: probe.reloadCatalog, endSilentProbe, probeModelMenu, onModelPick,
   } satisfies Partial<ModelSelectProps>;
   // 模式胶囊（ModeSwitcher）里归模式菜单管的那些 props。

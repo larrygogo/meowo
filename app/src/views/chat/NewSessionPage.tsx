@@ -1,5 +1,5 @@
 import { PromptInput } from "../../features/composer/PromptInput";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ATTACHMENT_LIMIT, mergeAttachments, pickAttachments, uploadFailureText, uploadFiles } from "../../features/composer/attachmentUpload";
 import { type AgentId, type LiveSession, type QueuedPromptDto, agentName, getSessionAdminPage, listSubdirectories, pinWorkspace, promptQueueOrphans, promptQueueRestoreOrphan } from "../../api";
@@ -64,15 +64,20 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
   const [restoreText] = useState(() => !prefillCwd || (initialDraft !== null && pathKey(initialDraft.promptCwd) === pathKey(prefillCwd)));
   const form = useNewSessionForm(prefillCwd, (prefill.provider ?? null) as AgentId | null, initialDraft);
   const { cwd, setCwd, provider, setProvider, recent, hooks, busy, phase, repairing, error, setError, agents, avail, opts, setOpts,
-    activeProfiles, relayPins, relaySwitch, pickApiModel, loginOperations, swappedFrom, launchOptions, warn, needLogin, cliDefaults, effort, modelCatalog, uncertainModels, modelCatalogReady, dynamicChoices,
-    surface, setSurface, supportsChat } = form;
+    activeProfiles, relayPins, relaySwitch, pickApiModel, loginOperations, swappedFrom, launchOptions, warn, needLogin, cliDefaults, effort, modelCatalog, staticModel, dynamicChoices,
+    surface, setSurface, supportsChat, switcher } = form;
+  const shownAccount = switcher?.chosen?.account ?? activeProfiles[provider];
   // 账号只有一个模型时也能调思考等级。模型由账号固定，思考等级只作用于这次启动。
   const apiSwitch = relaySwitch[provider];
+  const modelsById = useMemo(() => new Map(modelCatalog.map((entry) => [entry.id, entry])), [modelCatalog]);
   const pinnedTip = (pinned: string) => apiSwitch ? (remote ? t.newSession.launchOption.model : t.newSession.relayAccountModel) : t.newSession.relayPinnedModel(pinned);
   const pinnedValue = (pinned: string) => apiSwitch ? pinned : "";
-  const pinnedOptions = (pinned: string) => apiSwitch
-    ? apiSwitch.models.map((model) => ({ value: model, label: model, short: model }))
-    : [{ value: "", label: pinned, short: pinned }];
+  const pinnedOptions = (pinned: string) => (apiSwitch?.models ?? [pinned]).map((model) => {
+    const match = modelsById.get(model);
+    const entry = match?.relay ? match : undefined;
+    const label = entry?.label || model;
+    return { value: pinnedValue(model), label, modelId: model, group: entry?.group ?? undefined };
+  });
   const [message, setMessage] = useState(restoreText ? initialDraft?.prompt ?? "" : "");
   // 粘进来的截图/文件（用户反馈：新建页粘不了图，只能等会话起来再贴一次）。和对话页同一套
   // 落盘与附件形状，发出去后交给对话页的发送通道，原生贴图 / 附路径降级都在那边。
@@ -290,17 +295,18 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
               )}
               {/* 模型清单来自 CLI 自己（配置文件或离线子命令），默认档写成配置里的那个模型（leader 2026-11-14：
                   新建页的选项与默认值来自 CLI 当前配置）。不选 = 不传 -m，CLI 照自己的配置。 */}
-              {(modelCatalog.length > 0 || ((apiSwitch || effort) && !launchOptions.some((option) => option.id === "model"))) && (() => {
+              {!staticModel && (modelCatalog.length > 0 || apiSwitch || effort || (switcher && relayPins[provider])) && (() => {
                 const pinned = relayPins[provider];
                 const rows = modelChoiceRows(t, modelCatalog, cliDefaults);
                 return (
                   <PillSelect
                     testId="nsp-option-model"
                     variant="catalog"
+                    switcher={switcher}
                     effort={effort}
                     label={t.newSession.launchOption.model}
                     tip={pinned !== undefined ? pinnedTip(pinned) : t.newSession.launchOption.model}
-                    disabled={pinned !== undefined && !apiSwitch && !effort}
+                    disabled={pinned !== undefined && !apiSwitch && !effort && !switcher}
                     // 存着的显式模型恰是默认那一行（值已折成空串）时，按默认行显示。钉死时只显示钉死的模型，
                     // 不然按钮上写着 CLI 配置里的默认模型，实际跑的却是账号的模型。
                     value={pinned !== undefined ? pinnedValue(pinned) : rows.some((row) => row.value === (opts.model ?? "")) ? (opts.model ?? "") : ""}
@@ -327,17 +333,19 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
                 const plan = !!planToggle(option);
                 const agentPill = option.id === "agent";
                 // 图标随选中的档变（第四轮 L4，与对话框的模式胶囊同一套，见 modeIcon.ts）。
-                const picked = initialChoice(option, opts[option.id], cliDefaults, modelCatalogReady);
+                const picked = initialChoice(option, opts[option.id], cliDefaults, modelCatalog.length > 0);
                 const modeIcon = guard || plan || agentPill ? <Icon glyph={modeIconGlyph(modeIconName(option, option.id, picked))} size={14} /> : undefined;
                 return (
                   <PillSelect
                     key={option.id}
                     testId={"nsp-option-" + option.id}
-                    variant={modeIcon ? "mode" : "model"}
+                    variant={option.id === "model" ? "catalog" : modeIcon ? "mode" : "model"}
+                    switcher={option.id === "model" ? switcher : undefined}
+                    effort={option.id === "model" ? effort : undefined}
                     icon={modeIcon}
                     label={optionLabel}
                     tip={pinned !== undefined ? pinnedTip(pinned) : optionLabel}
-                    disabled={pinned !== undefined && !apiSwitch}
+                    disabled={pinned !== undefined && !apiSwitch && !effort && !switcher}
                     value={pinned !== undefined ? pinnedValue(pinned) : picked}
                     options={pinned !== undefined
                       ? pinnedOptions(pinned)
@@ -350,14 +358,16 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
                       }))
                       : option.choices.map((choice) => {
                         const name = launchChoiceName(t, option, choice);
+                        const entry = option.id === "model" ? modelsById.get(choice.id) : undefined;
                         return {
                           value: choice.id,
                           label: name,
                           short: t.chat.modeShortNames[`${option.id}.${choice.id}`]
                             ?? (choice.id === "default" && !guard ? t.newSession.defaultOf(optionLabel) : name),
                           risk: choice.risk,
-                          desc: launchChoiceSub(t, option, choice)
-                            ?? (option.id === "model" && uncertainModels.includes(choice.id) ? t.modes.uncertain : undefined),
+                          desc: launchChoiceSub(t, option, choice),
+                          group: entry?.group ?? undefined,
+                          detail: entry?.uncertain ? t.modes.uncertain : undefined,
                         };
                       })}
                     onChange={(value) => pinned !== undefined ? void pickApiModel(value) : setOpts((current) => ({ ...current, [option.id]: value }))}
@@ -418,7 +428,7 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onOpenSession, on
               )}
             </div>
           )}
-          {activeProfiles[provider] && <div className="nsp-note" data-testid="nsp-active-profile">{t.newSession.activeProfile(activeProfiles[provider]!)}</div>}
+          {shownAccount && <div className="nsp-note" data-testid="nsp-active-profile">{t.newSession.activeProfile(shownAccount)}</div>}
           {/* N-2：分步状态，读屏经 role=status 念出来。 */}
           {busy && phase && (
             <div className="nsp-note" role="status" data-testid="nsp-phase">

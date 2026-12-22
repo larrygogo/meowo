@@ -152,13 +152,15 @@ export function modelChoiceRows(
   t: Dict,
   catalog: readonly ModelCatalogEntry[],
   defaults?: LaunchDefaults | null,
-): { value: string; label: string; group?: string | null; detail?: string; tag?: string }[] {
+): { value: string; label: string; group?: string | null; detail?: string; tag?: string; modelId?: string }[] {
   const configuredModel = defaults?.model || null;
   const configured = configuredModel
     ? catalog.find((entry) => entry.id === configuredModel)
     : catalog.find((entry) => entry.is_default);
   const rows = catalog.map((entry) => ({
     value: entry === configured ? "" : entry.id,
+    // 默认项的提交值为空，搜索和区分同名项仍需要原始 id。
+    modelId: entry.id,
     label: entry.label,
     group: entry.group,
     detail: entry.uncertain ? t.modes.uncertain : undefined,

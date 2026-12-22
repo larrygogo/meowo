@@ -90,6 +90,7 @@ export function NotifySection() {
   // 旧设置文件缺字段时按默认（四类全开）显示，与后端 serde 默认一致。
   const notifyKinds = settings?.notify_kinds ?? SETTINGS_DEFAULTS.notify_kinds;
   const islandAlerts = settings?.island_alerts ?? SETTINGS_DEFAULTS.island_alerts;
+  const islandVisible = settings?.island_visible ?? SETTINGS_DEFAULTS.island_visible;
   // 灵动岛只在 Windows / macOS 上有（Linux 没有岛），没有岛就不给那一列。
   const hasIsland = IS_WIN || IS_MAC;
   // macOS 系统层通知授权：被用户在系统设置拒绝后通知静默不弹，而本开关照常可开——
@@ -158,7 +159,7 @@ export function NotifySection() {
           <div className="row-text" />
           <div className="notify-cols">
             <span className={"notify-col" + (notifyOn ? "" : " is-off")}>{t.settings.notifyColSystem}</span>
-            {hasIsland && <span className="notify-col">{t.settings.notifyColIsland}</span>}
+            {hasIsland && <span className={"notify-col" + (islandVisible ? "" : " is-off")}>{t.settings.notifyColIsland}</span>}
           </div>
         </div>
         {ALERT_KINDS.map((kind) => {
@@ -179,6 +180,7 @@ export function NotifySection() {
                 {hasIsland && <span className="notify-cell">
                   <Switch
                     checked={islandAlerts.includes(kind)}
+                    disabled={!islandVisible}
                     onChange={() => patch({ island_alerts: toggleIn(islandAlerts, kind) })}
                     label={`${t.settings.notifyColIsland} · ${label}`}
                   />

@@ -11,12 +11,12 @@ use crate::transcript::ChatItem;
 use crate::{
     caps::{HookContext, StopOutputs, TelemetryCap, TodoSnapshot},
     transcript::{
-        CompactionDetail, ToolDetail, ToolFacts, ToolKind, TranscriptEvent, TranscriptInfo,
+        CompactionDetail, SubagentOutcome, SubagentSpec, ToolDetail, ToolFacts, ToolKind, TranscriptEvent, TranscriptInfo,
         TranscriptParser, TranscriptSpec, TurnError,
     },
 };
 
-use super::store;
+use super::{store, subagents::SUBAGENTS};
 
 pub static TELEMETRY: OpencodeTelemetry = OpencodeTelemetry;
 pub static TRANSCRIPT: OpencodeTranscript = OpencodeTranscript;
@@ -122,6 +122,15 @@ impl TranscriptSpec for OpencodeTranscript {
         store::materialize(session_id)
     }
 
+    fn resolve_transcript_for_installation(
+        &self,
+        installation: &crate::Installation,
+        _cwd: Option<&str>,
+        session_id: &str,
+    ) -> Option<std::path::PathBuf> {
+        store::materialize_for_installation(session_id, installation)
+    }
+
     /// opencode 自己用小模型起的标题（库里 session.title）。2026-11 起采用（用户定：各家都用
     /// agent 自己起的标题，同 Claude 的 ai-title）；还没起好时是「New session - 时间」，不采。
     fn resolve_title(&self, _: Option<&str>, _: Option<&str>, session_id: &str) -> Option<String> {
@@ -134,6 +143,10 @@ impl TranscriptSpec for OpencodeTranscript {
 
     fn supports_chat(&self) -> bool {
         true
+    }
+
+    fn subagents(&self) -> Option<&'static dyn SubagentSpec> {
+        Some(&SUBAGENTS)
     }
 
     fn locates_by_export(&self) -> bool {
@@ -157,14 +170,14 @@ impl TranscriptSpec for OpencodeTranscript {
 }
 
 /// epoch 毫秒 → ISO-8601 UTC（`ChatItem.timestamp` 与 claude 同形）。
-fn iso_from_ms(ms: i64) -> String {
+pub(super) fn iso_from_ms(ms: i64) -> String {
     let secs = crate::codec::unix_to_iso8601(ms.div_euclid(1000));
     let millis = ms.rem_euclid(1000);
     // unix_to_iso8601 输出以 `Z` 结尾，把毫秒插在它前面。
     format!("{}.{millis:03}Z", secs.trim_end_matches('Z'))
 }
 
-fn parse_line(line: &str) -> Vec<TranscriptEvent> {
+pub(super) fn parse_line(line: &str) -> Vec<TranscriptEvent> {
     let Ok(value) = serde_json::from_str::<Value>(line) else {
         return Vec::new();
     };
@@ -179,10 +192,16 @@ fn parse_line(line: &str) -> Vec<TranscriptEvent> {
                 .get("summary")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            match value.get("part") {
-                Some(part) => part_events(key, part, timestamp, summary),
-                None => Vec::new(),
+            let Some(part) = value.get("part") else { return Vec::new() };
+            let start = value.get("start").and_then(Value::as_str);
+            let mut events = part_events(start.unwrap_or(key), part, timestamp, summary);
+            // 预发调用与最终回执各出现一次。没有分段标记的历史记录仍是一行两条事件。
+            if start.is_some() {
+                events.retain(|event| matches!(event, TranscriptEvent::ToolCall { .. }));
+            } else if flag(&value, "result") {
+                events.retain(|event| matches!(event, TranscriptEvent::ToolResult { .. }));
             }
+            events
         }
         Some("error") => error_events(msg, timestamp, value.get("error")),
         _ => Vec::new(),
@@ -316,6 +335,7 @@ fn tool_events(key: &str, part: &Value, timestamp: Option<String>) -> Vec<Transc
     let call_id = part
         .get("callID")
         .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| key.to_string());
     let state = part.get("state");
@@ -334,6 +354,8 @@ fn tool_events(key: &str, part: &Value, timestamp: Option<String>) -> Vec<Transc
         Some((_, summary, detail)) => (summary, detail),
         None => (tool_summary(&name, input, title), tool_detail(&name, input)),
     };
+    let subagent = SUBAGENTS.detect_call(&name, input);
+    let delegation = subagent.is_some();
     let call = TranscriptEvent::ToolCall {
         id: call_id.clone(),
         timestamp: timestamp.clone(),
@@ -341,7 +363,7 @@ fn tool_events(key: &str, part: &Value, timestamp: Option<String>) -> Vec<Transc
         summary,
         detail,
         name: crate::images::canonical_meowo_tool(&name, OPENCODE_MEOWO_PREFIX),
-        subagent: None,
+        subagent,
         plan: None,
     };
     let (text, is_error, interrupted) = match status {
@@ -366,7 +388,7 @@ fn tool_events(key: &str, part: &Value, timestamp: Option<String>) -> Vec<Transc
                 .unwrap_or_default();
             // 用户按 Esc 时，正在跑的工具以 error 收场，文案固定是这一句（本机 3 次中断都是）。
             // 它是被打断，不是失败：不标红，由前端显示「已中断」。
-            if error == "Tool execution aborted" {
+            if super::tool_aborted(error) {
                 (String::new(), false, true)
             } else {
                 (error.to_string(), true, false)
@@ -392,7 +414,14 @@ fn tool_events(key: &str, part: &Value, timestamp: Option<String>) -> Vec<Transc
             tool_call_id: Some(call_id),
             text,
             is_error,
-            subagent: None,
+            subagent: delegation.then_some(SubagentOutcome {
+                running: 0,
+                completed: u32::from(!is_error && !interrupted),
+                failed: u32::from(is_error),
+                background_running: false,
+                task_id: None,
+                interrupted,
+            }),
             patch: None,
             facts: ToolFacts {
                 interrupted,

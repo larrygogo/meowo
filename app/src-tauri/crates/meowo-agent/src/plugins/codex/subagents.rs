@@ -137,6 +137,7 @@ impl SubagentSpec for CodexSubagents {
         };
         thread_rollout(main_transcript, &thread)
             .map(|rollout| SubagentStream {
+                time_window_ms: None,
                 label: Some(path),
                 status,
                 finished_at,
@@ -177,7 +178,7 @@ impl SubagentSpec for CodexSubagents {
                     Some(main) => thread_rollout(main, thread),
                     None => super::telemetry::find_rollout(thread),
                 }?;
-                Some(SubagentStream { label: None, status: None, finished_at: None, path })
+                Some(SubagentStream { label: None, status: None, finished_at: None, path, time_window_ms: None })
             })
             .collect()
     }

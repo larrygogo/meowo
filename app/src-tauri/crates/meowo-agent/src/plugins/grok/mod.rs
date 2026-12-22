@@ -1,7 +1,7 @@
-//! grok（xAI Grok CLI，命令 `grok`）插件。从基础档升上来，只为接对话界面（ACP）。
+//! grok（xAI Grok CLI，命令 `grok`）插件。登录与 API 账号各用独立的 GROK_HOME。
 //!
 //! 终端会话照旧：不接 hook（grok 没有 Claude 形状的 hook 配置），会话行由宿主在拉起托管终端时自己建，
-//! 状态靠 CLI 自报。新增的只有 [`ACP`] 与遥测桩：
+//! 状态靠 CLI 自报。
 //!
 //! - **ACP**：`grok agent --no-leader stdio`（1.0.106 `grok agent --help`）。实测（隔离 GROK_HOME，未登录）
 //!   initialize 声明 `loadSession`、`sessionCapabilities.{list,resume,close}`，模型清单在
@@ -9,6 +9,9 @@
 //! - **会话存储**：`~/.grok/sessions/<URL 编码的 cwd>/<UUIDv7>/updates.jsonl`，与终端同一处、同一套 id
 //!   （官方文档 17-sessions.md）。未登录取不到非空样本，还没写解析：对话会话的内容走 Meowo 自己的对话日志，
 //!   用 crate 级的 [`crate::journal_only`] 桩。
+
+mod account;
+mod relay;
 
 use crate::{
     id::{self, AgentId},
@@ -38,8 +41,7 @@ static VARIANTS: [Variant; 1] = [Variant {
         candidates: &[".grok"],
     },
     hooks: &crate::catalog::NO_HOOKS,
-    // 登录在 TUI / `grok login` 里做，凭据是 ~/.grok/auth.json；本任务不接账号（SPEC「不做」）。
-    auth: None,
+    auth: Some(&account::AUTH),
     launch: &LAUNCH,
     preflight_trust: true,
 }];
@@ -81,6 +83,15 @@ impl AgentPlugin for Grok {
     fn variants(&self) -> &'static [Variant] {
         &VARIANTS
     }
+    fn account(&self) -> Option<&'static dyn crate::account::AccountCap> {
+        Some(&Grok)
+    }
+    fn profile(&self) -> Option<&'static crate::profile::ProfileSpec> {
+        Some(&account::PROFILE)
+    }
+    fn relay(&self) -> Option<&'static dyn crate::RelayCap> {
+        Some(&Grok)
+    }
     fn acp(&self) -> Option<&'static crate::acp::AcpLaunchSpec> {
         Some(&ACP)
     }
@@ -104,6 +115,89 @@ impl AgentPlugin for Grok {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grok_exposes_login_and_api_accounts_without_migrating_sessions() {
+        let d = crate::descriptor::AgentDescriptor::of(&Grok);
+        assert!(d.supports_account && d.supports_login && d.supports_logout);
+        assert!(d.supports_profiles && d.supports_api_profiles && d.relay.is_some());
+        assert!(Grok.cross_account_session().is_none());
+    }
+
+    #[test]
+    fn grok_reads_only_the_selected_login_and_recognizes_logout() {
+        use crate::ports::{test_doubles::NoHttp, NoKeychain, NoLocalCli, Ports};
+        let ports = Ports {
+            http: &NoHttp,
+            keychain: &NoKeychain,
+            local_cli: &NoLocalCli,
+        };
+        let cap = Grok.account().unwrap();
+        let root = std::env::temp_dir().join(format!("meowo-grok-profile-{}", std::process::id()));
+        let a = Grok.installation_for_profile(&root.join("a")).unwrap();
+        let b = Grok.installation_for_profile(&root.join("b")).unwrap();
+        assert_eq!(
+            a.profile_env(),
+            vec![("GROK_HOME".into(), root.join("a").to_string_lossy().into_owned())]
+        );
+        assert_eq!(a.credentials_path(), Some(root.join("a/auth.json")));
+        std::fs::create_dir_all(&a.data_dir).unwrap();
+        let path = a.credentials_path().unwrap();
+        for bad in ["{", "{}", r#"{"client":{"email":"old@example.com","key":" "}}"#] {
+            std::fs::write(&path, bad).unwrap();
+            assert!(cap.account(&a, &ports).is_none());
+        }
+        std::fs::write(
+            &path,
+            r#"{"https://auth.x.ai::client":{"key":"test-secret","email":"me@example.com","auth_mode":"external"}}"#,
+        )
+        .unwrap();
+        let account = cap.account(&a, &ports).unwrap();
+        assert_eq!(account.email.as_deref(), Some("me@example.com"));
+        assert!(!serde_json::to_string(&account).unwrap().contains("test-secret"));
+        assert!(!cap.usage_supported(&a, &ports));
+        assert!(cap.account(&b, &ports).is_none());
+        std::fs::write(
+            &path,
+            r#"{"https://auth.x.ai::client":{"key":"test-secret","email":null}}"#,
+        )
+        .unwrap();
+        assert!(cap.account(&a, &ports).is_some());
+        std::fs::write(&path, "{}").unwrap();
+        assert!(cap.account(&a, &ports).is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn grok_api_uses_the_xai_route_for_acp_and_terminal() {
+        let relay = Grok.relay().unwrap();
+        let config = crate::RelayConfig {
+            base_url: "https://example.test/v1/",
+            model: "fixture-two",
+            protocol: relay.ui().default_protocol,
+            auth: relay.ui().default_auth,
+            env_options: &[],
+            models: &[],
+        };
+        relay.validate(config, "stable").unwrap();
+        let env = relay.profile_env(config, "test-secret");
+        assert!(env.contains(&("GROK_XAI_API_BASE_URL".into(), "https://example.test/v1".into())));
+        assert!(env.contains(&("XAI_API_KEY".into(), "test-secret".into())));
+        assert!(env.contains(&("GROK_DEFAULT_MODEL".into(), "fixture-two".into())));
+        assert!(env.contains(&("GROK_MODELS_BASE_URL".into(), "https://example.test/v1".into())));
+        assert!(env.contains(&("GROK_MODELS_LIST_URL".into(), "https://example.test/v1/models".into())));
+        let without_model = crate::RelayConfig {
+            base_url: "https://example.test/v1/models",
+            model: "",
+            ..config
+        };
+        let automatic = relay.profile_env(without_model, "test-secret");
+        assert!(relay.api_model_optional());
+        assert!(!automatic.iter().any(|(key, _)| key == "GROK_DEFAULT_MODEL"));
+        assert!(automatic.contains(&("GROK_MODELS_LIST_URL".into(), without_model.base_url.into())));
+        assert_eq!(relay.model_request(config).auth, crate::RelayModelAuth::Bearer);
+        assert_eq!(relay.profile_argv(config, vec!["grok".into()]), ["grok"]);
+    }
 
     #[test]
     fn acp_flags_sit_before_the_stdio_subcommand() {

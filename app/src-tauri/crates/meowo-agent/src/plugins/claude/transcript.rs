@@ -1625,6 +1625,7 @@ impl ParseState {
         TranscriptInfo {
             title: self.custom.clone().or_else(|| self.ai.clone()),
             last_reply_model: self.last_reply_model.clone(),
+            turn_model: None,
             error,
             context_tokens: self.last_usage,
             context_pct,
@@ -1960,9 +1961,16 @@ pub fn transcript_path_in(
 /// 不依赖 cwd，直接在 ~/.claude/projects/*/ 下按 `<session_id>.jsonl` 找 transcript。
 /// transcript 文件名即 session_id（全局唯一），对 cwd 缺失/编码不一致都免疫。
 pub fn find_transcript_by_session(session_id: &str) -> Option<std::path::PathBuf> {
-    let file = format!("{session_id}.jsonl");
     let mut projects = vec![projects_dir()?];
     projects.extend(managed_projects_dirs());
+    find_transcript_in_projects(projects, session_id)
+}
+
+fn find_transcript_in_projects(
+    projects: impl IntoIterator<Item = std::path::PathBuf>,
+    session_id: &str,
+) -> Option<std::path::PathBuf> {
+    let file = format!("{session_id}.jsonl");
     let candidates = projects
         .into_iter()
         .flat_map(|projects| {
@@ -2387,6 +2395,7 @@ impl SubagentSpec for ClaudeSubagents {
             .or_else(|| Self::locate_by_agent_id(main_transcript, tool_use_id))
             .map(|path| {
                 vec![SubagentStream {
+                    time_window_ms: None,
                     label: None,
                     // claude 的 meta.json 只记身份不记结局，没有可靠的状态信号。
                     status: None,
@@ -2983,6 +2992,22 @@ impl TranscriptSpec for ClaudeTranscript {
         session_id: &str,
     ) -> Option<std::path::PathBuf> {
         resolve_path(transcript_path, cwd, session_id)
+    }
+
+    fn resolve_transcript_for_installation(
+        &self,
+        installation: &crate::Installation,
+        cwd: Option<&str>,
+        session_id: &str,
+    ) -> Option<std::path::PathBuf> {
+        let data_dir = &installation.data_dir;
+        if let Some(path) = cwd.and_then(|cwd| {
+            let path = transcript_path_in(data_dir, cwd, session_id);
+            path.exists().then_some(path)
+        }) {
+            return Some(path);
+        }
+        find_transcript_in_projects([data_dir.join("projects")], session_id)
     }
 
     fn resolve_transcript_path_polled(

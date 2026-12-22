@@ -21,6 +21,8 @@ mod account;
 mod spawn;
 mod chat;
 mod restart;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(crate) mod source;
 
 pub(crate) use focus::*;
 pub(crate) use account::*;
@@ -194,13 +196,9 @@ fn splice_stored_launch_args(
     sid: i64,
     target_profile: Option<&str>,
     overrides: Option<&std::collections::HashMap<String, String>>,
-) {
-    let Some(agent) = meowo_agent::resolve(Some(provider)) else {
-        return;
-    };
-    let Ok(store) = open_store(&db_path()) else {
-        return;
-    };
+) -> Option<String> {
+    let agent = meowo_agent::resolve(Some(provider))?;
+    let store = open_store(&db_path()).ok()?;
     let mut selections: std::collections::HashMap<String, String> = store
         .session_launch_args(sid)
         .ok()
@@ -215,12 +213,26 @@ fn splice_stored_launch_args(
             let _ = store.set_session_launch_args(sid, &json);
         }
     }
+    let explicit_model = overrides.is_some_and(|o| o.contains_key("model"));
+    let stale_model = if explicit_model {
+        None
+    } else {
+        store.session_header(sid).ok().and_then(|header| {
+            prepare_resume_model(
+                agent,
+                header.profile.as_deref(),
+                target_profile,
+                header.cwd.as_deref().map(std::path::Path::new),
+                &mut selections,
+            )
+        })
+    };
     // 用运行时观测校正存档的模型档：用户在**终端里**手动 /model 切换不经 GUI，存档
     // 不知道——不校正的话，恢复回放的旧档会把那次切换覆盖掉（实拍：1M 档回落 200K）。
     // 观测源是 statusline 上报的 session_context（display_name + 精确窗口大小），只做
     // 保守推断，认不出就保持存档——见 [`corrected_model_choice`]。本次接管带显式覆盖
     // 时用户刚亲手选过，观测不再插手。
-    if overrides.is_none_or(|o| !o.contains_key("model")) {
+    if !explicit_model {
         if let Some(stored) = selections.get("model").cloned() {
             let observed = store
                 .session_header(sid)
@@ -246,15 +258,13 @@ fn splice_stored_launch_args(
     } else {
         stored_args(agent, &store, sid, &selections, target_profile)
     };
-    if args.is_empty() {
-        return;
-    }
     // resume argv = launch 前缀 + resume 子命令 + 会话 id（registry::resume_argv 的构造）。
     let sub_len = agent.resume_args().len();
     let insert_at = resume.len().saturating_sub(sub_len + 1);
     for (offset, arg) in args.into_iter().enumerate() {
         resume.insert(insert_at + offset, arg);
     }
+    stale_model
 }
 
 /// 存档里的启动选项翻成参数（含压缩时机）。
@@ -278,7 +288,7 @@ fn stored_args(
         selections,
         &env,
         cwd.as_deref().map(std::path::Path::new),
-        true,
+        crate::model_sources::read_pin(selections).ok().flatten().is_none(),
     )
 }
 
@@ -373,13 +383,14 @@ pub(crate) async fn new_session(
     provider: String,
     terminal: Option<String>,
     options: Option<std::collections::HashMap<String, String>>,
+    source: Option<crate::model_sources::ModelSource>,
 ) -> Result<i64, String> {
     // 参数为兼容旧前端保留；托管模式不再由这里预选外部终端，视图与终端类型分别由
     // session_open_in / resume_terminal 决定。
     let _ = terminal;
     let reveal_broker = state.ptys.clone();
     let window_app = app.clone();
-    let temp_id = new_session_inner(app, state.ptys.clone(), cwd, provider, options).await?;
+    let temp_id = new_session_inner(app, state.ptys.clone(), cwd, provider, options, source).await?;
     // 用临时负 id 就能 attach：claim 只改注册表的键，subscriber 挂在 ManagedPty 上，
     // 认领前后都指着同一个 PTY，不会断流。
     tauri::async_runtime::spawn_blocking(move || {
@@ -401,6 +412,7 @@ pub(crate) async fn new_session_inner(
     cwd: String,
     provider: String,
     options: Option<std::collections::HashMap<String, String>>,
+    source: Option<crate::model_sources::ModelSource>,
 ) -> Result<i64, String> {
     let dir = validate_new_session_cwd(&cwd)?;
     let agent = meowo_agent::resolve(Some(&provider)).ok_or("未知 agent")?;
@@ -414,36 +426,40 @@ pub(crate) async fn new_session_inner(
     // 新建时临时选的界面（对话 / 终端）和启动选项一起传来，键就是对话会话标记。取出来不留在选择里：
     // 终端会话的启动选择不该带着它，对话会话的标记下面另写。
     let launch_surface = selections.remove(CHAT_SESSION_MARKER);
-    // 当前账号钉死了模型（全局中转或模型必填的 API 账号）：丢掉用户以前选的模型。不然对话里它会
-    // 填进 thread/start 的 model、终端里变成 `-m`，盖掉账号的模型，中转只认它配置的那个。
-    let active_profile = crate::profile::active_id(agent.id().as_str());
+    // 只有桌面命令的独立参数能选择账号，远程传来的启动选项不能伪造会话标记。
+    crate::model_sources::clear_pin(&mut selections);
     let relay_profile = selections.remove("relay_profile");
-    if let Some(profile) = relay_profile.as_ref() {
-        if active_profile.as_ref() != Some(profile)
-            || !selections.get("model").is_some_and(|model| crate::profile::active_api_models(agent.id()).contains(model))
-        {
-            return Err("settings/model_unknown".into());
-        }
-        if let Some(model) = selections.get_mut("model") {
-            *model = agent.profile_model_id(model);
-        }
-    } else if crate::profile::pinned_model(agent.id()).is_some() {
-        selections.remove("model");
-    }
-    // 代理 + 中转 **+ 当前活跃账号的隔离变量**（`CLAUDE_CONFIG_DIR` 等），三者都在
-    // `launch_env_for_profile` 里。
-    //
-    // 这里曾经只注入代理（`proxy::launch_env`），于是多账号完全不生效：设置页明明切到了另一个
-    // 账号，新开的会话却仍跑在默认账号上——而且毫无迹象，用户只能靠 `/status` 里的邮箱才发现。
-    // 新建会话是**用户切换账号后最先走的一条路**，漏了它等于整个功能没做。
-    let env = launch_env_for_profile(Some(&provider), active_profile.as_deref());
-    // PTY 冷启动与杀软扫描可能阻塞数秒，放 blocking 池；首次 SessionStart hook 会把临时 PTY
-    // 认领为真实数据库 session。
     tauri::async_runtime::spawn_blocking(move || {
+        let scoped = source.is_some();
+        let active_profile = match source {
+            Some(source) => crate::model_sources::select(
+                agent, source, &mut selections, std::path::Path::new(&dir),
+            )?,
+            None => crate::profile::active_id(agent.id().as_str()),
+        };
+        if let Some(profile) = relay_profile.as_ref() {
+            if scoped || active_profile.as_ref() != Some(profile)
+                || !selections.get("model").is_some_and(|model| crate::profile::active_api_models(agent.id()).contains(model))
+            {
+                return Err("settings/model_unknown".into());
+            }
+            if let Some(model) = selections.get_mut("model") {
+                *model = agent.profile_model_id(model);
+            }
+        } else if !scoped && crate::profile::pinned_model(agent.id()).is_some() {
+            // 旧草稿里的模型不能盖掉账号钉死的模型。
+            selections.remove("model");
+        }
+        // 官方系统账号的 id 为空，不能再从全局活跃账号补一次。
+        let env = if scoped {
+            launch_env_for_exact_profile(agent, active_profile.as_deref())
+        } else {
+            launch_env_for_profile(Some(&provider), active_profile.as_deref())
+        };
         // 动态的两类（清单里的模型 `-m`、opencode 自定义 agent）要现读清单校验，放 blocking 池里。
         let profile_env = crate::profile::env_of(agent.id(), active_profile.as_deref());
         // 选了模型却进不了参数（清单里没有）要报错，不能静默按默认模型启动（做空 H3）。
-        if relay_profile.is_none() {
+        if !scoped && relay_profile.is_none() {
             crate::session_settings::check_model_selection(
                 agent,
                 &selections,
@@ -480,7 +496,7 @@ pub(crate) async fn new_session_inner(
             Some(std::path::Path::new(&dir)),
             false,
         ));
-        let argv = crate::profile::argv_of(agent.id(), active_profile.as_deref(), argv);
+        let argv = crate::model_sources::launch_argv(agent, active_profile.as_deref(), &selections, argv)?;
         // 预信任工作目录（与上面的 env 同一个账号），否则 kimi 会停在信任屏、hook 不来、会话不落库。
         prepare_launch_profile(&provider, active_profile.as_deref(), &dir);
         if chat {
@@ -617,7 +633,9 @@ pub(crate) async fn fork_session(
                 None,
             );
             argv.truncate(argv.len().saturating_sub(plugin.resume_args().len() + 1));
-            let mut argv = crate::profile::argv_of(plugin.id(), target_profile.as_deref(), argv);
+            let mut argv = crate::model_sources::launch_argv(
+                plugin, target_profile.as_deref(), &crate::session_settings::stored_selections_of(session_id), argv,
+            )?;
             let env = launch_env_for_resume_target(&provider, target_profile.as_deref());
             match mode {
                 meowo_agent::ForkMode::Args { before, after } => {

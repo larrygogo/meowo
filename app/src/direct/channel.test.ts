@@ -1,7 +1,15 @@
 import { afterEach, expect, it, vi } from "vitest";
 
 afterEach(() => { vi.useRealTimers(); });
-import { acceptAnswer, candidateCounts, connection, gather } from "./channel";
+import {
+  acceptAnswer,
+  candidateCounts,
+  connection,
+  decodeBinaryUpload,
+  encodeBinaryUpload,
+  gather,
+  wireMux,
+} from "./channel";
 
 it("分别统计 Wi-Fi 和移动网络探测到的 IPv4 和 IPv6 映射，避免误判网络", () => {
   const sdp = [
@@ -159,4 +167,142 @@ it("浏览器先报告收集完成时立即发出，不等计时", async () => {
   void gather(pc, { type: "offer" }).then(value => { sdp = value; });
   await vi.advanceTimersByTimeAsync(120);
   expect(sdp).toBe("v=0\r\n");
+});
+
+function createPairChannels() {
+  const closed = { a: false, b: false };
+  const make = (self: "a" | "b") => {
+    const dc = {
+      binaryType: "arraybuffer",
+      readyState: "open",
+      bufferedAmount: 0,
+      bufferedAmountLowThreshold: 0,
+      onmessage: null as ((e: { data: unknown }) => void) | null,
+      onbufferedamountlow: null as (() => void) | null,
+      send(data: string | ArrayBuffer | ArrayBufferView) {
+        if (closed[self]) throw new Error("closed");
+        const peer = self === "a" ? b : a;
+        if (typeof data === "string") {
+          peer.onmessage?.({ data } as MessageEvent);
+        } else if (data instanceof ArrayBuffer) {
+          peer.onmessage?.({ data: data.slice(0) } as MessageEvent);
+        } else {
+          const copy = new Uint8Array(data.byteLength);
+          copy.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+          peer.onmessage?.({ data: copy.buffer } as MessageEvent);
+        }
+      },
+      close() {
+        closed[self] = true;
+        dc.readyState = "closed";
+      },
+    };
+    return dc as unknown as RTCDataChannel;
+  };
+  const a = make("a");
+  const b = make("b");
+  return { a, b, closed };
+}
+
+it("v2 二进制上传编解码无损保留文件名与原始字节，普通 JSON 返回 null", () => {
+  const raw = new Uint8Array([0, 1, 2, 255, 128, 64]);
+  const packet = encodeBinaryUpload("截图 01.png", raw);
+  expect(decodeBinaryUpload(packet)).toEqual({ fileName: "截图 01.png", data: raw });
+  const json = new TextEncoder().encode(JSON.stringify({ kind: "rpc", command: "ping", body: "{}" }));
+  expect(decodeBinaryUpload(json)).toBeNull();
+});
+
+it("v2 多路复用优先发送高优先级小消息，不被大消息阻塞", () => {
+  const sent: (string | Uint8Array)[] = [];
+  const received: { id: number; bytes: Uint8Array }[] = [];
+  const dc = {
+    binaryType: "arraybuffer",
+    readyState: "open",
+    bufferedAmount: 0,
+    bufferedAmountLowThreshold: 0,
+    onmessage: null as ((e: { data: unknown }) => void) | null,
+    onbufferedamountlow: null as (() => void) | null,
+    send(data: string | Uint8Array) {
+      if (data instanceof Uint8Array) {
+        const copy = new Uint8Array(data);
+        sent.push(copy);
+        dc.bufferedAmount += 1024 * 1024;
+      } else {
+        sent.push(data);
+      }
+    },
+    close() {
+      dc.readyState = "closed";
+    },
+  };
+  const sender = wireMux(dc as unknown as RTCDataChannel, () => {});
+  const receiver = wireMux(
+    {
+      binaryType: "arraybuffer",
+      readyState: "open",
+      bufferedAmount: 0,
+      bufferedAmountLowThreshold: 0,
+      onmessage: null,
+      onbufferedamountlow: null,
+      send() {},
+      close() {},
+    } as unknown as RTCDataChannel,
+    (id, bytes) => received.push({ id, bytes }),
+  );
+  sender.enableV2(16 * 1024);
+  receiver.enableV2(16 * 1024);
+
+  // 压满发送窗口后再入队大包（普通）和小包（高优先级）。
+  dc.bufferedAmount = 3 * 1024 * 1024;
+  sender.send(1, new Uint8Array(40 * 1024).fill(7), "normal");
+  sender.send(2, new Uint8Array([9, 8, 7]), "high");
+  expect(sent).toHaveLength(0);
+
+  // 释放一格窗口，高优先级消息 id=2 必须最先发出。
+  dc.bufferedAmount = 0;
+  dc.onbufferedamountlow?.call(dc as unknown as RTCDataChannel);
+  expect(sent.length).toBeGreaterThan(0);
+  const firstFrame = sent[0] as Uint8Array;
+  const firstId = ((firstFrame[1] << 24) | (firstFrame[2] << 16) | (firstFrame[3] << 8) | firstFrame[4]) >>> 0;
+  expect(firstId).toBe(2);
+});
+
+it("v2 取消帧会通知对端并清理重组缓冲", () => {
+  const { a, b } = createPairChannels();
+  const cancelled: number[] = [];
+  const received: number[] = [];
+  const tx = wireMux(a, () => {});
+  const rx = wireMux(b, (id) => received.push(id), (id) => cancelled.push(id));
+  tx.enableV2(16 * 1024);
+  rx.enableV2(16 * 1024);
+
+  // 模拟先发了部分数据，再发 cancel。
+  (a as unknown as { bufferedAmount: number }).bufferedAmount = 0;
+  const big = new Uint8Array(60 * 1024).fill(1);
+  // 截断第二帧之前通过 cancel 通知对端
+  let count = 0;
+  const origSend = a.send.bind(a);
+  a.send = ((data: string | ArrayBuffer | ArrayBufferView) => {
+    if (++count === 2) {
+      (a as unknown as { bufferedAmount: number }).bufferedAmount = 3 * 1024 * 1024;
+    }
+    origSend(data as string);
+  }) as RTCDataChannel["send"];
+
+  tx.send(42, big, "normal");
+  tx.cancel(42);
+  expect(cancelled).toEqual([42]);
+  expect(received).toEqual([]);
+});
+
+it("v1 旧端未升级时仍能正常收发字符串头分帧", () => {
+  const { a, b } = createPairChannels();
+  const received: { id: number; bytes: Uint8Array }[] = [];
+  const tx = wireMux(a, () => {});
+  wireMux(b, (id, bytes) => received.push({ id, bytes }));
+  const payload = new TextEncoder().encode("{\"ok\":true}");
+  tx.send(7, payload);
+  expect(received).toHaveLength(1);
+  expect(received[0].id).toBe(7);
+  expect(new TextDecoder().decode(received[0].bytes)).toBe("{\"ok\":true}");
 });

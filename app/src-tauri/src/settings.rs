@@ -275,6 +275,9 @@ pub(crate) struct Settings {
     /// 贴纸底色预设 key（neutral/classic/slate/moss/plum/rose/amber）。缺省 neutral，兼容老 settings.json。
     #[serde(default = "default_sticker_color")]
     pub(crate) sticker_color: String,
+    /// 老配置缺字段时继续显示。隐藏不改极简模式、位置和各类提醒的选择。
+    #[serde(default = "default_true")]
+    pub(crate) island_visible: bool,
     /// 灵动岛（Windows）收起时显示什么：counts（状态计数，默认）/ focus（最要紧的会话）/ minimal（只有色点）。
     #[serde(default = "default_island_compact")]
     pub(crate) island_compact: String,
@@ -347,8 +350,7 @@ pub(crate) struct Settings {
     /// API 中转元数据。密钥单独存储，绝不随 Settings 序列化或事件下发。
     #[serde(default)]
     pub(crate) relay: crate::relay::RelaySettings,
-    /// 使用引导是否已看过。缺省 false —— 新装用户及老用户升级后首次启动各自动弹一次引导窗口，
-    /// 看完（或点关闭）即置 true，之后只能从托盘/设置手动再看。
+    /// 首次启动是否完成。沿用旧版引导标记，避免老用户升级后被打断。
     #[serde(default)]
     pub(crate) onboarding_seen: bool,
     /// 远程访问总开关（手机浏览器经局域网/Tailscale 使用对话页，见 remote.rs）。
@@ -440,6 +442,7 @@ impl Default for Settings {
             chat_content_width: default_chat_content_width(),
             sticker_style: default_sticker_style(),
             sticker_color: default_sticker_color(),
+            island_visible: true,
             island_compact: default_island_compact(),
             island_strip: false,
             island_auto_strip: true,
@@ -664,7 +667,9 @@ fn save_settings_unlocked(s: &Settings) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(write_failed)?;
     }
     // 原子写：后台轮询线程每 5s 裸读本文件，直写可能被读到半截而回退默认值。
-    crate::fsutil::write_atomic(&path, &body).map_err(write_failed)
+    crate::fsutil::write_atomic(&path, &body).map_err(write_failed)?;
+    crate::island::set_enabled(s.island_visible);
+    Ok(())
 }
 
 /// settings.json 写不进去时的统一 reason（见 [`save_settings_unlocked`]）。
@@ -825,18 +830,19 @@ pub(crate) async fn get_settings() -> Result<Settings, String> {
         .map_err(|e| e.to_string())
 }
 
-/// 引导窗口用：把「已看过引导」落盘。刻意不走 set_settings（那条会校验代理、写各 agent 配置、
-/// 重建托盘、广播事件），引导只需翻一个布尔，用轻量的 update_settings 单改单存即可。
+// 首次建窗和手动关闭引导都只需翻一个布尔，避免 set_settings 重写各 Agent 配置。
+pub(crate) fn finish_first_run() -> Result<(), String> {
+    update_settings(|s| {
+        s.onboarding_seen = true;
+        Ok(())
+    })
+}
+
 #[tauri::command]
 pub(crate) async fn mark_onboarding_seen() -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        update_settings(|s| {
-            s.onboarding_seen = true;
-            Ok(())
-        })
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(finish_first_run)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// 工作区分组的手动顺序（侧栏拖分组头）。单独开口子而不走 set_settings：手机页也要能拖，
@@ -1573,6 +1579,20 @@ mod tests {
         assert!(json.contains(r#""snap_edge":"right""#));
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back.sticker_window, v.sticker_window);
+    }
+
+    #[test]
+    fn island_visibility_defaults_on_and_round_trips_without_changing_alerts() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(serde_json::to_value(&old).unwrap()["island_visible"], true);
+        let hidden: Settings = serde_json::from_str(
+            r#"{"island_visible":false,"island_strip":true,"island_alerts":["approval"]}"#,
+        ).unwrap();
+        let saved = serde_json::to_value(hidden).unwrap();
+        assert_eq!(saved["island_visible"], false);
+        assert_eq!(saved["island_strip"], true);
+        assert_eq!(saved["island_alerts"], serde_json::json!(["approval"]));
+        assert_eq!(serde_json::to_value(Settings::default()).unwrap()["island_visible"], true);
     }
 
     #[test]

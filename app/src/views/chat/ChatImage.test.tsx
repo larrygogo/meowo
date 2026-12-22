@@ -5,7 +5,7 @@ import type { ChatItem } from "../../api";
 import { exportChatImage, resolveChatImage, revealTerminalPath } from "../../api";
 import { ChatMarkdown } from "../ChatMarkdown";
 import { ChatCwdContext } from "./chatCwd";
-import { resetChatImageCache, sentImageArgs, sentImageReceipt, SentImageMessage } from "./ChatImage";
+import { resetChatImageCache, sentImageArgs, sentImageReceipt, SentImageMessage, splitReceiptImages } from "./ChatImage";
 import { FileMarkdown } from "./FileMarkdown";
 import { ChatSessionContext, resetImageHostGate } from "./remoteImageGate";
 import { ToolActivity } from "./ToolActivity";
@@ -64,6 +64,13 @@ describe("agent 发来的图片消息", () => {
     expect(sentImageArgs(withDetail)).toEqual({ source: "a.png", caption: "新图标" });
     expect(sentImageReceipt(result("s", `[Image: source: ${IMG}]`))).toEqual({ images: [IMG], error: null });
     expect(sentImageReceipt(result("s", "[Image error: too_large] 32 MB", true)).error).toEqual({ code: "too_large", message: "32 MB" });
+  });
+
+  it("工具源码里的 Image 标记不会被误认成图片引用", () => {
+    const text = `let path = text.split("[Image: source: ").nth(1).and_then(|rest| rest.strip_suffix(']'));`;
+    const parsed = splitReceiptImages(result("code", text));
+    expect(parsed.images).toEqual([]);
+    expect(parsed.result?.text).toBe(text);
   });
 
   it("图直接可见、带说明，不是收起的工具行；点开灯箱有保存与在文件夹中显示", async () => {

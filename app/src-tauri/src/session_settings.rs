@@ -23,11 +23,41 @@ pub(crate) fn catalog_for(
     env: &[(String, String)],
     cwd: Option<&Path>,
 ) -> Vec<ModelCatalogEntry> {
-    let relay = env
-        .iter()
+    let mut entries = account_catalog(plugin, env, cwd);
+    for entry in entries.iter_mut().filter(|entry| entry.relay) {
+        entry.id = plugin.profile_model_id(&entry.id);
+    }
+    entries
+}
+
+/// 新建页拿账号的原始 id 和 pinned_model 对齐。给 CLI 校验、恢复时再补 OpenCode 的 provider 前缀。
+fn account_catalog(
+    plugin: &'static dyn AgentPlugin,
+    env: &[(String, String)],
+    cwd: Option<&Path>,
+) -> Vec<ModelCatalogEntry> {
+    let agent = plugin.id().as_str();
+    let api = env.iter()
         .find(|(name, _)| name == crate::profile::PROFILE_ENV)
-        .and_then(|(_, profile)| relay_catalog(plugin.id().as_str(), profile));
-    if let Some(Ok(entries)) = relay {
+        .and_then(|(_, profile)| crate::profile::api_of(agent, profile).map(|api| (profile, api)));
+    let relay = api.as_ref().and_then(|(profile, api)| {
+        crate::relay::catalog::for_profile(agent, profile, api).map(|result| (api, result))
+    });
+    if let Some((api, Ok(models))) = relay {
+        // Codex 的本地缓存或内置目录提供了逐模型档位。其他 CLI 以实际会话握手为准。
+        let official = if plugin.launch_reasoning_levels().is_empty() {
+            Vec::new()
+        } else {
+            cli_catalog(plugin, env, cwd)
+        };
+        let default = api.model.trim();
+        let group = url::Url::parse(api.base_url.trim()).ok()
+            .and_then(|url| url.host_str().map(str::to_owned));
+        let mut entries = crate::relay::catalog::entries(agent, models, &official);
+        for entry in &mut entries {
+            entry.group.clone_from(&group);
+            entry.is_default = entry.id == default;
+        }
         return entries;
     }
     let mut entries = cli_catalog(plugin, env, cwd);
@@ -38,34 +68,6 @@ pub(crate) fn catalog_for(
         }
     }
     entries
-}
-
-/// API 账号的模型清单，以它所接中转站的 `/models` 为准。Claude Code 的 `list_models` 接了中转
-/// 也只报官方那套、一个请求都不发给中转站（2.1.341 实测），不问中转站，菜单就只剩写死的官方型号。
-/// None = 不是 API 账号（或没存密钥）；`Some(Err)` = 中转站没问到。
-/// 账号里填的默认模型即使中转站没列也排进来：会话本来就跑着它，菜单里得能切回去。
-pub(crate) fn relay_catalog(agent: &str, profile: &str) -> Option<Result<Vec<ModelCatalogEntry>, String>> {
-    let ids = crate::relay::profile_relay_models(agent, profile)?;
-    let api = crate::profile::api_of(agent, profile);
-    let default_model = api.as_ref().map(|api| api.model.trim().to_owned()).unwrap_or_default();
-    let group = api
-        .as_ref()
-        .and_then(|api| url::Url::parse(api.base_url.trim()).ok())
-        .and_then(|url| url.host_str().map(str::to_owned));
-    Some(ids.map(|mut ids| {
-        if !default_model.is_empty() && !ids.contains(&default_model) {
-            ids.insert(0, default_model.clone());
-        }
-        ids.into_iter()
-            .map(|id| {
-                let mut entry = ModelCatalogEntry::new(id.clone(), id);
-                entry.group = group.clone();
-                entry.is_default = entry.id == default_model;
-                entry.relay = true;
-                entry
-            })
-            .collect()
-    }))
 }
 
 fn cli_catalog(
@@ -168,7 +170,8 @@ pub(crate) fn args_for_selections(
         .get("model")
         .is_some_and(|model| !meowo_agent::declared_model(plugin, model))
     {
-        catalog_for(plugin, env, cwd)
+        crate::model_sources::launch_catalog(plugin, selections, env)
+            .unwrap_or_else(|| catalog_for(plugin, env, cwd))
     } else {
         Vec::new()
     };
@@ -300,6 +303,9 @@ pub(crate) fn session_catalog(
     cwd: Option<&str>,
     app: Option<&tauri::AppHandle>,
 ) -> Vec<ModelCatalogEntry> {
+    if session_id.is_none() {
+        return account_catalog(plugin, env, cwd.map(Path::new));
+    }
     if let (Some(sid), Some(meowo_agent::ModelSwitch::TuiDialog)) =
         (session_id.filter(|sid| *sid > 0), plugin.model_switch())
     {
@@ -822,7 +828,7 @@ pub(crate) fn stored_selections_of(session_id: i64) -> HashMap<String, String> {
         .unwrap_or_default()
 }
 
-fn stored_selections(store: &meowo_store::Store, session_id: i64) -> HashMap<String, String> {
+pub(crate) fn stored_selections(store: &meowo_store::Store, session_id: i64) -> HashMap<String, String> {
     store
         .session_launch_args(session_id)
         .ok()
@@ -869,6 +875,8 @@ fn apply_blocking(
     tui: TuiStateArg,
     before_stop: Option<&dyn Fn() -> Result<(), String>>,
 ) -> Result<SettingsOutcome, String> {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    crate::terminal::source::check_not_switching(session_id)?;
     // 还没建会话（临时 id）：没有任何东西会丢，直接带新参数重开（Kimi 2.6 首条消息前不建会话，
     // research-kimi-gemini §2.3 p7 实测 `kimi -m` 重开后第一条请求就用新模型、不改配置）。
     if session_id < 0 {
@@ -877,7 +885,7 @@ fn apply_blocking(
             .ok_or("settings/session_gone")?;
         let plugin = meowo_agent::resolve(Some(&launch.provider)).ok_or("settings/unsupported")?;
         restart_guard(&tui)?;
-        let profile = crate::profile::active_id(plugin.id().as_str());
+        let profile = crate::model_sources::pending_profile(plugin, &broker.pending_selections(session_id))?;
         let env = crate::profile::env_of(plugin.id(), profile.as_deref());
         let cwd = launch.cwd.as_deref().map(Path::new);
         let catalog = if model.is_some() {
@@ -1718,7 +1726,7 @@ pub(crate) fn host_idle(state: &crate::AppState, history: &meowo_protocol::ipc::
 
 /// Lead 在这个会话里等关卡答复（会话内等待器活着 / 关卡挂起 / 答复还没交给模型），见
 /// meowo_reporter::lead_waiter::holds_restart。
-fn lead_holds_restart(header: &meowo_store::store::SessionHeader) -> bool {
+pub(crate) fn lead_holds_restart(header: &meowo_store::store::SessionHeader) -> bool {
     let Some(registry) = crate::lead::lead_registry() else {
         return false;
     };

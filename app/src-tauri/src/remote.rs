@@ -1072,16 +1072,11 @@ fn related_repo_gate(session_cwd: &str, cwd: &str) -> Result<(), String> {
     }
 }
 
-/// 单文件 diff 的路径收口：必须逐字是改动清单里的一项；要读盘（untracked）的只认 U 条目。
+/// 单文件 diff 的路径必须逐字在当前清单里。只按工作区状态判断未跟踪，避免把冲突的 U 算进去。
 fn changed_file_listed(
-    summary: &meowo_protocol::ipc::GitDiffSummaryDto,
-    path: &str,
-    untracked: bool,
+    files: &[meowo_protocol::ipc::GitChangedFileDto], path: &str, untracked: bool,
 ) -> bool {
-    summary
-        .files
-        .iter()
-        .any(|f| f.path == path && (!untracked || f.status == "U"))
+    files.iter().any(|f| f.path == path && (!untracked || f.worktree_status.as_deref() == Some("U")))
 }
 
 /// git 只读命令的目录收口：只认会话自己的工作目录 / 附加目录（理由见模块头「例外」）。
@@ -1358,26 +1353,20 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
                     .await
                     .unwrap_or(false)
                 }
-                None => match crate::git::git_diff_summary(a.cwd.clone()).await {
-                    // 折叠目录里的文件不在摘要里（摘要只给一条 `dir/`），点开后看 diff 的要再问一次清单。
-                    Ok(summary)
-                        if !changed_file_listed(&summary, &a.path, a.untracked) && a.untracked =>
-                    {
-                        let (cwd, path) = (a.cwd.clone(), a.path.clone());
-                        tauri::async_runtime::spawn_blocking(move || {
-                            crate::git::untracked_file_listed(&cwd, &path)
-                        })
-                        .await
-                        .unwrap_or(false)
-                    }
-                    Ok(summary) => changed_file_listed(&summary, &a.path, a.untracked),
-                    Err(e) => return reply::<()>(Err(e)),
-                },
+                None => {
+                    let (cwd, path, untracked) = (a.cwd.clone(), a.path.clone(), a.untracked);
+                    tauri::async_runtime::spawn_blocking(move || {
+                        crate::git::diff_path_entries(&cwd, &path, untracked)
+                            .is_ok_and(|files| changed_file_listed(&files, &path, untracked))
+                    })
+                    .await
+                    .unwrap_or(false)
+                }
             };
             if !listed {
                 return reply::<()>(Err("remote/not_changed_file".into()));
             }
-            reply(crate::git::git_file_diff(a.cwd, a.path, a.untracked, a.base).await)
+            reply(crate::git::git_file_diff(a.cwd, a.path, a.untracked, a.base, a.staged).await)
         }
         // 写操作：目录收口同 git_file_diff；路径必须在改动清单里由命令自己校验。
         "git_stage" => {
@@ -1987,6 +1976,7 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
                     a.cwd,
                     a.provider,
                     a.options,
+                    None,
                 )
                 .await,
             )
@@ -2944,8 +2934,10 @@ Connection: close
             "save_delivered_file",
             // 终端路径定位不限 cwd，更不能让手机端触发。
             "reveal_terminal_path",
-            // 探宿主磁盘上任意路径在不在，同理只给桌面（手机端正文里的路径本来就不做成链接）。
+            // 任意路径探测只给桌面。手机点对话链接时通过已校验会话目录的文件接口读取。
             "terminal_paths_exist",
+            "can_preview_file",
+            "open_chat_file",
             "open_attached_terminal",
             "open_chat_window",
             "confirm_dialog",
@@ -3387,27 +3379,18 @@ Connection: close
     /// 与 every_bridged_command_has_a_dispatch_arm 同思路。
     #[test]
     fn changed_file_listed_only_admits_listed_paths() {
-        use meowo_protocol::ipc::{GitChangedFileDto, GitDiffSummaryDto};
-        let file = |path: &str, status: &str| GitChangedFileDto {
+        use meowo_protocol::ipc::GitChangedFileDto;
+        let file = |path: &str, status: &str, work: &str| GitChangedFileDto {
             path: path.into(),
             status: status.into(),
             additions: None,
             deletions: None,
             index_status: None,
-            worktree_status: None,
+            worktree_status: Some(work.into()),
             untracked_files: None,
         };
-        let summary = GitDiffSummaryDto {
-            git_available: true,
-            is_repo: true,
-            branch: None,
-            ahead: None,
-            behind: None,
-            files: vec![file("src/a.ts", "M"), file("notes.md", "U")],
-            upstream: None,
-            unpushed: None,
-            push_target: None,
-        };
+        let summary = [file("src/a.ts", "M", "M"), file("notes.md", "U", "U"), file("merge.txt", "U", "!")];
+        assert!(!changed_file_listed(&summary, "merge.txt", true));
         assert!(changed_file_listed(&summary, "src/a.ts", false));
         assert!(changed_file_listed(&summary, "notes.md", true));
         // 读盘分支只认未跟踪条目；清单外的路径（含 ../ 与绝对路径）一律拒。
@@ -3567,7 +3550,7 @@ Connection: close
             "sidebar_git_badges" => parse::<SidebarGitBadgesArgs>(br#"{"cwds":["C:/repo","C:/repo-wt"]}"#).map(|_| ()),
             // api.ts:507（gitFileDiff）
             "git_file_diff" => parse::<GitFileDiffArgs>(
-                br#"{"cwd":"C:/repo-wt","path":"src/a.ts","untracked":false,"base":"0123abcd","sessionCwd":"C:/repo"}"#,
+                br#"{"cwd":"C:/repo-wt","path":"src/a.ts","untracked":false,"staged":true,"sessionCwd":"C:/repo"}"#,
             )
             .map(|_| ()),
             // api.ts（getGitChangesOverview）

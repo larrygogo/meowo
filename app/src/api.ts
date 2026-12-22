@@ -156,9 +156,14 @@ import type { GitJobDto } from "./generated/contracts/GitJobDto";
 import type { MergeResultDto } from "./generated/contracts/MergeResultDto";
 import type { PushResultDto } from "./generated/contracts/PushResultDto";
 import type { PullResultDto } from "./generated/contracts/PullResultDto";
+import type { GitBranchDto } from "./generated/contracts/GitBranchDto";
+import type { GitHistoryEntryDto } from "./generated/contracts/GitHistoryEntryDto";
+import type { GitBlamePageDto } from "./generated/contracts/GitBlamePageDto";
 import type { GitFileDiffDto } from "./generated/contracts/GitFileDiffDto";
 import type { RepoChangesDto } from "./generated/contracts/RepoChangesDto";
 import type { DirEntryDto } from "./generated/contracts/DirEntryDto";
+import type { WorkspaceTextIndexDto } from "./generated/contracts/WorkspaceTextIndexDto";
+import type { WorkspaceTextPageDto } from "./generated/contracts/WorkspaceTextPageDto";
 import type { FileTextDto } from "./generated/contracts/FileTextDto";
 import type { FileOpenerDto } from "./generated/contracts/FileOpenerDto";
 import type { ImagePreviewDto } from "./generated/contracts/ImagePreviewDto";
@@ -1133,8 +1138,16 @@ export type { SidebarGitBadgeDto };
 /** 单个文件的 diff（untracked=true 时由后端读盘合成伪 diff，见 GitFileDiffDto 注释）。 */
 /// base：「已提交未合并」段的文件，看 base..HEAD。sessionCwd：cwd 不是会话目录本身（别的仓库、
 /// worktree）时带上会话目录，手机远程页据此收口。两者没有就不传（老桥不认识的字段会被拒）。
-export function getGitFileDiff(cwd: string, path: string, untracked: boolean, base?: string | null, sessionCwd?: string | null): Promise<GitFileDiffDto> {
-  return invoke("git_file_diff", { cwd, path, untracked, ...(base ? { base } : {}), ...(sessionCwd ? { sessionCwd } : {}) } satisfies GitFileDiffArgs);
+export async function getGitFileDiff(cwd: string, path: string, untracked: boolean, base?: string | null, sessionCwd?: string | null, staged?: boolean): Promise<GitFileDiffDto> {
+  const args = { cwd, path, untracked, ...(base ? { base } : {}), ...(sessionCwd ? { sessionCwd } : {}) } satisfies GitFileDiffArgs;
+  if (base || untracked || staged == null) return invoke("git_file_diff", args satisfies GitFileDiffArgs);
+  try {
+    return await invoke("git_file_diff", { ...args, staged } satisfies GitFileDiffArgs);
+  } catch (error) {
+    // 手机页可能先于桌面更新。只有旧桥明确拒绝新字段时，才退回旧版的合并差异。
+    if (!String(error).includes("remote/bad_args") || !String(error).includes("staged")) throw error;
+    return invoke("git_file_diff", args satisfies GitFileDiffArgs);
+  }
 }
 
 /// 「更改」面板的仓库清单（多仓库 + 已提交未合并），见 git.rs 的 git_changes_overview。
@@ -1285,9 +1298,56 @@ export function forgeLoginCancel(): Promise<void> {
   return invoke("forge_login_cancel");
 }
 
+// 桌面端工作区操作。远程桥没有文件写入和分支管理权限。
+export type WorkspaceAction = "file" | "folder" | "rename" | "trash";
+export function workspaceEntry(cwd: string, action: WorkspaceAction, rel: string, name: string): Promise<void> {
+  return invoke("workspace_entry", { cwd, action, rel, name });
+}
+export function openWorkspaceText(cwd: string, rel: string): Promise<WorkspaceTextIndexDto> {
+  return invoke("open_workspace_text", { cwd, rel });
+}
+export function readWorkspacePage(cwd: string, rel: string, page: WorkspaceTextPageDto, gbk: boolean): Promise<string> {
+  return invoke("read_workspace_page", { cwd, rel, page, gbk });
+}
+export function saveWorkspacePages(cwd: string, rel: string, revision: string, gbk: boolean, changes: [number, string][]): Promise<void> {
+  return invoke("save_workspace_pages", { cwd, rel, revision, gbk, changes });
+}
+export function saveWorkspaceText(cwd: string, rel: string, original: string, text: string): Promise<string | null> {
+  return invoke("save_workspace_text", { cwd, rel, original, text });
+}
+export function gitHistory(cwd: string, path: string | null, anchor: string | null, offset: number): Promise<GitHistoryEntryDto[]> {
+  return invoke("git_history", { cwd, path, anchor, offset });
+}
+export function gitHistoryFiles(cwd: string, oid: string): Promise<GitChangedFileDto[]> {
+  return invoke("git_history_files", { cwd, oid });
+}
+export function gitHistoryDiff(cwd: string, oid: string, path: string): Promise<GitFileDiffDto> {
+  return invoke("git_history_diff", { cwd, oid, path });
+}
+export function gitBlame(cwd: string, path: string, anchor: string | null, offset: number): Promise<GitBlamePageDto> {
+  return invoke("git_blame", { cwd, path, anchor, offset });
+}
+export function gitBranches(cwd: string): Promise<GitBranchDto[]> {
+  return invoke("git_branches", { cwd });
+}
+export type BranchAction = "create" | "rename" | "switch" | "track" | "pull" | "delete";
+export function gitBranchAction(cwd: string, action: BranchAction, branch: string, name: string): Promise<void> {
+  return invoke("git_branch_action", { cwd, action, branch, name });
+}
+
 /** 「文件」页签：列出 cwd 下 rel 目录的直接子条目（目录在前，后端已排序并跳过 .git）。 */
 export function listDirEntries(cwd: string, rel: string, sessionCwd?: string | null): Promise<DirEntryDto[]> {
   return invoke("list_dir_entries", { cwd, rel, ...(sessionCwd ? { sessionCwd } : {}) } satisfies FilePathArgs);
+}
+
+/** 桌面由宿主判断能否直接打开。null 表示系统已接手，否则用返回的绝对路径在文件页打开。 */
+export function openChatFile(cwd: string, path: string, tryDefault: boolean): Promise<string | null> {
+  return invoke("open_chat_file", { cwd, path, tryDefault });
+}
+
+/** 桌面对话里的链接在点击时才查预览能力，手机端没有这个入口。 */
+export function canPreviewFile(cwd: string, rel: string): Promise<boolean> {
+  return invoke("can_preview_file", { cwd, rel });
 }
 
 /** 「文件」页签：读取 cwd 下 rel 文件的文本（后端封顶 200KB、嗅探二进制，见 FileTextDto 注释）。 */
@@ -1609,6 +1669,7 @@ export type Settings = {
   sticker_color: string;
   /** 灵动岛（Windows）收起时显示什么。 */
   island_compact: IslandCompactStyle;
+  island_visible: boolean;
   /** 灵动岛极简模式：收起时只在屏幕顶边留一条细条。 */
   island_strip: boolean;
   /** 灵动岛压在前台最大化窗口的标题栏上时自动收成细条（Windows）。缺省开。 */
@@ -1869,6 +1930,16 @@ export function agentChatUi(provider: AgentId, cwd: string | null, sessionId?: n
  * 该 agent 在用户本机配置里的模型目录（后端读 CLI 自己的配置文件，不起进程、不碰会话）。
  * 空表 = 该 CLI 没声明这项能力或配置读不到。
  */
+export type ModelSource = { id: string | null; relay: boolean };
+export function switchSessionSource(sessionId: number, provider: AgentId, from: ModelSource, source: ModelSource, model: string): Promise<void> {
+  return invoke("switch_session_source", { sessionId, provider, from, source, model });
+}
+export type ModelSourceView = ModelSource & { name: string; current: boolean; models: ModelCatalogEntry[] };
+
+export function modelSources(provider: AgentId, sessionId?: number, cwd?: string | null): Promise<ModelSourceView[]> {
+  return invoke("model_sources", { provider, sessionId: sessionId ?? null, cwd: cwd ?? null });
+}
+
 export function agentModelCatalog(provider: string, sessionId?: number, cwd?: string | null): Promise<ModelCatalogEntry[]> {
   return invoke<ModelCatalogEntry[] | null>("agent_model_catalog", { provider, sessionId: sessionId ?? null, cwd: cwd ?? null } satisfies AgentModelCatalogArgs).then((models) => models ?? []);
 }
@@ -2119,8 +2190,10 @@ export type HooksStatus = "installed" | "missing" | "unknown" | "none";
 /** `options`：启动选项的选择（option id → choice id），映射成 flag 由后端按插件声明表完成。 */
 /** 返回：桌面命令回 () → null（reveal 开窗即导航，前端无需句柄）；远程桥回临时负 id，
  *  移动页据此选中新会话（ChatWindow 的 binding 轮询认领后重绑成真 id）。 */
-export function newSession(cwd: string, provider: AgentId, options?: Record<string, string>): Promise<number | null> {
-  return invoke("new_session", { cwd, provider, options } satisfies NewSessionArgs);
+export function newSession(cwd: string, provider: AgentId, options?: Record<string, string>, source?: ModelSource): Promise<number | null> {
+  return invoke("new_session", {
+    cwd, provider, options, ...(source && { source }),
+  } satisfies NewSessionArgs & { source?: ModelSource });
 }
 
 /** 最近使用过的工作目录（新建面板快捷选择）。 */
@@ -2155,8 +2228,9 @@ export function copySessionToProvider(
   sessionId: number,
   targetProvider: AgentId,
   options?: Record<string, string>,
+  source?: ModelSource,
 ): Promise<SwitchStarted> {
-  return invoke("copy_session_to_provider", { sessionId, targetProvider, options });
+  return invoke("copy_session_to_provider", { sessionId, targetProvider, options, ...(source && { source }) });
 }
 
 /** 接续链回看（按时间升序）。不在链上的会话返回仅含自身的单段。 */

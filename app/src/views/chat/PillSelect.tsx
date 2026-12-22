@@ -2,6 +2,7 @@ import { useLayoutEffect, useState, type ReactElement } from "react";
 import { useMenuPopup } from "../menu";
 import { ChoiceMenu, ChoiceRow } from "../../features/modelMode/ChoiceMenu";
 import type { ModelEffort } from "../../features/modelMode/EffortChoices";
+import type { ModelSwitcher } from "../../features/modelMode/ModelSources";
 import { ModelLabel, ModelMenu } from "./ModelMenu";
 import { useRemotePhone } from "./useMediaQuery";
 import { Icon } from "../../icons/Icon";
@@ -25,6 +26,7 @@ export type PillOption<T extends string> = {
   tag?: string;
   /** 分组头（模型按 provider 分段）：与上一项不同时在它前面插一行组名。 */
   group?: string;
+  modelId?: string;
   /** 选不到（说明行写原因）。 */
   disabled?: boolean;
   /** 分区：与上一项不同时中间画一条分隔线（权限菜单分三区）。 */
@@ -46,7 +48,7 @@ const Chevron = () => (
   <Icon glyph={icChevronDown} size={12} className="chat-model-chevron" />
 );
 
-export function PillSelect<T extends string>({ value, options, onChange, label, icon, variant = "mode", disabled, tip, testId, footer, effort }: {
+export function PillSelect<T extends string>({ value, options, onChange, label, icon, variant = "mode", disabled, tip, testId, footer, effort, switcher }: {
   value: T;
   options: readonly PillOption<T>[];
   onChange: (value: T) => void;
@@ -57,6 +59,7 @@ export function PillSelect<T extends string>({ value, options, onChange, label, 
   /** mode = 权限一类（chat-mode-button）；model = 模型 / Agent 一类（chat-model-select）。 */
   variant?: "mode" | "model" | "catalog";
   effort?: ModelEffort;
+  switcher?: ModelSwitcher;
   disabled?: boolean;
   tip?: string;
   testId?: string;
@@ -94,7 +97,7 @@ export function PillSelect<T extends string>({ value, options, onChange, label, 
         {/* 按钮自带图标（模式类，随选中档变）时不再叠选中项的图标，否则会并排两个同类图标。 */}
         {!icon && current?.icon && <span className="chat-model-icon" aria-hidden="true">{current.icon}</span>}
         {variant === "catalog"
-          ? <ModelLabel name={name} effort={effort?.current} />
+          ? <ModelLabel name={switcher?.chosen?.label ?? name} effort={effort?.current} />
           : <span className="chat-model-label">{name}</span>}
         <Chevron />
       </button>
@@ -103,8 +106,9 @@ export function PillSelect<T extends string>({ value, options, onChange, label, 
           title={label}
           position={ui}
           phone={phone}
-          items={options.map((item) => ({ ...item, id: item.value }))}
-          currentId={value}
+          switcher={switcher}
+          items={switcher?.chosen ? switcher.chosen.models : options.map((item) => ({ ...item, id: item.value }))}
+          currentId={switcher?.chosen?.model ?? value}
           effort={effort}
           probing={false}
           unavailable={null}

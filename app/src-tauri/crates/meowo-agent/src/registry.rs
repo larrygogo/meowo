@@ -858,6 +858,12 @@ pub trait AgentPlugin: Sync {
         false
     }
 
+    /// 恢复已退出的终端时，启动 hook 能否主动唤醒模型读取已答关卡。
+    /// 与在运行中的终端输入答复、向已连接的服务投递各自独立。默认不替用户启动终端。
+    fn lead_wake_on_resume(&self) -> bool {
+        false
+    }
+
     /// PermissionRequest hook 的决策输出会被该 agent **采纳**（阻塞式审批，如 claude/codex 的
     /// 310s hook）。GUI 审批桥只对声明它的 agent 生效：observation-only 的 PermissionRequest
     /// （kimi，5s 超时、忽略 hookSpecificOutput）若也弹 GUI 审批卡，卡片既控制不了真实审批，
@@ -876,8 +882,13 @@ pub trait AgentPlugin: Sync {
         false
     }
 
-    /// 跨账号会话迁移规格（见 [`crate::profile::CrossAccountSession`]）。
-    /// `None` = 不支持：恢复该 agent 的会话时沿用它原先所属的账号。
+    /// 切换账号后能否用当前账号接回旧会话。默认要求能同步会话文件；
+    /// 已确认各账号共用同一份会话库的插件可以直接声明支持。
+    fn supports_cross_account_resume(&self) -> bool {
+        self.cross_account_session().is_some()
+    }
+
+    /// 只有需要跨目录同步会话文件的插件才提供复制规格。
     fn cross_account_session(&self) -> Option<&'static crate::profile::CrossAccountSession> {
         None
     }
@@ -1216,10 +1227,15 @@ pub fn resolve_session_args(
     ) {
         // 中转清单里的默认项就是 API 账号自己的模型，启动环境已经把它设成默认：不再传参数。
         // Kimi 只认环境变量模型的别名 `__kimi_env_model__`，带真名 `-m` 会报「没有配置这个模型」。
-        let account_default = catalog.iter().any(|entry| entry.relay && entry.is_default && entry.id == *model);
+        let variant = plugin.relay().and_then(|cap| {
+            let offered: Vec<_> = catalog.iter().filter(|m| m.relay).map(|m| m.id.as_str()).collect();
+            cap.profile_variant(model, selections.get("effort").map(String::as_str), &offered)
+        });
+        let model = variant.unwrap_or(model);
+        let account_default = variant.is_none() && catalog.iter().any(|entry| entry.relay && entry.is_default && entry.id == model);
         if !account_default && !declared_model(plugin, model) && crate::model_id_allowed(model, catalog) {
             out.push(flag.to_string());
-            out.push(model.clone());
+            out.push(model.to_owned());
         }
     }
     if let Some((option_id, _, flag)) = plugin.dynamic_mode_choices() {
@@ -1285,6 +1301,24 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn relay_review_gateway_resume_uses_offered_variant() {
+        let agy = by_id("antigravity").unwrap();
+        let mut catalog: Vec<_> = ["gemini-4-neon-high", "gemini-4-neon-low"].into_iter().map(|id| {
+            let mut entry = ModelCatalogEntry::new(id, id);
+            entry.relay = true;
+            entry
+        }).collect();
+        let picked = std::collections::HashMap::from([
+            ("model".into(), "gemini-4-neon".into()), ("effort".into(), "low".into())
+        ]);
+        let args = resolve_session_args(agy, &picked, &catalog, &[], true);
+        assert!(args.windows(2).any(|w| w == ["--model", "gemini-4-neon-low"]));
+        catalog.pop();
+        let args = resolve_session_args(agy, &picked, &catalog, &[], true);
+        assert!(!args.iter().any(|arg| arg == "--model"));
+    }
 
     /// API 账号自己的模型（中转清单里的默认项）由启动环境设成默认：切回它不传 `-m`（Kimi 不认真名），
     /// 换到中转的其他模型照常传。
@@ -1378,7 +1412,7 @@ mod tests {
         // antigravity 走模型网关变量（AGY_LLM_GATEWAY_*，取证见 plugins/antigravity/relay.rs）。
         assert_eq!(
             with,
-            ["claude", "kimi", "codex", "antigravity", "opencode"],
+            ["claude", "kimi", "codex", "antigravity", "opencode", "grok"],
             "中转覆盖面变了——新加的那家取证记录写进插件注释了吗？"
         );
         let kimi = by_id("kimi").unwrap().relay().unwrap();

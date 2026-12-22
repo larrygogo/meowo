@@ -21,6 +21,7 @@ const api = vi.hoisted(() => ({
   setApiProfileModel: vi.fn(),
   agentLaunchDefaults: vi.fn(),
   agentModelCatalog: vi.fn(),
+  modelSources: vi.fn(async (): Promise<unknown[]> => []),
 }));
 vi.mock("../../api", async (orig) => ({ ...(await orig<typeof import("../../api")>()), ...api }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
@@ -276,6 +277,26 @@ describe("新建会话表单（新建页）", () => {
     expect(within(plain).getByText("Accept Edits")).toBeTruthy();
   });
 
+  it("静态模型栏也能搜索清单，回车选中后只在点击发送时启动", async () => {
+    api.newSession.mockResolvedValue(-1);
+    api.agentModelCatalog.mockResolvedValue(Array.from({ length: 6 }, (_, i) => ({
+      id: "team/opus-" + i, label: "Opus " + i, group: "工作室", efforts: [],
+    })));
+    renderPage();
+    await screen.findByTestId("nsp-option-model");
+    await waitFor(() => expect(api.agentModelCatalog).toHaveBeenCalled());
+    fireEvent.click(pill("nsp-option-model"));
+    const input = await screen.findByRole("textbox", { name: zh.chat.modelSearchPlaceholder });
+    fireEvent.change(input, { target: { value: "工作室 opus4" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(api.newSession).not.toHaveBeenCalled();
+    expect(pill("nsp-option-model").textContent).toBe("Opus 4");
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith(
+      normalizePath(DIR), "claude", expect.objectContaining({ model: "team/opus-4" }),
+    ));
+  });
+
   it("后端说当前账号钉死了模型时，model 档置灰并注明，其余档不受影响", async () => {
     // 钉死与否由后端按启动规则给出（pinned_model），前端不再自己读中转设置：设置里残留的旧规则不算数。
     api.getAccounts.mockResolvedValue([
@@ -302,7 +323,58 @@ describe("新建会话表单（新建页）", () => {
     expect(api.newSession.mock.calls[0][2]).not.toHaveProperty("model");
   });
 
-  it("API 账号在中转上还有别的模型：模型档可选，选了改账号的模型，启动不另传模型", async () => {
+  it("从官方切到同名中转模型，只为这次启动指定账号", async () => {
+    api.modelSources.mockResolvedValueOnce([
+      { id: null, name: "个人", relay: false, current: true, models: [] },
+      { id: "work", name: "团队", relay: true, current: false, models: [{ id: "opus", label: "Opus" }] },
+    ]);
+    api.newSession.mockResolvedValue(-1);
+    renderPage();
+    await screen.findByTestId("nsp-option-model");
+    fireEvent.click(pill("nsp-option-model"));
+    fireEvent.change(await screen.findByRole("searchbox"), { target: { value: "团队 opus" } });
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Opus/ }));
+    expect(screen.getByTestId("nsp-active-profile").textContent).toContain("团队");
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalled());
+    expect(api.newSession.mock.calls[0][2].model).toBe("opus");
+    expect(api.newSession.mock.calls[0][3]).toEqual({ id: "work", relay: true });
+    expect(api.setApiProfileModel).not.toHaveBeenCalled();
+  });
+
+  it("浏览其他 Agent 不改表单，选中模型才切换到对应的官方账号", async () => {
+    api.modelSources.mockResolvedValueOnce([{ id: "company", name: "团队", current: true, relay: true, models: [] }]);
+    api.modelSources.mockResolvedValueOnce([{ id: null, name: "个人", current: true, relay: false, models: [
+      { id: "shared", label: "Shared", efforts: ["low", "high"] },
+    ] }]);
+    api.agentLaunchDefaults.mockResolvedValue({ model: null, choices: { effort: "low" }, reasoning_levels: ["low", "high"] });
+    api.newSession.mockResolvedValue(-1);
+    renderPage();
+    await screen.findByTestId("nsp-option-model");
+    fireEvent.click(pill("nsp-option-model"));
+    await screen.findByRole("searchbox");
+    fireEvent.click(screen.getByRole("button", { name: "Codex" }));
+    const model = await screen.findByRole("menuitem", { name: "Shared" });
+    expect(pill("nsp-agent").textContent).toContain("Claude");
+    fireEvent.click(model);
+    expect(pill("nsp-agent").textContent).toContain("Codex");
+    expect(pill("nsp-option-model").textContent).toContain("Shared");
+    expect(api.newSession).not.toHaveBeenCalled();
+    api.modelSources.mockResolvedValueOnce([{ id: null, name: "个人", current: true, relay: false, models: [
+      { id: "shared", label: "Shared", efforts: ["low", "high"] },
+    ] }]);
+    await waitFor(() => expect(pill("nsp-option-model").textContent).toContain("Low"));
+    fireEvent.click(pill("nsp-option-model"));
+    fireEvent.change(await screen.findByRole("slider"), { target: { value: "1" } });
+    expect(pill("nsp-option-model").textContent).toContain("High");
+    fireEvent.click(pill("nsp-option-model"));
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith(
+      normalizePath(DIR), "codex", expect.objectContaining({ model: "shared", effort: "high" }), { id: null, relay: false },
+    ));
+  });
+
+  it("当前中转账号的模型也只改本次启动，清单还没读到时不能改默认模型", async () => {
     api.getAccounts.mockResolvedValue([
       { provider: "claude", account: null, usage: null, usage_supported: false, active_is_api: true, pinned_model: "m-a", api_models: ["m-a", "m-b"], api_profile_id: "acc" },
     ]);
@@ -315,11 +387,11 @@ describe("新建会话表单（新建页）", () => {
     expect(pill("nsp-option-model").textContent).toContain("m-a");
     fireEvent.click(pill("nsp-option-model"));
     fireEvent.click(await screen.findByRole("menuitem", { name: /m-b/ }));
-    await waitFor(() => expect(api.setApiProfileModel).toHaveBeenCalledWith("claude", "acc", "m-b"));
+    expect(api.setApiProfileModel).not.toHaveBeenCalled();
     await waitFor(() => expect(pill("nsp-option-model").textContent).toContain("m-b"));
     fireEvent.click(screen.getByTestId("nsp-send"));
     await waitFor(() => expect(api.newSession).toHaveBeenCalled());
-    expect(api.newSession.mock.calls[0][2]).not.toHaveProperty("model");
+    expect(api.newSession.mock.calls[0][2]).toMatchObject({ model: "m-b", relay_profile: "acc" });
   });
 
   it("自建账号沿用 Agent 思考等级，单次改选只传给当前会话", async () => {
@@ -339,6 +411,21 @@ describe("新建会话表单（新建页）", () => {
     expect(api.newSession.mock.calls[0][2]).not.toHaveProperty("model");
     expect(api.setApiProfileModel).not.toHaveBeenCalled();
     expect(localStorage.getItem("meowo-launch-selections")).not.toContain("effort");
+  });
+
+  it("中转展示匹配的模型名，旧思考档不适用时按模型默认档启动", async () => {
+    api.listAgents.mockResolvedValue(descriptors(["codex"]));
+    api.getSettings.mockResolvedValue({ default_agent: "codex", agent_launch: { codex: { args: "-c model_reasoning_effort=persistent" } } });
+    api.agentLaunchDefaults.mockResolvedValue({ model: null, choices: {}, reasoning_levels: ["low", "medium", "high", "persistent"] });
+    api.agentModelCatalog.mockResolvedValue([
+      { id: "openai/gpt-5.5", label: "GPT-5.5", relay: true, efforts: ["low", "medium", "high"], default_effort: "medium" },
+    ]);
+    api.getAccounts.mockResolvedValue([{ provider: "codex", account: {}, pinned_model: "openai/gpt-5.5" }]);
+    api.newSession.mockResolvedValue(-7);
+    renderPage();
+    await waitFor(() => expect(pill("nsp-option-model").textContent).toBe("GPT-5.5 · Medium"));
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith(normalizePath(DIR), "codex", expect.objectContaining({ effort: "medium" })));
   });
 
   it("只提供固定模型时仍可打开菜单，按模型限制档位，沿用默认不写覆盖", async () => {

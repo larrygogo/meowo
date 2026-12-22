@@ -3,11 +3,11 @@
 // 后端把页面存成快照（chat_views.rs），回执最后一行 `[View: {JSON}]` 是标题、指纹、大小、可选高度。
 // 页面从独立的源出（桌面 meowo-view 协议、手机 /view/ 路由），iframe 只给 allow-scripts：页面碰不到
 // Meowo 的 DOM、存储和接口。宿主和页面只走 postMessage，消息名用 MCP Apps 的子集：
-//   页面 → 宿主：ui/notifications/size-changed（高度）、ui/message（放进输入框，不替用户发）、
+//   页面 → 宿主：ui/notifications/initialized（滚动通道）、ui/notifications/size-changed（高度）、ui/message（放进输入框，不替用户发）、
 //               ui/open-link（打开链接）、meowo/view-missing（快照已被回收）
 //   宿主 → 页面：ui/notifications/host-context-changed（主题）
 // 只认来自本卡 iframe 的消息（event.source 比对），字段逐个校验。
-import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { viewSrc } from "../../assetSrc";
 import { Icon } from "../../icons/Icon";
@@ -22,6 +22,7 @@ import { ImageFailure } from "./ChatImage";
 import { openInPanel, safeLink } from "./panelLinks";
 import { openPhonePreview } from "./phonePreview";
 import { useToolRunState } from "./toolState";
+import { RELEASE_FOLLOW_EVENT } from "./useStickToBottom";
 import type { ToolCall, ToolOutcome } from "./toolSteps";
 
 export type ViewReceipt = { title: string; id: string; bytes: number; height: number | null };
@@ -115,6 +116,7 @@ export function ViewFrame({ id, title, fixedHeight, maxHeight, onMissing, onEsca
   const theme = useDocumentTheme();
   const actions = useContext(ChatActionsContext);
   const frame = useRef<HTMLIFrameElement>(null);
+  const [scrollPort, setScrollPort] = useState<MessagePort | null>(null);
   const [reported, setReported] = useState<number | null>(null);
   // 地址只按首次的主题定：之后换主题发消息过去，不重载页面（重载会丢掉用户在页面里点出来的状态）。
   const [src] = useState(() => viewSrc(id, theme));
@@ -128,12 +130,18 @@ export function ViewFrame({ id, title, fixedHeight, maxHeight, onMissing, onEsca
   escape.current = onEscape;
   const link = useRef(onLink);
   link.current = onLink;
-  useEffect(() => {
+  // 桥在页面脚本之前交出端口，可能早于首帧绘制。只认第一次，页面后发的普通消息不能滚动对话。
+  useLayoutEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (!frame.current || event.source !== frame.current.contentWindow) return;
       const message = asMessage(event.data);
       if (!message) return;
       switch (message.method) {
+        case "ui/notifications/initialized": {
+          const port = event.ports[0];
+          if (interactive && port) setScrollPort((current) => current ?? port);
+          break;
+        }
         case "ui/notifications/size-changed": {
           const height = Number(message.params.height);
           if (Number.isFinite(height) && height > 0) setReported(Math.ceil(height));
@@ -176,6 +184,31 @@ export function ViewFrame({ id, title, fixedHeight, maxHeight, onMissing, onEsca
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
   }, [fillPrompt, interactive]);
+
+  useEffect(() => () => scrollPort?.close(), [scrollPort]);
+  useLayoutEffect(() => {
+    if (!scrollPort) return;
+    const chat = !fill && interactive ? frame.current?.closest<HTMLElement>(".chat-scroll") : null;
+    scrollPort.postMessage(!!chat);
+    if (!chat) return;
+    // 起手就在边缘时浏览器可能已把整次滑动交给对话。位置一旦由别处改变，就不再补滚，避免走两倍。
+    let expected: number | null = null;
+    scrollPort.onmessage = ({ data }: MessageEvent<unknown>) => {
+      if (data === "start") {
+        expected = chat.scrollTop;
+        return;
+      }
+      if (data === "end" || chat.scrollTop !== expected) {
+        expected = null;
+        return;
+      }
+      if (typeof data !== "number" || !Number.isFinite(data) || !data || Math.abs(data) > chat.clientHeight) return;
+      if (data < 0 && chat.scrollTop > 0) chat.dispatchEvent(new Event(RELEASE_FOLLOW_EVENT));
+      chat.scrollBy({ top: data, behavior: "instant" });
+      expected = chat.scrollTop;
+    };
+    return () => { scrollPort.onmessage = null; };
+  }, [scrollPort, fill, interactive]);
 
   // 主题变了告诉页面（桥把它写到 <html data-theme> 与 color-scheme 上）。
   useEffect(() => {
@@ -327,7 +360,7 @@ export function ViewCard({ view }: { view: ViewReceipt }) {
         </div>
         <div className="chat-view-body">
           {ask.url && <LinkAsk url={ask.url} onOpen={() => ask.settle(ask.url, true)} onDismiss={() => ask.settle(ask.url, false)} />}
-          <ViewFrame key={reload} id={view.id} title={view.title} className="chat-view-frame"
+          <ViewFrame key={reload} id={view.id} title={view.title} className="chat-view-frame" fill={zoomed}
             fixedHeight={zoomed ? null : view.height} maxHeight={zoomed ? undefined : maxHeight}
             onMissing={() => setMissing(true)} onEscape={zoomed ? close : undefined} onLink={ask.request} />
         </div>

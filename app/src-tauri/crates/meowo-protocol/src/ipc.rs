@@ -613,6 +613,10 @@ pub struct ChatModelDto {
     pub label: String,
     /// 这个模型可选的思考档（Claude 每个模型各报一份）。
     pub efforts: Vec<String>,
+    /// 切换模型时，原来的档位不适用就采用该模型声明的默认档。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub default_effort: Option<String>,
 }
 
 /// 已停用的「Meowo 托管」会话的对话页提示。
@@ -1724,6 +1728,73 @@ pub struct GitFileDiffDto {
     pub diff: String,
     /// diff 文本超过上限被截断时为 true（前端据此显示截断提示）。
     pub truncated: bool,
+}
+
+/// 本地提交历史，保留完整对象名，避免短哈希冲突或翻页时漂移。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct GitHistoryEntryDto {
+    pub oid: String,
+    pub subject: String,
+    pub author: String,
+    pub date: String,
+}
+
+/// 翻页使用同一版文件，不能拿第一行的来源提交当成整份文件的版本。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct GitBlamePageDto {
+    pub revision: String,
+    pub lines: Vec<GitBlameLineDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct GitBlameLineDto {
+    pub oid: String,
+    pub author: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct GitBranchDto {
+    pub name: String,
+    pub current: bool,
+    pub upstream: String,
+    pub remote: bool,
+    pub occupied: bool,
+}
+
+/// 大文件分页只传每段的字节范围和校验值，不为每个打开的窗口常驻一份原文。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceTextPageDto {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub start: u64,
+    pub bytes: u32,
+    pub digest: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceTextIndexDto {
+    pub pages: Vec<WorkspaceTextPageDto>,
+    pub text: String,
+    pub gbk: bool,
+    pub revision: String,
 }
 
 /// 「文件」页签目录树的一个条目（list_dir_entries 的返回元素）。

@@ -621,6 +621,7 @@ pub(crate) fn live_counts_now(
         &runtimes,
         &approvals,
         &screen_states,
+        &|id| crate::acp::adapter::background_counts(id).busy(),
         &|_| true,
     )?;
     // 外库(安装版)会话也计入角标——列表并入了外库卡(get_live_sessions_page 的
@@ -651,6 +652,8 @@ fn counts_for_store(
     runtimes: &SessionRuntimeIndex,
     approvals: &std::collections::HashSet<i64>,
     screen_states: &std::collections::HashMap<i64, super::pty::ScreenSight>,
+    // 外库可能有同号会话，只能读本实例自己托管的后台任务。
+    live_background: &dyn Fn(i64) -> bool,
     // 只数哪些会话（running / waiting 两项；total / archived 不受它影响）。
     keep: &dyn Fn(i64) -> bool,
 ) -> Result<meowo_store::query::LiveSessionCounts, String> {
@@ -713,7 +716,7 @@ fn counts_for_store(
             now,
         );
         match view.tab_class(&candidate.status, || {
-            background_busy(
+            live_background(candidate.id) || background_busy(
                 tx_cache,
                 provider,
                 candidate.cwd.as_deref(),
@@ -755,6 +758,7 @@ pub(crate) fn managed_running_now(app: &tauri::AppHandle) -> Result<i64, String>
         &runtimes,
         &approvals,
         &screen_states,
+        &|id| crate::acp::adapter::background_counts(id).busy(),
         &|id| pty_live.contains(&id),
     )?;
     Ok(counts.running + pendings)
@@ -783,6 +787,7 @@ fn foreign_counts(
         runtimes,
         &empty,
         &no_screens,
+        &|_| false,
         &|_| true,
     )
     .ok()
@@ -1603,9 +1608,10 @@ pub(crate) fn live_sessions_blocking(
             );
             // waiting|running：SQL 只出候选并集，这里按统一口径裁归属（与卡片状态环、
             // 角标同源，见 tab_class 文档）。未连接项 tab_class 恒 None，天然被裁掉。
+            let background = crate::acp::adapter::background_counts(session.session.id);
             let class_ok = !class_filtered
                 || view.tab_class(&session.session.status, || {
-                    background_busy(
+                    background.busy() || background_busy(
                         tx_cache,
                         &session.provider,
                         session.cwd.as_deref(),
@@ -1622,6 +1628,7 @@ pub(crate) fn live_sessions_blocking(
                 );
                 if let Some(mut item) = enrich(tx_cache, session, connected, pty_managed, &runtime)
                 {
+                    background.merge(&mut item.busy_shells, &mut item.busy_subagents);
                     // 结束入口放宽到「进程还活着」：托管 PTY 被 broker 收掉但进程成孤儿的
                     // 会话，stop_managed_terminal 能按 pid 杀树兜底（见 session_endable）。
                     item.endable = session_endable(pid, live.alive, pty_managed, item.background);
@@ -2444,6 +2451,7 @@ mod tests {
                 &no_runtimes,
                 &no_approvals,
                 &no_screens,
+                &|_| false,
                 &|_| true,
             )
             .unwrap()

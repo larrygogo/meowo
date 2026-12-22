@@ -61,6 +61,12 @@ describe("模型标签学习", () => {
 });
 
 describe("currentPresetId", () => {
+  it("同名时优先匹配原始 id，只有含糊的名字时不猜来源", () => {
+    const copies = [{ id: "a/opus", label: "Opus" }, { id: "b/opus", label: "Opus" }];
+    expect(currentPresetId(copies, "Opus")).toBeNull();
+    expect(currentPresetId([...copies, { id: "opus", label: "Opus" }], "opus")).toBe("opus");
+    expect(currentPresetId(copies, "b/opus")).toBe("b/opus");
+  });
   const presets = [
     { id: "opus", label: "Opus 5" },
     { id: "opusplan", label: "Opus Plan" },

@@ -31,7 +31,7 @@ fn reopen_chat_session_blocking(
 }
 
 /// 这家能不能开对话会话：声明了结构化协议、CLI 版本够。
-fn chat_agent_ready(provider: &str) -> Result<&'static dyn meowo_agent::AgentPlugin, String> {
+pub(super) fn chat_agent_ready(provider: &str) -> Result<&'static dyn meowo_agent::AgentPlugin, String> {
     let agent = meowo_agent::resolve(Some(provider)).ok_or("未知 agent")?;
     if agent.chat_protocol().is_none() {
         return Err(format!("{} 没有对话界面", agent.display_name()));
@@ -53,8 +53,20 @@ pub(super) fn reopen_as_chat(
     sid: i64,
     adopt: bool,
 ) -> Result<(), String> {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    super::source::check_not_switching(sid)?;
+    reopen_with_source(app, broker, sid, adopt, None)
+}
+
+pub(super) fn reopen_with_source(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    sid: i64,
+    adopt: bool,
+    route: Option<&crate::model_sources::ResumeSource>,
+) -> Result<(), String> {
     if crate::acp::is_active(sid) {
-        return Ok(());
+        return if route.is_some() { Err("settings/session_gone".into()) } else { Ok(()) };
     }
     let store = open_store(&db_path())?;
     let header = store.session_header(sid).map_err(|e| e.to_string())?;
@@ -66,12 +78,8 @@ pub(super) fn reopen_as_chat(
         .clone()
         .filter(|d| std::path::Path::new(d).is_dir())
         .ok_or("项目目录已不存在，无法在原位置恢复会话")?;
-    let mut selections: std::collections::HashMap<String, String> = store
-        .session_launch_args(sid)
-        .ok()
-        .flatten()
-        .and_then(|json| serde_json::from_str(&json).ok())
-        .unwrap_or_default();
+    let mut selections = route.map(|r| r.selections.clone())
+        .unwrap_or_else(|| crate::session_settings::stored_selections(&store, sid));
     // 只有对话里开的会话才回到对话。终端会话（包括「在终端继续」过的）这家即使改成了对话，
     // 恢复也还在终端里，不悄悄换通道（Claude 的对话走 -p，计费口径和终端不同）。用户在终端画面里
     // 明确点了「在对话中继续」（adopt）才转。
@@ -82,9 +90,19 @@ pub(super) fn reopen_as_chat(
     // 把会话资料同步到活跃账号、在活跃账号上接回；其余家回到会话原账号。此前这里固定取原账号，
     // 切完账号重启对话会话也还落在旧账号上。
     #[cfg(any(target_os = "windows", target_os = "macos"))]
-    let profile = prepare_session_for_active_profile(&provider, &header.cc_session_id)?;
+    let profile = match route {
+        Some(route) => route.profile.clone(),
+        None => prepare_session_for_active_profile(&provider, &header.cc_session_id)?,
+    };
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let profile = profile_of_session(&header.cc_session_id);
+    let stale_model = if route.is_some() { None } else { prepare_resume_model(
+        agent,
+        header.profile.as_deref(),
+        profile.as_deref(),
+        Some(std::path::Path::new(&dir)),
+        &mut selections,
+    ) };
     let env = super::account::launch_env_for_exact_profile(agent, profile.as_deref());
     let profile_env = crate::profile::env_of(agent.id(), profile.as_deref());
     crate::agent_launch::check_command(agent)?;
@@ -96,11 +114,13 @@ pub(super) fn reopen_as_chat(
         Some(std::path::Path::new(&dir)),
         false,
     ));
-    let argv = crate::profile::argv_of(agent.id(), profile.as_deref(), argv);
+    let argv = crate::model_sources::launch_argv(agent, profile.as_deref(), &selections, argv)?;
     crate::acp::reopen(app, broker, sid, &provider, &argv, &header.cc_session_id, &dir, &env, &selections)?;
     // 接上了再写回实际账号：切账号的计数按会话行的账号判，不写回会一直数成「还在旧账号上」。
     #[cfg(any(target_os = "windows", target_os = "macos"))]
-    record_resumed_profile(&header.cc_session_id, profile.as_deref());
+    if route.is_none() {
+        record_resumed_profile(&header.cc_session_id, profile.as_deref(), stale_model.as_deref());
+    }
     if adopt {
         // 接上了才补标记：失败时这条会话还是 CLI 会话，恢复照旧回终端。写不进去不致命。
         let mut stored = selections.clone();
@@ -138,10 +158,10 @@ static CONTINUING_IN_CHAT: std::sync::LazyLock<std::sync::Mutex<std::collections
     std::sync::LazyLock::new(Default::default);
 
 /// 占住一个会话的「在对话中继续」，离开作用域（成功、出错、panic）时放开。已被占住返回 None。
-struct ContinueInChatSlot(i64);
+pub(super) struct ContinueInChatSlot(i64);
 
 impl ContinueInChatSlot {
-    fn take(sid: i64) -> Option<Self> {
+    pub(super) fn take(sid: i64) -> Option<Self> {
         let mut busy = CONTINUING_IN_CHAT.lock().unwrap_or_else(|e| e.into_inner());
         // 用 then（闭包）而不是 then_some：后者先把 Self 造出来，占不到时它在持锁状态下被丢弃，Drop 再拿同一把锁
         // 就死锁了，还会把别人占着的记录删掉。
@@ -156,6 +176,8 @@ impl Drop for ContinueInChatSlot {
 }
 
 fn continue_in_chat_blocking(app: tauri::AppHandle, broker: crate::pty::PtyBroker, sid: i64) -> Result<(), String> {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    super::source::check_not_switching(sid)?;
     if crate::acp::is_active(sid) {
         return Ok(());
     }
@@ -224,6 +246,8 @@ fn continue_in_terminal_blocking(
     cols: u16,
     rows: u16,
 ) -> Result<(), String> {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    super::source::check_not_switching(sid)?;
     if broker.is_active(sid) {
         return Ok(());
     }
@@ -366,7 +390,7 @@ fn chat_relaunch(sid: i64, command: &str) -> Result<ChatRelaunch, String> {
         Some(std::path::Path::new(&dir)),
         false,
     ));
-    let argv = crate::profile::argv_of(agent.id(), profile.as_deref(), argv);
+    let argv = crate::model_sources::launch_argv(agent, profile.as_deref(), &selections, argv)?;
     Ok(ChatRelaunch { store, header, dir, stored, selections, env, argv })
 }
 

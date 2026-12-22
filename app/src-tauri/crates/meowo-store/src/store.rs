@@ -1475,6 +1475,16 @@ impl Store {
         Ok(())
     }
 
+    /// 账号切换成功后只清理本次跳过的旧模型，保留重启期间另选的模型和其他设置。
+    pub fn clear_launch_model_if(&self, session_id: i64, model: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE sessions SET launch_args = json_remove(launch_args, '$.model')
+             WHERE id = ?1 AND json_valid(launch_args) AND json_extract(launch_args, '$.model') = ?2",
+            rusqlite::params![session_id, model],
+        )?;
+        Ok(())
+    }
+
     /// 读会话的启动选项选择 map（JSON 对象）。NULL/行不存在 → None。
     pub fn session_launch_args(&self, session_id: i64) -> Result<Option<String>, StoreError> {
         use rusqlite::OptionalExtension;
@@ -1962,6 +1972,29 @@ impl Store {
         profile: Option<&str>,
         now_ms: i64,
     ) -> Result<(), StoreError> {
+        self.update_session_source(session_id, profile, now_ms, None)
+    }
+
+    /// 账号和模型在同一笔事务里提交，避免恢复时读到新账号配旧模型。
+    pub fn set_session_source(
+        &self,
+        session_id: i64,
+        profile: Option<&str>,
+        launch_args: &str,
+    ) -> Result<(), StoreError> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        self.update_session_source(session_id, profile, now, Some(launch_args))
+    }
+
+    fn update_session_source(
+        &self,
+        session_id: i64,
+        profile: Option<&str>,
+        now_ms: i64,
+        launch_args: Option<&str>,
+    ) -> Result<(), StoreError> {
         let tx = self.conn.unchecked_transaction()?;
         let row = tx.query_row(
             "SELECT profile, started_at FROM sessions WHERE id = ?1",
@@ -1982,8 +2015,8 @@ impl Store {
             )?;
         }
         tx.execute(
-            "UPDATE sessions SET profile = ?1 WHERE id = ?2",
-            rusqlite::params![profile, session_id],
+            "UPDATE sessions SET profile = ?1, launch_args = COALESCE(?3, launch_args) WHERE id = ?2",
+            rusqlite::params![profile, session_id, launch_args],
         )?;
         tx.commit()?;
         Ok(())

@@ -35,7 +35,7 @@ it("已配对的手机刷新时先恢复界面，通道打开后原地恢复操�
   const { rerender } = render(app);
   expect(document.querySelector(".direct-gate")).toBeNull();
   const input = screen.getByLabelText("草稿");
-  expect(input.closest("[inert]")).toBeTruthy();
+  expect(input.closest("[inert]")).toBeNull();
   connection.state = "connected";
   rerender(<DirectGate><input aria-label="草稿" /></DirectGate>);
   expect(screen.getByLabelText("草稿")).toBe(input);
@@ -47,5 +47,6 @@ it("已配对的手机刷新时先恢复界面，通道打开后原地恢复操�
   connection.state = "failed";
   rerender(<DirectGate><input aria-label="草稿" /></DirectGate>);
   expect(screen.getByRole("alert")).toBeTruthy();
-  expect(input.closest("[inert]")).toBeTruthy();
+  expect(input.closest("[inert]")).toBeNull();
+  expect(document.querySelector(".direct-gate")).toBeNull();
 });

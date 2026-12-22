@@ -24,7 +24,10 @@ import { isImageMessage } from "./imageTools";
 import type { ToolCall, ToolOutcome, ToolStep } from "./toolSteps";
 
 /** 回执里的图片引用行（与用户消息里的同一种写法，见 Message.tsx 的 IMAGE_REF）。 */
-const IMAGE_REF = /\[Image(?: #\d+)?: source: ([^\]]+?)\]/g;
+// 图片引用由后端作为独占一行写入。限定行边界，避免工具输出里的代码字符串
+// `text.split("[Image: source: ")` 被误认成图片路径（手机端会把它显示成权限错误）。
+// 路径允许包含 `]`，因此用非换行字符配合行尾匹配，而不是在第一个 `]` 处截断。
+const IMAGE_REF = /^[ \t]*\[Image(?: #\d+)?: source: ([^\r\n]*?)\][ \t]*(?:\r?\n|$)/gm;
 /** 发图工具失败时回执正文的固定前缀：`[Image error: <code>] <人话原因>`。 */
 const IMAGE_ERROR = /^\s*\[Image error: ([a-z_]+)\]\s*([\s\S]*)$/;
 /** 写出、修改时要露缩略图的图片扩展名（验收 #5 列的五种，外加 jpeg 这个同义写法）。 */

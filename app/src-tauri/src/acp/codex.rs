@@ -27,6 +27,9 @@ use serde_json::{json, Value};
 use super::failure::{self, Kind};
 use super::peer::{AcpError, Incoming, Peer};
 
+#[path = "codex/terminals.rs"]
+mod terminals;
+
 /// 握手、建 thread 的等待上限：app-server 冷启动要连 MCP，实测数秒。
 const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
 /// `turn/start`、`turn/interrupt` 这类即时应答的请求。
@@ -274,19 +277,28 @@ struct Resume {
     exchanged: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn launch(
-    app: tauri::AppHandle,
-    broker: crate::pty::PtyBroker,
+struct Server {
+    child: Child,
+    stderr: StderrTail,
+    slot: Arc<OnceLock<i64>>,
+    peer: Arc<Peer>,
+    peer_cell: Arc<OnceLock<Arc<Peer>>>,
+    model: Option<String>,
+}
+
+fn close_server(child: &mut Child) {
+    crate::proc::kill_descendants(child.id());
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn connect_server(
+    app: &tauri::AppHandle,
     argv: &[String],
     cwd: &str,
     env: &[(String, String)],
-    policy: Option<Value>,
-    resume: Option<Resume>,
-    fork_from: Option<String>,
-) -> Result<i64, String> {
+) -> Result<Server, String> {
     let agent = meowo_agent::registry::by_id("codex").ok_or("未知 agent")?;
-    let carries_history = resume.is_some() || fork_from.is_some();
     let hooks_off = meowo_agent::plugins::codex::chat_hooks_off_args(env);
     // 虚拟工作区的实体目录：可写根的 `-c` 由 split_argv 分到 app-server 一侧（任务 20261205-virtual-workspace）。
     let mut grant_env = Vec::new();
@@ -316,7 +328,6 @@ fn launch(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("启动 codex app-server 失败：{e}"))?;
-    let pid = child.id();
     // Meowo 被强制结束时一并结束，不留孤儿进程（见 chat_orphans）。
     crate::chat_orphans::bind_to_app(&child);
     let stdin = child.stdin.take().ok_or("拿不到 Codex 进程的 stdin")?;
@@ -344,21 +355,80 @@ fn launch(
     });
     let _ = peer_cell.set(peer.clone());
 
-    let fail = |child: &mut Child, e: String| {
-        crate::proc::kill_descendants(child.id());
-        let _ = child.kill();
-        let _ = child.wait();
-        with_stderr_tail(e, &stderr.text(true))
-    };
     let init = peer.request(
         "initialize",
         crate::lead_native::codex_app_server::meowo_client_info(),
         Some(SETUP_TIMEOUT),
     );
     if let Err(e) = init {
-        return Err(fail(&mut child, format!("Codex 对话界面握手失败：{e}")));
+        close_server(&mut child);
+        return Err(with_stderr_tail(format!("Codex 对话界面握手失败：{e}"), &stderr.text(true)));
     }
     let _ = peer.notify("initialized", json!({}));
+    Ok(Server { child, stderr, slot, peer, peer_cell, model })
+}
+
+// Codex 不允许 thread/resume 变更 modelProvider。先通过原生分支保留上下文，
+// 再让终端或对话宿主接管新线程，整个过程只使用原来的 Meowo 会话行。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(super) fn prepare_source_thread(
+    launch: &super::adapter::Launch<'_>,
+    policy: &Value,
+    prior: &str,
+) -> Result<String, String> {
+    let mut server = connect_server(&launch.app, launch.argv, launch.cwd, launch.env)?;
+    let result = fork_for_source(
+        |method, params| server.peer.request(method, params, Some(SETUP_TIMEOUT)),
+        launch.cwd, policy, prior,
+    );
+    if let Ok(id) = &result {
+        let _ = server.peer.request("thread/unsubscribe", json!({"threadId":id}), Some(RPC_TIMEOUT));
+    }
+    close_server(&mut server.child);
+    result
+}
+
+#[cfg(any(test, target_os = "windows", target_os = "macos"))]
+fn fork_for_source(
+    request: impl Fn(&str, Value) -> Result<Value, AcpError>,
+    cwd: &str,
+    policy: &Value,
+    prior: &str,
+) -> Result<String, String> {
+    let params = thread_resume_params(prior, cwd, Some(policy));
+    let opened = request("thread/fork", params).map_err(|e| e.to_string())?;
+    let id = opened["thread"]["id"].as_str().ok_or("settings/session_gone")?;
+    if !crate::session_command::is_safe_id(id) || id == prior {
+        return Err("settings/model_source_unavailable".into());
+    }
+    verify_source(&opened, policy)?;
+    Ok(id.to_owned())
+}
+
+fn verify_source(opened: &Value, policy: &Value) -> Result<(), String> {
+    if policy.get("modelProvider").is_some()
+        && (opened["modelProvider"] != policy["modelProvider"]
+            || policy.get("model").is_some_and(|model| opened["model"] != *model))
+    {
+        return Err("settings/model_source_unavailable".into());
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn launch(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    argv: &[String],
+    cwd: &str,
+    env: &[(String, String)],
+    policy: Option<Value>,
+    resume: Option<Resume>,
+    fork_from: Option<String>,
+) -> Result<i64, String> {
+    let carries_history = resume.is_some() || fork_from.is_some();
+    let Server { mut child, stderr, slot, peer, peer_cell, model } = connect_server(&app, argv, cwd, env)?;
+    let pid = child.id();
     // Meowo 的 MCP（方案卡、表单、发图……）作为线程配置挂上，token 按这条会话签发。新会话还没有
     // 会话行，先记占位、建好行再改绑。之前对话会话一直没挂，Codex 说「offer_choices 不可用」（实测）。
     let mcp_token = crate::redact::issue_chat_token(&broker, resume.as_ref().map_or(i64::MIN / 2 - i64::from(pid), |r| r.sid));
@@ -373,7 +443,8 @@ fn launch(
         if let Some((_, token)) = &mcp_token {
             broker.revoke_chat_token(token);
         }
-        fail(child, e)
+        close_server(child);
+        with_stderr_tail(e, &stderr.text(true))
     };
     let request = |method: &str, params: Value| peer.request(method, params, Some(SETUP_TIMEOUT));
     let opened = match &fork_from {
@@ -455,7 +526,7 @@ fn launch(
     super::commands::forget(sid);
     super::options::forget(sid);
     refresh_skills(sid, false);
-    refresh_models(sid);
+    refresh_models(sid, env);
     crate::watch::emit_board_changed(
         &app,
         if resume.is_some() {
@@ -539,6 +610,9 @@ pub(crate) fn open_thread(
             }
         }
     };
+    if let Some(policy) = policy {
+        verify_source(&opened, policy)?;
+    }
     let parsed = parse_opened(&opened, superseded)?;
     if let Some((prior, _)) = resume {
         if !superseded && parsed.thread_id != prior {
@@ -630,6 +704,21 @@ pub(crate) fn thread_start_params(cwd: &str, policy: Option<&Value>, model: Opti
 
 /// 接上已有 thread：不带模型（沿用这个 thread 原来的模型与思考程度），带当前权限档；不要历史回合，
 /// 对话页自己读 rollout。
+pub(super) fn resume_policy(
+    mut policy: Option<Value>,
+    selections: &HashMap<String, String>,
+) -> Result<Option<Value>, String> {
+    // 跨账号恢复时，原线程保存的提供方和模型可能覆盖进程启动参数。
+    if let Some(source) = crate::model_sources::read_pin(selections)? {
+        let fields = policy.get_or_insert_with(|| json!({}));
+        fields["modelProvider"] = json!(if source.relay { "meowo-relay" } else { "openai" });
+        if let Some(model) = selections.get("model") {
+            fields["model"] = json!(model);
+        }
+    }
+    Ok(policy)
+}
+
 pub(crate) fn thread_resume_params(thread_id: &str, cwd: &str, policy: Option<&Value>) -> Value {
     let mut params = json!({"threadId": thread_id, "cwd": cwd, "excludeTurns": true});
     if let Some(Value::Object(policy)) = policy {
@@ -662,8 +751,11 @@ fn refresh_skills(sid: i64, force: bool) {
 }
 
 /// 后台读一次模型清单（`model/list`，跟着 nextCursor 翻页）存进选项层：对话页的模型、思考档菜单用它。
-fn refresh_models(sid: i64) {
+fn refresh_models(sid: i64, env: &[(String, String)]) {
     let Some(session) = get(sid) else { return };
+    // 启动成功后才提交账号变更，异步刷新必须使用当前进程的账号。
+    let profile = env.iter().find(|(key, _)| key == crate::profile::PROFILE_ENV)
+        .map(|(_, id)| id.clone());
     let _ = std::thread::Builder::new()
         .name("codex-chat-models".into())
         .spawn(move || {
@@ -679,19 +771,10 @@ fn refresh_models(sid: i64) {
                     break;
                 }
             }
-            let relay = crate::open_store(&crate::db_path()).ok()
-                .and_then(|store| store.session_profile(sid).ok().flatten())
-                .and_then(|profile| {
-                    let api = crate::profile::api_of("codex", &profile)?;
-                    let mut ids = crate::relay::profile_relay_models("codex", &profile)
-                        .and_then(Result::ok).unwrap_or(api.models);
-                    let default = api.model.trim();
-                    if !default.is_empty() {
-                        ids.retain(|id| id != default);
-                        ids.insert(0, default.to_string());
-                    }
-                    (!ids.is_empty()).then_some(ids)
-                });
+            let relay = profile.and_then(|profile| {
+                let api = crate::profile::api_of("codex", &profile)?;
+                crate::relay::catalog::for_profile("codex", &profile, &api)?.ok()
+            });
             if !get(sid).is_some_and(|current| Arc::ptr_eq(&current, &session)) {
                 return;
             }
@@ -785,14 +868,15 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapt
         .unwrap_or_default();
     let plan = selections.get("collaboration").map(String::as_str) == Some("plan");
     // 对话里选过的模型、思考档每回合带上（turn/start 的 model、effort），没选过沿用 thread 的。
-    let (model, effort) = turn_model(&selections, session.model.as_deref(), session.effort.as_deref());
+    let (model, requested) = turn_model(&selections, session.model.as_deref(), session.effort.as_deref());
+    let effort = super::options::turn_effort(session_id, model, requested);
     if let Some(model) = selections.get("model") {
         params["model"] = json!(model);
     }
-    if let Some(effort) = selections.get("effort") {
-        params["effort"] = json!(effort);
+    if let Some(level) = effort.as_deref().filter(|level| selections.contains_key("effort") || Some(*level) != requested) {
+        params["effort"] = json!(level);
     }
-    if let Some(mode) = collaboration_mode(plan, model, effort) {
+    if let Some(mode) = collaboration_mode(plan, model, effort.as_deref()) {
         params["collaborationMode"] = mode;
     }
     // 权限档也每回合带上（对话里切过的下一句就生效）：没选（跟 Codex 自己的配置）就不带。
@@ -1053,8 +1137,7 @@ fn on_notification(app: &tauri::AppHandle, sid: i64, method: &str, params: &Valu
         return;
     }
     // 先写日志（界面订阅它），再做原来的回合状态。
-    let outs = session.journal.lock().map(|mut j| j.on(method, params, crate::now_ms())).unwrap_or_default();
-    write_journal(app, sid, outs);
+    terminals::journal_notification(&session, sid, method, params);
     match method {
         "turn/started" => {
             if let (Some(turn), Ok(mut t)) = (params["turn"]["id"].as_str(), session.turn_id.lock())
@@ -1077,6 +1160,11 @@ fn on_notification(app: &tauri::AppHandle, sid: i64, method: &str, params: &Valu
                 (params["item"]["id"].as_str(), session.file_changes.lock())
             {
                 changes.remove(id);
+            }
+            if let Some(claim) = meowo_reporter::lead_provider::codex_chat_claim(
+                &session.cwd, &session.thread_id, params,
+            ) {
+                tauri::async_runtime::spawn_blocking(claim);
             }
         }
         "item/completed" if params["item"]["type"] == "agentMessage" => {
@@ -2330,6 +2418,49 @@ mod tests {
             reply
         };
         (request, calls)
+    }
+
+    #[test]
+    fn provider_fork_must_return_the_requested_provider_and_a_new_thread() {
+        let policy = json!({"modelProvider":"meowo-relay","model":"gpt-5.4"});
+        let run = |id: &str, provider: &str| {
+            fork_for_source(|method, params| {
+                assert_eq!(method, "thread/fork");
+                assert_eq!(params["threadId"], "official");
+                assert_eq!(params["modelProvider"], "meowo-relay");
+                assert_eq!(params["model"], "gpt-5.4");
+                assert_eq!(params["excludeTurns"], true);
+                Ok(json!({"thread":{"id":id}, "modelProvider":provider, "model":"gpt-5.4"}))
+            }, "C:/p", &policy, "official")
+        };
+        assert_eq!(run("new", "meowo-relay").unwrap(), "new");
+        assert!(run("official", "meowo-relay").is_err());
+        assert!(run("new", "openai").is_err());
+    }
+
+    #[test]
+    fn account_switch_resumes_with_the_selected_model_and_provider() {
+        let mut selections = HashMap::from([("model".to_string(), "shared".to_string())]);
+        let policy = json!({ "approvalPolicy": "on-request" });
+        assert_eq!(resume_policy(Some(policy.clone()), &selections).unwrap(), Some(policy.clone()));
+        for (id, provider) in [(Some("team"), "meowo-relay"), (None, "openai")] {
+            let source = crate::model_sources::ModelSource { id: id.map(String::from), relay: id.is_some() };
+            crate::model_sources::pin_source(&mut selections, &source).unwrap();
+            let fields = resume_policy(Some(policy.clone()), &selections).unwrap();
+            let thread = open_thread(|method, params| {
+                assert_eq!(method, "thread/resume");
+                assert_eq!(params["model"], "shared");
+                assert_eq!(params["modelProvider"], provider);
+                assert_eq!(params["approvalPolicy"], "on-request");
+                assert_eq!(params["threadId"], "original");
+                Ok(json!({"thread": {"id": "original"}, "model": "shared", "modelProvider":provider}))
+            }, "C:/p", fields.as_ref(), None, Some(("original", true))).unwrap();
+            assert!(!thread.superseded);
+            let wrong = open_thread(|_, _| {
+                Ok(json!({"thread": {"id": "original"}, "model": "shared", "modelProvider":"other"}))
+            }, "C:/p", fields.as_ref(), None, Some(("original", true)));
+            assert!(wrong.is_err());
+        }
     }
 
     #[test]

@@ -1,13 +1,98 @@
-// 按有序可靠通道分帧。每条消息一个文本头，之后是指定长度的二进制块。
-// 只有收齐后才能执行写操作，连接中断时丢弃半包，避免重放按键和发送消息。
-const FRAME = 16 * 1024;
+// 按有序可靠通道分帧。
+// v1（兼容旧端）：每条消息一个文本头 `id:len`，之后是 16KB 二进制块，严格串行。
+// v2（握手协商后启用）：二进制头分片交错多路复用 + 高/普通两级优先级 + 取消帧，
+// 小 RPC 不再被大图/长历史阻塞，取消的请求也不再占满带宽。
+const V1_FRAME = 16 * 1024;
+const V2_MAX_FRAME = 64 * 1024;
+const V2_START = 1;
+const V2_CHUNK = 2;
+const V2_CANCEL = 3;
+const V2_START_HEADER = 9; // [type(1), id(4), totalLen(4)]
+const V2_CHUNK_HEADER = 5; // [type(1), id(4)]
 const MAX = 49 * 1024 * 1024;
 const MAX_QUEUE = 2 * MAX;
-export type Send = (id: number, bytes: Uint8Array) => void;
+const HIGH_WATER = 2 * 1024 * 1024;
+const LOW_WATER = 512 * 1024;
+export const BULK_CHANNEL_ID = 100;
+export const BULK_CHANNEL_LABEL = "meowo-bulk-v1";
+export const DISCONNECTED_GRACE_MS = 5_000;
 
-export function wire(dc: RTCDataChannel, receive: (id: number, bytes: Uint8Array) => void): Send {
+export type Priority = "high" | "normal";
+export type Send = (id: number, bytes: Uint8Array, priority?: Priority) => void;
+export type WireHandle = {
+  send: Send;
+  cancel: (id: number) => void;
+  enableV2: (maxMessageSize?: number) => void;
+  isV2: () => boolean;
+};
+
+type OutboundJob = {
+  id: number;
+  bytes: Uint8Array;
+  at: number;
+  v2: boolean;
+};
+
+function writeU32(target: Uint8Array, offset: number, value: number) {
+  target[offset] = (value >>> 24) & 0xff;
+  target[offset + 1] = (value >>> 16) & 0xff;
+  target[offset + 2] = (value >>> 8) & 0xff;
+  target[offset + 3] = value & 0xff;
+}
+
+function readU32(source: Uint8Array, offset: number) {
+  return (
+    ((source[offset] << 24) |
+      (source[offset + 1] << 16) |
+      (source[offset + 2] << 8) |
+      source[offset + 3]) >>>
+    0
+  );
+}
+
+/** 编码免 Base64 的二进制上传帧：[0x00, metaLen(u16be), metaJsonUTF8, rawBytes]。
+ *  普通 JSON 消息首字节恒为 `{`（0x7B），因此不会与现有 RPC/File 请求冲突。 */
+export function encodeBinaryUpload(fileName: string, data: Uint8Array): Uint8Array {
+  const meta = new TextEncoder().encode(JSON.stringify({ kind: "upload", fileName }));
+  if (meta.length > 0xffff) throw new Error("remote/bad_payload");
+  const packet = new Uint8Array(3 + meta.length + data.length);
+  packet[0] = 0;
+  packet[1] = (meta.length >>> 8) & 0xff;
+  packet[2] = meta.length & 0xff;
+  packet.set(meta, 3);
+  packet.set(data, 3 + meta.length);
+  return packet;
+}
+
+/** 解码二进制上传帧；返回 null 表示普通 JSON 消息。 */
+export function decodeBinaryUpload(bytes: Uint8Array): { fileName: string; data: Uint8Array } | null {
+  if (!bytes.length || bytes[0] !== 0) return null;
+  if (bytes.length < 3) throw new Error("remote/bad_payload");
+  const metaLen = (bytes[1] << 8) | bytes[2];
+  if (3 + metaLen > bytes.length) throw new Error("remote/bad_payload");
+  const meta = JSON.parse(new TextDecoder().decode(bytes.subarray(3, 3 + metaLen))) as {
+    kind?: string;
+    fileName?: string;
+  };
+  if (meta.kind !== "upload" || typeof meta.fileName !== "string") {
+    throw new Error("remote/bad_payload");
+  }
+  return { fileName: meta.fileName, data: bytes.subarray(3 + metaLen) };
+}
+
+export function wireMux(
+  dc: RTCDataChannel,
+  receive: (id: number, bytes: Uint8Array) => void,
+  onCancel?: (id: number) => void,
+): WireHandle {
   dc.binaryType = "arraybuffer";
+  let v2 = false;
+  let v2ChunkLimit = V1_FRAME;
+  // v1 单槽位重组
   let current: { id: number; data: Uint8Array; at: number } | null = null;
+  // v2 多路复用重组表
+  const incoming = new Map<number, { data: Uint8Array; at: number }>();
+
   dc.onmessage = ({ data }) => {
     if (typeof data === "string") {
       if (current || !/^\d{1,10}:\d{1,8}$/.test(data)) return dc.close();
@@ -16,44 +101,178 @@ export function wire(dc: RTCDataChannel, receive: (id: number, bytes: Uint8Array
       current = { id, data: new Uint8Array(length), at: 0 };
       return;
     }
-    if (!(data instanceof ArrayBuffer) || !current || !data.byteLength || data.byteLength > FRAME ||
-        current.at + data.byteLength > current.data.length) return dc.close();
-    current.data.set(new Uint8Array(data), current.at);
-    current.at += data.byteLength;
-    if (current.at === current.data.length) {
-      const complete = current;
-      current = null;
-      receive(complete.id, complete.data);
+    if (!(data instanceof ArrayBuffer) || !data.byteLength) return dc.close();
+    const view = new Uint8Array(data);
+    // v1 数据块：如果正在重组 v1 字符串头消息，优先按 v1 处理。
+    if (current) {
+      if (data.byteLength > V1_FRAME || current.at + data.byteLength > current.data.length) return dc.close();
+      current.data.set(view, current.at);
+      current.at += data.byteLength;
+      if (current.at === current.data.length) {
+        const complete = current;
+        current = null;
+        receive(complete.id, complete.data);
+      }
+      return;
     }
+    if (!v2) return dc.close();
+    const kind = view[0];
+    if (kind === V2_CANCEL) {
+      if (view.length !== V2_CHUNK_HEADER) return dc.close();
+      const id = readU32(view, 1);
+      incoming.delete(id);
+      onCancel?.(id);
+      return;
+    }
+    if (kind === V2_START) {
+      if (view.length < V2_START_HEADER) return dc.close();
+      const id = readU32(view, 1);
+      const length = readU32(view, 5);
+      const payload = view.subarray(V2_START_HEADER);
+      if (length < 1 || length > MAX || payload.length > length || incoming.has(id)) return dc.close();
+      if (payload.length === length) {
+        receive(id, payload.slice());
+        return;
+      }
+      const buf = new Uint8Array(length);
+      buf.set(payload, 0);
+      incoming.set(id, { data: buf, at: payload.length });
+      return;
+    }
+    if (kind === V2_CHUNK) {
+      if (view.length <= V2_CHUNK_HEADER) return dc.close();
+      const id = readU32(view, 1);
+      const slot = incoming.get(id);
+      const payload = view.subarray(V2_CHUNK_HEADER);
+      if (!slot || slot.at + payload.length > slot.data.length) return dc.close();
+      slot.data.set(payload, slot.at);
+      slot.at += payload.length;
+      if (slot.at === slot.data.length) {
+        incoming.delete(id);
+        receive(id, slot.data);
+      }
+      return;
+    }
+    dc.close();
   };
-  const queue: { id: number; bytes: Uint8Array; at: number }[] = [];
+
+  const highQueue: OutboundJob[] = [];
+  const normalQueue: OutboundJob[] = [];
+  let normalCursor = 0;
   let queued = 0;
-  dc.bufferedAmountLowThreshold = 128 * 1024;
+  dc.bufferedAmountLowThreshold = LOW_WATER;
+
+  const removeFrom = (list: OutboundJob[], id: number): boolean => {
+    const idx = list.findIndex((job) => job.id === id);
+    if (idx < 0) return false;
+    const job = list[idx];
+    queued -= job.bytes.length - job.at;
+    list.splice(idx, 1);
+    if (list === normalQueue && normalCursor >= list.length) normalCursor = 0;
+    return job.at > 0;
+  };
+
+  const sendV2Chunk = (job: OutboundJob): boolean => {
+    const isStart = job.at === 0;
+    const headerLen = isStart ? V2_START_HEADER : V2_CHUNK_HEADER;
+    const maxPayload = Math.max(V1_FRAME - V2_START_HEADER, v2ChunkLimit - headerLen);
+    const slice = job.bytes.subarray(job.at, job.at + maxPayload);
+    const frame = new Uint8Array(headerLen + slice.length);
+    if (isStart) {
+      frame[0] = V2_START;
+      writeU32(frame, 1, job.id);
+      writeU32(frame, 5, job.bytes.length);
+    } else {
+      frame[0] = V2_CHUNK;
+      writeU32(frame, 1, job.id);
+    }
+    frame.set(slice, headerLen);
+    dc.send(frame);
+    job.at += slice.length;
+    queued -= slice.length;
+    return job.at === job.bytes.length;
+  };
+
+  const sendV1Chunk = (job: OutboundJob): boolean => {
+    if (!job.at) dc.send(job.id + ":" + job.bytes.length);
+    const chunk = job.bytes.subarray(job.at, job.at + V1_FRAME);
+    dc.send(chunk as unknown as ArrayBufferView<ArrayBuffer>);
+    job.at += chunk.length;
+    queued -= chunk.length;
+    return job.at === job.bytes.length;
+  };
+
   const pump = () => {
     try {
-      while (queue.length && dc.readyState === "open" && dc.bufferedAmount < 512 * 1024) {
-        const job = queue[0];
-        if (!job.at) dc.send(job.id + ":" + job.bytes.length);
-        const chunk = job.bytes.slice(job.at, job.at + FRAME);
-        dc.send(chunk);
-        job.at += chunk.length;
-        queued -= chunk.length;
-        if (job.at === job.bytes.length) queue.shift();
+      while ((highQueue.length || normalQueue.length) && dc.readyState === "open" && dc.bufferedAmount < HIGH_WATER) {
+        let list: OutboundJob[];
+        let idx: number;
+        if (highQueue.length) {
+          list = highQueue;
+          idx = 0;
+        } else {
+          list = normalQueue;
+          idx = v2 ? normalCursor % normalQueue.length : 0;
+        }
+        const job = list[idx];
+        const done = job.v2 ? sendV2Chunk(job) : sendV1Chunk(job);
+        if (done) {
+          list.splice(idx, 1);
+          if (list === normalQueue && normalQueue.length) normalCursor = idx % normalQueue.length;
+          else if (list === normalQueue) normalCursor = 0;
+        } else if (list === normalQueue && v2 && normalQueue.length > 1) {
+          // 轮转调度普通优先级任务，避免大图上传饿死小缩略图。
+          normalCursor = (idx + 1) % normalQueue.length;
+        }
       }
     } catch {
       dc.close();
     }
   };
   dc.onbufferedamountlow = pump;
-  return (id, bytes) => {
-    if (dc.readyState !== "open" || bytes.length > MAX || queued + bytes.length > MAX_QUEUE) {
-      dc.close();
-      throw new Error("remote/unreachable");
-    }
-    queued += bytes.length;
-    queue.push({ id, bytes, at: 0 });
-    pump();
+
+  return {
+    send(id, bytes, priority = "normal") {
+      if (dc.readyState !== "open" || bytes.length > MAX || queued + bytes.length > MAX_QUEUE) {
+        dc.close();
+        throw new Error("remote/unreachable");
+      }
+      if (!bytes.length) return;
+      queued += bytes.length;
+      const target = priority === "high" ? highQueue : normalQueue;
+      target.push({ id, bytes, at: 0, v2 });
+      pump();
+    },
+    cancel(id) {
+      const startedHigh = removeFrom(highQueue, id);
+      const startedNormal = removeFrom(normalQueue, id);
+      if (v2 && dc.readyState === "open" && (startedHigh || startedNormal)) {
+        const frame = new Uint8Array(V2_CHUNK_HEADER);
+        frame[0] = V2_CANCEL;
+        writeU32(frame, 1, id);
+        try {
+          dc.send(frame);
+        } catch {
+          /* 通道已关时忽略 */
+        }
+      }
+    },
+    enableV2(maxMessageSize?: number) {
+      v2 = true;
+      if (typeof maxMessageSize === "number" && maxMessageSize >= 1024) {
+        v2ChunkLimit = Math.min(V2_MAX_FRAME, Math.max(V1_FRAME, Math.floor(maxMessageSize)));
+      } else {
+        v2ChunkLimit = V2_MAX_FRAME;
+      }
+    },
+    isV2() {
+      return v2;
+    },
   };
+}
+
+export function wire(dc: RTCDataChannel, receive: (id: number, bytes: Uint8Array) => void): Send {
+  return wireMux(dc, receive).send;
 }
 
 export function connection() {

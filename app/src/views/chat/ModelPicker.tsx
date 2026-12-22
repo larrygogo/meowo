@@ -2,6 +2,8 @@ import { memo, useMemo, useState } from "react";
 import { useT } from "../../i18n";
 import { agentAssets, tintStyle } from "../../providers";
 import { AppModal } from "../AppModal";
+import { modelDetails, modelMatcher, useModelNavigation } from "./modelSearch";
+import { currentPresetId } from "./modelLabels";
 
 export type ModelPickerItem = {
   id: string;
@@ -45,9 +47,9 @@ export const ModelPicker = memo(function ModelPicker({ items, current, currentPr
   };
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const matches = modelMatcher(query);
     const list = items.filter((item) =>
-      !q || item.label.toLowerCase().includes(q) || item.provider.toLowerCase().includes(q) || item.id.toLowerCase().includes(q),
+      !matches || matches(item.label, item.provider, item.id, item.desc, ...(item.capabilities ?? [])),
     );
     return list.sort((a, b) => {
       const sa = starred.has(a.id) ? 0 : 1;
@@ -67,6 +69,11 @@ export const ModelPicker = memo(function ModelPicker({ items, current, currentPr
     return [...map.entries()];
   }, [filtered]);
 
+  const local = items.filter((item) => !currentProvider || item.provider === currentProvider);
+  const currentId = currentPresetId(local, current);
+  const details = modelDetails(local);
+  const nav = useModelNavigation(groups.flatMap(([, entries]) => entries), currentId, query, setQuery);
+
   return (
     <AppModal label={t.chat.switchModel} className="chat-model-picker" onClose={onClose}>
       <div className="chat-model-picker-head">
@@ -76,13 +83,12 @@ export const ModelPicker = memo(function ModelPicker({ items, current, currentPr
       <div className="chat-model-picker-search">
         <input
           autoFocus
-          value={query}
+          {...nav.inputProps}
           placeholder={t.chat.modelSearchPlaceholder}
           aria-label={t.chat.modelSearchPlaceholder}
-          onChange={(event) => setQuery(event.target.value)}
         />
       </div>
-      <div className="chat-model-picker-list">
+      <div className="chat-model-picker-list" id={nav.listId} role="group" aria-label={t.chat.switchModel}>
         {groups.map(([provider, models]) => {
           const { Icon } = agentAssets(provider);
           return (
@@ -92,16 +98,20 @@ export const ModelPicker = memo(function ModelPicker({ items, current, currentPr
                 <span>{provider === currentProvider ? provider : `${t.chat.switchProvider} · ${provider}`}</span>
               </div>
               {models.map((model) => (
-                <div key={model.id} className={"chat-model-picker-item" + (current === model.label ? " is-current" : "")}>
+                <div key={model.id} className={"chat-model-picker-item" + (currentId === model.id ? " is-current" : "")}>
                   <button
+                    {...nav.rowProps(model.id)}
                     type="button"
                     role="menuitem"
                     className="chat-model-picker-item-select"
-                    aria-label={model.label}
+                    aria-current={currentId === model.id || undefined}
+                    aria-label={[model.label, details.get(model.id)].filter(Boolean).join(" ")}
                     onClick={() => onSelect(model.id)}
                   >
                     <span className="chat-model-picker-item-main">
-                      <span className="chat-model-picker-item-name">{model.label}</span>
+                      <span className="chat-model-picker-item-name">{model.label}
+                        {details.has(model.id) && <span className="chat-model-item-detail"> {details.get(model.id)}</span>}
+                      </span>
                       {model.desc && <span className="chat-model-picker-item-desc">{model.desc}</span>}
                       {model.capabilities && model.capabilities.length > 0 && (
                         <span className="chat-model-picker-item-caps">
@@ -123,7 +133,7 @@ export const ModelPicker = memo(function ModelPicker({ items, current, currentPr
             </section>
           );
         })}
-        {filtered.length === 0 && <div className="chat-model-picker-empty">{t.chat.modelSearchEmpty}</div>}
+        {filtered.length === 0 && <div className="chat-model-picker-empty" role="status">{t.chat.modelSearchEmpty}</div>}
       </div>
     </AppModal>
   );

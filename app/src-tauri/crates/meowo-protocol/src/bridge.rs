@@ -188,6 +188,8 @@ bridged_args!(GitFileDiffArgs {
     path: String,
     untracked: bool,
     #[serde(default)]
+    staged: Option<bool>,
+    #[serde(default)]
     base: Option<String>,
     #[serde(default)]
     session_cwd: Option<String>

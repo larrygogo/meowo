@@ -45,8 +45,7 @@ describe("对话会话：只剩后台命令在跑", () => {
     const bar = note.closest(".chat-running.is-background");
     expect(bar).not.toBeNull();
     expect(bar?.querySelector(".snake-spinner, [class*=spinner]")).toBeNull();
-    // 停靠栏收着时是一颗「后台 Bash 1」胶囊。
-    expect(document.querySelector(".chat-dock")?.textContent).toContain("后台 Bash1");
+    expect(document.querySelector(".chat-dock")?.textContent).toContain("后台命令1");
   });
 
   it("后台命令跑完：提示和停靠栏里的后台命令都没有了", async () => {
@@ -55,6 +54,6 @@ describe("对话会话：只剩后台命令在跑", () => {
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
     expect(screen.queryByText(zh.chat.backgroundShellOnlyRunning)).toBeNull();
     expect(document.querySelector(".chat-running.is-background")).toBeNull();
-    expect(document.querySelector(".chat-dock")?.textContent ?? "").not.toContain("后台 Bash");
+    expect(document.querySelector(".chat-dock")?.textContent ?? "").not.toContain(zh.chat.tasksBackground);
   });
 });

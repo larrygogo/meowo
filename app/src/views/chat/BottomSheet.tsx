@@ -166,13 +166,14 @@ export function BottomSheet({ title, onClose, children, ownsEscape = true, dim =
 }
 
 /// 手机上包成底部面板、桌面原样返回内容——同一份菜单内容，两种呈现。
-export function SheetOnPhone({ phone, title, onClose, ownsEscape, children }: {
+export function SheetOnPhone({ phone, title, onClose, ownsEscape, footer, children }: {
   phone: boolean;
   title: string;
   onClose: () => void;
   ownsEscape?: boolean;
+  footer?: ReactNode;
   children: ReactNode;
 }) {
   if (!phone) return <>{children}</>;
-  return <BottomSheet title={title} onClose={onClose} ownsEscape={ownsEscape}>{children}</BottomSheet>;
+  return <BottomSheet title={title} onClose={onClose} ownsEscape={ownsEscape} footer={footer}>{children}</BottomSheet>;
 }

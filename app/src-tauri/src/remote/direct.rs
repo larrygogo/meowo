@@ -166,3 +166,63 @@ pub(crate) async fn direct_request(
     bytes.extend_from_slice(&data);
     Ok(tauri::ipc::Response::new(bytes))
 }
+
+// 直连 v2 的二进制上传入口：避免图片在手机→桌面→Rust 链路上做 Base64 和双重 JSON 序列化。
+#[tauri::command]
+pub(crate) async fn direct_upload(
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<tauri::ipc::Response, String> {
+    let key = request
+        .headers()
+        .get("x-meowo-key")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let raw_name = request
+        .headers()
+        .get("x-meowo-filename")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("pasted.png");
+    let file_name = percent_encoding::percent_decode_str(raw_name)
+        .decode_utf8_lossy()
+        .into_owned();
+    let authorized = direct_config(app)
+        .await
+        .is_some_and(|c| token_matches(&c.key, &key));
+    let (status, body) = if !authorized {
+        (StatusCode::UNAUTHORIZED, serde_json::to_vec("remote/unauthorized").unwrap_or_default())
+    } else {
+        let data = match request.body() {
+            tauri::ipc::InvokeBody::Raw(bytes) => Some(bytes.clone()),
+            tauri::ipc::InvokeBody::Json(_) => None,
+        };
+        match data {
+            Some(bytes) => match tauri::async_runtime::spawn_blocking(move || {
+                crate::chat::save_pasted_bytes_blocking(file_name, bytes)
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r)
+            {
+                Ok(path) => (StatusCode::OK, serde_json::to_vec(&path).unwrap_or_default()),
+                Err(err) => (
+                    StatusCode::BAD_REQUEST,
+                    serde_json::to_vec(&err).unwrap_or_default(),
+                ),
+            },
+            None => (
+                StatusCode::BAD_REQUEST,
+                serde_json::to_vec("remote/bad_payload").unwrap_or_default(),
+            ),
+        }
+    };
+    let mut bytes = serde_json::to_vec(&serde_json::json!({
+        "status": status.as_u16(),
+        "headers": [["content-type", "application/json"]],
+    }))
+    .map_err(|_| "remote/bad_payload")?;
+    bytes.push(b'\n');
+    bytes.extend_from_slice(&body);
+    Ok(tauri::ipc::Response::new(bytes))
+}

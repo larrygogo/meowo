@@ -254,7 +254,7 @@ fn on_left_click(app: &AppHandle) {
     use tauri::Emitter;
     let (has_notch, _) = notch::refresh();
     // 原「轻量模式下展开岛（recall_panel）」一支随 2026-11-20 去掉轻量模式删除。
-    if has_notch.is_some() {
+    if has_notch.is_some() || !crate::island::enabled() {
         crate::open_latest_chat_window(app);
         return;
     }

@@ -9,12 +9,11 @@
 pub use meowo_agent::fsutil::write_atomic;
 
 use meowo_protocol::ipc::{
-    DirEntryDto, FileOpenerDto, FileTextDto, ImagePreviewDto, SearchFileHitDto, SearchLineHitDto,
-    SearchResultDto,
+    DirEntryDto, FileOpenerDto, FileTextDto, ImagePreviewDto,
 };
 use std::path::{Path, PathBuf};
 
-/// 文件文本读取上限（与 git.rs 的 diff 上限同值；超出即截断并置 truncated）。
+/// 只限制文件树预览。编辑器独立分页，不能用截断的预览覆盖原文。
 const MAX_FILE_BYTES: usize = 200 * 1024;
 /// 二进制嗅探窗口（与 git.rs 一致）：前 8KB 出现 NUL 即按二进制处理。
 const BINARY_SNIFF_BYTES: usize = 8 * 1024;
@@ -97,40 +96,94 @@ pub async fn read_file_text(cwd: String, rel: String) -> Result<FileTextDto, Str
         .map_err(|e| e.to_string())?
 }
 
-fn read_file_text_blocking(cwd: &str, rel: &str) -> Result<FileTextDto, String> {
+/// 文件页、内容搜索、未跟踪文件的行数和 diff 要用相同的二进制判据。
+/// None 表示二进制或按调用方要求跳过的大文件，Some 表示文本是否被截断。
+/// 先读前 8 KB，避免给每张图读满 200 KB。元数据检查后文件仍可能增长，读取时也要限长。
+pub(crate) fn read_text_prefix(
+    path: &Path, limit: usize, skip_large: bool, bytes: &mut Vec<u8>,
+) -> std::io::Result<Option<bool>> {
     use std::io::Read;
+    bytes.clear();
+    let meta = path.metadata()?;
+    if !meta.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "不是文件"));
+    }
+    if skip_large && meta.len() > limit as u64 {
+        return Ok(None);
+    }
+    let mut file = std::fs::File::open(path)?;
+    let sniff = BINARY_SNIFF_BYTES.min(limit);
+    (&mut file).take(sniff as u64).read_to_end(bytes)?;
+    if bytes.contains(&0) { return Ok(None); }
+    if bytes.len() == sniff {
+        file.take((limit + 1 - sniff) as u64).read_to_end(bytes)?;
+    }
+    let truncated = bytes.len() > limit;
+    bytes.truncate(limit);
+    Ok(Some(truncated))
+}
+
+/// 手机直接读文件，桌面先预检。两边都要排除没有 NUL 的二进制、PDF 源码和无法解码的数据。
+/// 常见的 UTF-8 文本在预检时只借用缓冲区。
+fn preview_text(bytes: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
+    if bytes.starts_with(b"%PDF-") || bytes.iter().any(|b| matches!(b, 0..=7 | 14..=26 | 28..=31 | 127)) {
+        return None;
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return Some(text.into());
+    }
+    let text = decode_text_bytes(bytes);
+    (!text.contains('\u{fffd}')).then(|| text.into())
+}
+
+fn read_file_text_blocking(cwd: &str, rel: &str) -> Result<FileTextDto, String> {
     let path = resolve_inside(cwd, rel)?;
-    if !path.is_file() {
-        return Err("不是文件".into());
-    }
-    let file = std::fs::File::open(&path).map_err(|e| format!("无法读取文件：{e}"))?;
     let mut bytes = Vec::new();
-    file.take((MAX_FILE_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
+    let truncated = read_text_prefix(&path, MAX_FILE_BYTES, false, &mut bytes)
         .map_err(|e| format!("无法读取文件：{e}"))?;
-    let truncated = bytes.len() > MAX_FILE_BYTES;
-    if bytes[..bytes.len().min(BINARY_SNIFF_BYTES)].contains(&0) {
-        return Ok(FileTextDto {
-            rel_path: rel.to_string(),
-            text: String::new(),
-            truncated: false,
-            binary: true,
-        });
-    }
-    if truncated {
-        bytes.truncate(MAX_FILE_BYTES);
-    }
-    // 截断点落在多字节字符中间的回退（丢不完整尾巴而非报错）由 decode_text_bytes 统一处理。
+    let text = truncated.and_then(|_| preview_text(&bytes));
     Ok(FileTextDto {
         rel_path: rel.to_string(),
-        text: decode_text_bytes(&bytes),
-        truncated,
-        binary: false,
+        truncated: text.is_some() && truncated.unwrap_or(false),
+        binary: text.is_none(),
+        text: text.unwrap_or_default().into_owned(),
     })
 }
 
 /// 图片预览上限：base64 后随 IPC 进 WebView，8MB 原图 ≈ 11MB 字符串，再大就该用外部应用看了。
 const IMAGE_PREVIEW_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+/// 只在桌面用户点对话链接时检查。复用文件页的目录边界、读取上限和图片格式，不把文件内容传给对话页。
+pub async fn can_preview_file(cwd: String, rel: String) -> bool {
+    tauri::async_runtime::spawn_blocking(move || can_preview_file_blocking(&cwd, &rel))
+        .await
+        .unwrap_or(false)
+}
+
+fn can_preview_file_blocking(cwd: &str, rel: &str) -> bool {
+    let Ok(path) = resolve_inside(cwd, rel) else { return false };
+    let mut bytes = Vec::new();
+    if let Some(mime) = image_mime(rel) {
+        use std::io::Read;
+        // 文件页按扩展名选择图片解码方式，文件头不匹配或图片过大时直接定位原文件。
+        let Ok(meta) = path.metadata() else { return false };
+        if !meta.is_file() || meta.len() > IMAGE_PREVIEW_MAX_BYTES {
+            return false;
+        }
+        let Ok(file) = std::fs::File::open(&path) else { return false };
+        if file.take(BINARY_SNIFF_BYTES as u64).read_to_end(&mut bytes).is_err() {
+            return false;
+        }
+        return if mime == "image/svg+xml" {
+            meowo_agent::images::sniff_image(&bytes) == Some("svg")
+        } else {
+            image::guess_format(&bytes).is_ok_and(|format| format.to_mime_type() == mime)
+        };
+    }
+
+    matches!(read_text_prefix(&path, MAX_FILE_BYTES, false, &mut bytes), Ok(Some(_)))
+        && preview_text(&bytes).is_some()
+}
 
 /// 「文件」页签的图片预览：按扩展名识别格式，读盘转 data URL（CSP 已放行 img-src data:；
 /// 不走 asset 协议——其 scope 只覆盖图片缓存目录，项目文件不该为预览开全盘白名单）。
@@ -151,7 +204,14 @@ fn read_image_preview_blocking(cwd: &str, rel: &str) -> Result<ImagePreviewDto, 
     if size > IMAGE_PREVIEW_MAX_BYTES {
         return Ok(ImagePreviewDto { data_url: None, too_large: true });
     }
-    let bytes = std::fs::read(&path).map_err(|e| format!("无法读取文件：{e}"))?;
+    use std::io::Read;
+    let mut bytes = Vec::with_capacity(size as usize);
+    std::fs::File::open(&path)
+        .and_then(|file| file.take(IMAGE_PREVIEW_MAX_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|e| format!("无法读取文件：{e}"))?;
+    if bytes.len() as u64 > IMAGE_PREVIEW_MAX_BYTES {
+        return Ok(ImagePreviewDto { data_url: None, too_large: true });
+    }
     // SVG 不把原文交给页面：浏览器渲染会加载 CSS 里的 data: 位图（做空第四轮），改给后端栅格化的 PNG
     // （meowo_agent::images::render_svg，不加载任何位图与外部资源）。
     let (mime, bytes) = if mime == "image/svg+xml" {
@@ -167,7 +227,7 @@ fn read_image_preview_blocking(cwd: &str, rel: &str) -> Result<ImagePreviewDto, 
 /// 扩展名 → 预览 MIME。SVG 预览前先栅格化成 PNG（见 read_image_preview_blocking）。
 fn image_mime(rel: &str) -> Option<&'static str> {
     let name = rel.rsplit('/').next()?;
-    let ext = name.rsplit('.').next()?.to_lowercase();
+    let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
     Some(match ext.as_str() {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
@@ -181,272 +241,21 @@ fn image_mime(rel: &str) -> Option<&'static str> {
     })
 }
 
-/// 搜索命中总数上限：面向「边打边搜」的交互，宁可截断快回，不做全量索引。
-const SEARCH_MAX_HITS: usize = 300;
-/// 单次搜索最多访问的条目数（文件+目录），防超大工作区把 blocking 池占死。
-const SEARCH_MAX_ENTRIES: usize = 20_000;
-/// 参与内容搜索的单文件上限：超过按「太大」跳过（比预览的 200KB 放宽一档）。
-const SEARCH_MAX_CONTENT_BYTES: u64 = 512 * 1024;
-/// 单文件最多报告的内容命中行数：防一个日志文件刷满整个结果窗。
-const SEARCH_MAX_HITS_PER_FILE: usize = 5;
-/// 内容命中预览的最大字符数（前端单行展示，超长无意义）。
-const SEARCH_PREVIEW_CHARS: usize = 200;
-/// 搜索跳过的目录名：依赖/构建产物量大且几乎不是用户要找的东西。
-/// 目录树浏览不受此限制——树里仍能点进去看。
-const SEARCH_SKIP_DIRS: [&str; 10] = [
-    ".git", "node_modules", "target", "dist", ".venv", "venv", "__pycache__", ".next", ".nuxt",
-    ".cache",
-];
-
-/// 在 cwd 下同时按「文件/目录名」与「文本内容」搜索 query（大小写不敏感的子串匹配）。
-pub async fn search_project_files(
-    cwd: String,
-    query: String,
-) -> Result<SearchResultDto, String> {
-    tauri::async_runtime::spawn_blocking(move || search_project_files_blocking(&cwd, &query))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-fn search_project_files_blocking(cwd: &str, query: &str) -> Result<SearchResultDto, String> {
-    let root = resolve_inside(cwd, "")?;
-    let needle = query.trim().to_lowercase();
-    // 单字节查询（单个 ASCII 字符）内容命中噪声太大，直接返回空；
-    // CJK 单字 UTF-8 至少 3 字节，不受此限。
-    if needle.len() < 2 {
-        return Ok(SearchResultDto { files: Vec::new(), truncated: false });
-    }
-    let mut files: Vec<SearchFileHitDto> = Vec::new();
-    let mut visited = 0usize;
-    let mut line_rows = 0usize;
-    let mut truncated = false;
-    // 显式栈迭代，不递归：深目录不担爆栈。条目内排序只为遍历确定性，
-    // 结果顺序最终由收尾的整体排序决定。
-    let mut stack: Vec<(PathBuf, String)> = vec![(root, String::new())];
-    'walk: while let Some((dir, rel_base)) = stack.pop() {
-        let Ok(read) = std::fs::read_dir(&dir) else { continue };
-        let mut entries: Vec<_> = read.flatten().collect();
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
-            visited += 1;
-            // 上限判据：展示的行命中数 + 命中条目数，谁先到都收兵。
-            if visited > SEARCH_MAX_ENTRIES
-                || files.len() >= SEARCH_MAX_HITS
-                || line_rows >= SEARCH_MAX_HITS
-            {
-                truncated = true;
-                break 'walk;
-            }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            // DirEntry::file_type 不跟随符号链接：链接目录 is_dir=false，天然不入栈（防环）。
-            let Ok(file_type) = entry.file_type() else { continue };
-            let rel_path = if rel_base.is_empty() {
-                name.clone()
-            } else {
-                format!("{rel_base}/{name}")
-            };
-            let name_match = name.to_lowercase().contains(&needle);
-            if file_type.is_dir() {
-                if SEARCH_SKIP_DIRS.contains(&name.as_str()) {
-                    continue;
-                }
-                if name_match {
-                    files.push(SearchFileHitDto {
-                        rel_path: rel_path.clone(),
-                        is_dir: true,
-                        name_match: true,
-                        lines: Vec::new(),
-                        total_line_matches: 0,
-                    });
-                }
-                stack.push((entry.path(), rel_path));
-                continue;
-            }
-            if !file_type.is_file() {
-                continue;
-            }
-            let (lines, total) = search_file_content(&entry.path(), &needle);
-            if !name_match && total == 0 {
-                continue;
-            }
-            line_rows += lines.len();
-            files.push(SearchFileHitDto {
-                rel_path,
-                is_dir: false,
-                name_match,
-                lines,
-                total_line_matches: total,
-            });
-        }
-    }
-    // 名称命中条目在前（目录在文件前），内容命中殿后；组内按路径排序。
-    files.sort_by(|a, b| {
-        b.name_match
-            .cmp(&a.name_match)
-            .then(b.is_dir.cmp(&a.is_dir))
-            .then(a.rel_path.cmp(&b.rel_path))
-    });
-    Ok(SearchResultDto { files, truncated })
-}
-
-/// `@` 补全候选的条数上限（菜单只露 8 行）。
-const MENTION_MAX: usize = 8;
-
-/// 输入框 `@` 文件补全的候选：只回文件/目录名（相对路径，目录带 `/`），**不读文件内容**。
-/// 手机端靠它补全。带内容的 search_project_files 与列目录同样经 Remote 的工作区根目录授权，
-/// 本命令仍只回路径、不读文件内容（见 remote.rs 模块头）。规则与桌面
-/// composerCompletion 一致：含 `/` 或不足 2 字符时浏览对应目录、末段做前缀过滤；否则按名称
-/// 子串跨目录搜。含空白的路径剔除（claude 的提及解析在空白处截断）。
-pub async fn file_mention_candidates(cwd: String, query: String) -> Result<Vec<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || file_mention_candidates_blocking(&cwd, &query))
-        .await
-        .map_err(|e| e.to_string())?
-}
-
-fn file_mention_candidates_blocking(cwd: &str, query: &str) -> Result<Vec<String>, String> {
-    let (dir_part, leaf) = match query.rfind('/') {
-        Some(i) => (&query[..i], &query[i + 1..]),
-        None => ("", query),
-    };
-    let leaf_lower = leaf.to_lowercase();
-    let usable = |rel: &str| !rel.chars().any(char::is_whitespace);
-    if query.contains('/') || leaf.chars().count() < 2 {
-        // 目录浏览：resolve_inside 拦住 `..` / 绝对路径 / 指向外面的链接。
-        let dir = resolve_inside(cwd, dir_part)?;
-        let mut entries: Vec<(bool, String)> = std::fs::read_dir(&dir)
-            .map_err(|e| e.to_string())?
-            .flatten()
-            .filter_map(|entry| {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if !name.to_lowercase().starts_with(&leaf_lower) {
-                    return None;
-                }
-                let is_dir = entry.file_type().ok()?.is_dir();
-                Some((is_dir, name))
-            })
-            .collect();
-        entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        return Ok(entries
-            .into_iter()
-            .map(|(is_dir, name)| {
-                let rel = if dir_part.is_empty() { name } else { format!("{dir_part}/{name}") };
-                if is_dir { format!("{rel}/") } else { rel }
-            })
-            .filter(|rel| usable(rel))
-            .take(MENTION_MAX)
-            .collect());
-    }
-    // 跨目录按名称搜：遍历纪律同 search_project_files（显式栈、跳过依赖目录、条目上限、
-    // 不跟随链接目录），只是不碰文件内容。
-    let root = resolve_inside(cwd, "")?;
-    let mut hits: Vec<String> = Vec::new();
-    let mut visited = 0usize;
-    let mut stack: Vec<(PathBuf, String)> = vec![(root, String::new())];
-    'walk: while let Some((dir, rel_base)) = stack.pop() {
-        let Ok(read) = std::fs::read_dir(&dir) else { continue };
-        let mut entries: Vec<_> = read.flatten().collect();
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
-            visited += 1;
-            if visited > SEARCH_MAX_ENTRIES || hits.len() >= MENTION_MAX {
-                break 'walk;
-            }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let Ok(file_type) = entry.file_type() else { continue };
-            let rel = if rel_base.is_empty() { name.clone() } else { format!("{rel_base}/{name}") };
-            if file_type.is_dir() {
-                if !SEARCH_SKIP_DIRS.contains(&name.as_str()) {
-                    stack.push((entry.path(), rel));
-                }
-                continue;
-            }
-            if file_type.is_file() && name.to_lowercase().contains(&leaf_lower) && usable(&rel) {
-                hits.push(rel);
-            }
-        }
-    }
-    hits.sort();
-    Ok(hits)
-}
-
-/// 单文件内容匹配：返回（展示用命中行 ≤ SEARCH_MAX_HITS_PER_FILE 条，命中总行数）。
-/// 太大/读失败/二进制一律按 (空, 0) 跳过——搜索是尽力而为的扫描，
-/// 单个文件的问题不该让整次搜索失败。
-fn search_file_content(path: &Path, needle: &str) -> (Vec<SearchLineHitDto>, u32) {
-    const NONE: (Vec<SearchLineHitDto>, u32) = (Vec::new(), 0);
-    let Ok(meta) = path.metadata() else { return NONE };
-    if meta.len() > SEARCH_MAX_CONTENT_BYTES {
-        return NONE;
-    }
-    let Ok(bytes) = std::fs::read(path) else { return NONE };
-    if bytes[..bytes.len().min(BINARY_SNIFF_BYTES)].contains(&0) {
-        return NONE;
-    }
-    let text = String::from_utf8_lossy(&bytes);
-    // needle 已在入口整体小写过，逐行再 to_lowercase 是每行一次堆分配——大工作区一次
-    // 搜索就是数十万次。ASCII needle（绝大多数）走无分配的字节窗口比较；非 ASCII 退化
-    // 为整文件小写一次（单次分配）。小写不产生/吞掉换行，两份文本按行号对齐，
-    // 预览仍取原文行。
-    let lowered = (!needle.is_ascii()).then(|| text.to_lowercase());
-    let mut lines = Vec::new();
-    let mut total = 0u32;
-    for (index, (line, match_line)) in text
-        .lines()
-        .zip(lowered.as_deref().unwrap_or(&text).lines())
-        .enumerate()
-    {
-        let hit = if lowered.is_some() {
-            match_line.contains(needle)
-        } else {
-            ascii_contains_ignore_case(match_line, needle)
-        };
-        if !hit {
-            continue;
-        }
-        total += 1;
-        if lines.len() < SEARCH_MAX_HITS_PER_FILE {
-            lines.push(SearchLineHitDto {
-                line: (index + 1) as u32,
-                preview: build_preview(line, needle),
-            });
-        }
-    }
-    (lines, total)
-}
-
-/// ASCII needle（须已小写）的大小写不敏感子串查找，零分配。
-/// needle 长度由入口保证 ≥2（windows(0) 会 panic，恰好被同一道门挡住）。
-fn ascii_contains_ignore_case(haystack: &str, needle: &str) -> bool {
-    let needle = needle.as_bytes();
-    haystack
-        .as_bytes()
-        .windows(needle.len())
-        .any(|window| window.eq_ignore_ascii_case(needle))
-}
-
-/// 命中行预览：窗口对准首个命中处——命中在行首附近就从头截，否则从命中前
-/// 一小段起截并加 … 前缀（否则长行里命中词会被右侧省略号吞掉，前端无从高亮）。
-fn build_preview(line: &str, needle: &str) -> String {
-    /// 命中距行首超过此字节数才左移窗口。
-    const KEEP_HEAD: usize = 40;
-    /// 左移后在命中前保留的字节数（上下文）。
-    const CONTEXT_BEFORE: usize = 24;
-    let trimmed = line.trim();
-    let lower = trimmed.to_lowercase();
-    // to_lowercase 对个别字符会变长（如 İ），字节偏移就对不上原文——长度一致才用。
-    let pos = if lower.len() == trimmed.len() { lower.find(needle).unwrap_or(0) } else { 0 };
-    let (window, prefixed) = if pos > KEEP_HEAD {
-        let mut start = pos - CONTEXT_BEFORE;
-        while !trimmed.is_char_boundary(start) {
-            start -= 1;
-        }
-        (&trimmed[start..], true)
-    } else {
-        (trimmed, false)
-    };
-    let body: String = window.chars().take(SEARCH_PREVIEW_CHARS).collect();
-    if prefixed { format!("…{body}") } else { body }
-}
+#[cfg(test)]
+mod editor_tests;
+mod chat_link;
+pub use chat_link::open_chat_file;
+#[cfg(test)]
+use chat_link::open_chat_file_blocking;
+mod entry;
+mod editor;
+pub use editor::{open_workspace_text, read_workspace_page, save_workspace_pages};
+pub use entry::{save_workspace_text, workspace_entry};
+mod search;
+pub use search::{file_mention_candidates, search_project_files};
+#[cfg(test)]
+use search::{build_preview, file_mention_candidates_blocking, search_project_files_blocking,
+             MENTION_MAX, SEARCH_MAX_HITS, SEARCH_MAX_HITS_PER_FILE};
 
 /// 已知编辑器探测表（非 Windows 用）：id → 菜单展示名。Windows 走 openwith.rs 的
 /// 系统「打开方式」枚举（带图标），不用这份硬编码表；「系统默认应用」不在此表，
@@ -847,6 +656,81 @@ mod tests {
     }
 
     #[test]
+    fn chat_link_opens_documents_or_returns_the_original_file_for_meowo() {
+        let dir = TempDir::new();
+        std::fs::create_dir(dir.0.join("repo")).unwrap();
+        let repo = dir.0.join("repo");
+        let cwd = repo.to_str().unwrap();
+        for name in ["截图 1.PNG", "report.pdf", "表格.xlsx", "movie.mp4"] {
+            let file = dir.0.join(name);
+            std::fs::write(&file, b"test").unwrap();
+            let link = format!("../{name}");
+            let opened = open_chat_file_blocking(cwd, &link, true, |_| true).unwrap();
+            assert_eq!(opened, None, "{name}");
+            let failed = open_chat_file_blocking(cwd, &link, true, |_| false).unwrap();
+            assert_eq!(failed.as_deref(), file.to_str());
+            let explicit = open_chat_file_blocking(cwd, &link, false, |_| panic!()).unwrap();
+            assert_eq!(explicit, failed);
+        }
+        for name in ["setup.exe", "notes.png.cmd", "run.js", "test.ps1", "fake.pdf.lnk", "a.url", "main.ts", "raw"] {
+            let file = repo.join(name);
+            std::fs::write(&file, b"test").unwrap();
+            let local = open_chat_file_blocking(cwd, name, true, |_| panic!("{name}")).unwrap();
+            assert_eq!(local.as_deref(), file.to_str());
+        }
+        std::fs::create_dir(repo.join("folder.jpg")).unwrap();
+        assert!(open_chat_file_blocking(cwd, "folder.jpg", true, |_| panic!()).unwrap().is_some());
+        assert!(open_chat_file_blocking(cwd, "missing.png", true, |_| panic!()).is_err());
+    }
+
+    #[test]
+    fn chat_preview_uses_content_for_text_and_unknown_files() {
+        let tmp = TempDir::new();
+        let check = |name: &str, data: &[u8], expected: bool| {
+            std::fs::write(tmp.0.join(name), data).unwrap();
+            assert_eq!(can_preview_file_blocking(tmp.path(), name), expected, "{name}");
+            // 手机直接读文件，和桌面预检应给出相同结果，不能把压缩流或 PDF 源码传给文本预览。
+            let file = read_file_text_blocking(tmp.path(), name).unwrap();
+            assert_eq!(!file.binary, expected, "{name}");
+            if !expected { assert!(file.text.is_empty()); }
+        };
+        check("README", "使用说明\n".as_bytes(), true);
+        check("config.newformat", b"enabled=true\n", true);
+        check("empty", b"", true);
+        check("gbk.txt", &[0xd6, 0xd0, 0xce, 0xc4], true);
+        check("blob", b"some\0payload", false);
+        check("binary.txt", b"\x01\x02\x03\x04\x05", false);
+        check("other", b"%PDF-1.6\n1 0 obj\n", false);
+        check("report.docx", b"PK\x03\x04\x14\0", false);
+        check("recording.mp4", b"\0\0\0\x20ftypisom", false);
+        check("photo.png", b"MZ\0\0", false);
+        check("renamed.md", b"\xff\xff\xff\xff", false);
+        let mut late_binary = vec![b'a'; BINARY_SNIFF_BYTES + 2];
+        late_binary.push(0);
+        check("late.cs", &late_binary, false);
+        assert!(!can_preview_file_blocking(tmp.path(), "."));
+        assert!(!can_preview_file_blocking(tmp.path(), "missing"));
+        std::fs::create_dir(tmp.0.join("child")).unwrap();
+        assert!(!can_preview_file_blocking(tmp.0.join("child").to_str().unwrap(), "../README"));
+    }
+
+    #[test]
+    fn chat_preview_respects_image_format_and_size() {
+        let tmp = TempDir::new();
+        let png = tmp.0.join("test.PNG");
+        image::RgbaImage::new(1, 1).save(&png).unwrap();
+        assert!(can_preview_file_blocking(tmp.path(), "test.PNG"));
+        std::fs::copy(&png, tmp.0.join("test.jpg")).unwrap();
+        assert!(!can_preview_file_blocking(tmp.path(), "test.jpg"));
+        std::fs::File::options().write(true).open(png).unwrap().set_len(IMAGE_PREVIEW_MAX_BYTES + 1).unwrap();
+        assert!(!can_preview_file_blocking(tmp.path(), "test.PNG"));
+        std::fs::write(tmp.0.join("icon.svg"), br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#).unwrap();
+        assert!(can_preview_file_blocking(tmp.path(), "icon.svg"));
+        std::fs::write(tmp.0.join("icon.svg"), b"<html>Not found</html>").unwrap();
+        assert!(!can_preview_file_blocking(tmp.path(), "icon.svg"));
+    }
+
+    #[test]
     fn resolve_inside_rejects_parent_escape() {
         let tmp = TempDir::new();
         std::fs::create_dir_all(Path::new(tmp.path()).join("sub")).unwrap();
@@ -983,6 +867,75 @@ mod tests {
     }
 
     #[test]
+    fn editor_growth_can_cross_preview_limit() {
+        let tmp = TempDir::new();
+        let path = Path::new(tmp.path()).join("grow.txt");
+        std::fs::write(&path, "start").unwrap();
+        let large = "中".repeat(MAX_FILE_BYTES);
+        entry::save(tmp.path(), "grow.txt", "start", &large).unwrap();
+        let preview = read_file_text_blocking(tmp.path(), "grow.txt").unwrap();
+        assert!(preview.truncated);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), large);
+        assert!(entry::save(tmp.path(), "grow.txt", &preview.text, "oops").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), large);
+    }
+
+    #[test]
+    fn workspace_save_detects_conflicts_and_preserves_encoding() {
+        let tmp = TempDir::new();
+        let path = Path::new(tmp.path()).join("note.txt");
+        let save = |original, text| entry::save(tmp.path(), "note.txt", original, text);
+        std::fs::write(&path, "before\r\n").unwrap();
+        assert_eq!(save("wrong", "replacement").unwrap_err(), "files/changed");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "before\r\n");
+        assert_eq!(save("before\r\n", "after\n").unwrap(), "after\r\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "after\r\n");
+        std::fs::write(&path, b"\xd6\xd0\xce\xc4").unwrap();
+        assert_eq!(save("中文", "中文!").unwrap(), "中文!");
+        assert_eq!(std::fs::read(&path).unwrap(), b"\xd6\xd0\xce\xc4!");
+        assert!(save("中文!", "中文𝄞").is_err());
+        std::fs::write(&path, b"\0x").unwrap();
+        assert!(save("", "oops").is_err());
+    }
+
+    #[test]
+    fn workspace_save_rejects_binary_bytes_past_preview_sniff() {
+        let tmp = TempDir::new();
+        let path = Path::new(tmp.path()).join("binary-tail.txt");
+        let content = "a".repeat(BINARY_SNIFF_BYTES) + "\0";
+        std::fs::write(&path, &content).unwrap();
+        assert_eq!(entry::save(tmp.path(), "binary-tail.txt", &content, "new").unwrap_err(), "files/not_editable");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), content);
+    }
+
+    #[test]
+    fn workspace_mutation_no_overwrite_or_escape() {
+        let tmp = TempDir::new();
+        let root = Path::new(tmp.path());
+        let apply = |action, rel, name| entry::apply(tmp.path(), action, rel, name, |_| panic!("不能回收"));
+        apply("folder", "", "src").unwrap();
+        apply("file", "src", "甲.txt").unwrap();
+        std::fs::write(root.join("src/甲.txt"), "keep").unwrap();
+        assert_eq!(apply("file", "src", "甲.txt").unwrap_err(), "files/exists");
+        apply("file", "src", "second").unwrap();
+        assert_eq!(apply("rename", "src/second", "甲.txt").unwrap_err(), "files/exists");
+        assert_eq!(std::fs::read_to_string(root.join("src/甲.txt")).unwrap(), "keep");
+        apply("rename", "src/甲.txt", "丙.txt").unwrap();
+        assert!(root.join("src/丙.txt").is_file());
+        for name in ["", ".", "..", ".Git", "../outside", "a/b", r"..\outside", "x:stream", "NUL.txt", "x."] {
+            assert!(apply("file", "", name).is_err(), "{name}");
+        }
+        for rel in ["", "../a", ".git", "src/..", "/src", "src//second"] {
+            assert!(apply("trash", rel, "").is_err(), "{rel}");
+        }
+        entry::apply(tmp.path(), "trash", "src/丙.txt", "", |items| {
+            assert_eq!(items.len(), 1);
+            assert!(items[0].ends_with("src/丙.txt"));
+            Ok(())
+        }).unwrap();
+    }
+
+    #[test]
     fn list_dir_entries_skips_git_and_sorts_dirs_first() {
         let tmp = TempDir::new();
         let root = Path::new(tmp.path());
@@ -1017,6 +970,71 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].rel_path, "src/main.rs");
         assert!(!entries[0].is_dir);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_workspace_search() {
+        let tmp = TempDir::new();
+        let root = Path::new(tmp.path());
+        let text = "let foo = 1234567890; // abcdefghijklmnopqrstuvwxyz\n".repeat(240);
+        for i in 0..800 {
+            std::fs::write(root.join(format!("f{i:04}.txt")), &text).unwrap();
+        }
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            let files = search_project_files_blocking(tmp.path(), "f079").unwrap().files;
+            let full = t.elapsed();
+            let t = std::time::Instant::now();
+            let names = file_mention_candidates_blocking(tmp.path(), "f079").unwrap();
+            eprintln!("full={full:?} names={:?} results={} names={}", t.elapsed(), files.len(), names.len());
+        }
+    }
+
+    #[test]
+    fn search_path_fragments_and_gbk_match_file_viewer() {
+        let tmp = TempDir::new();
+        let root = Path::new(tmp.path());
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join("src/info.txt"), b"first\n\xd6\xd0\xce\xc4\n").unwrap();
+        let matches = |q| search_project_files_blocking(tmp.path(), q).unwrap().files;
+        let hits = matches("中文");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].lines[0].line, 2);
+        assert_eq!(hits[0].lines[0].preview, "中文");
+        for q in ["src/info", r"SRC\Info"] {
+            assert!(matches(q).iter().any(|f| f.name_match && f.rel_path == "src/info.txt"));
+        }
+    }
+
+    #[test]
+    fn search_keeps_name_matches_after_content_limit() {
+        let tmp = TempDir::new();
+        let root = Path::new(tmp.path());
+        for i in 0..60 {
+            std::fs::write(root.join(format!("file{i}")), "needle\n".repeat(5)).unwrap();
+        }
+        std::fs::write(root.join("z-needle.txt"), "needle").unwrap();
+        let results = search_project_files_blocking(tmp.path(), "needle").unwrap();
+        assert!(results.truncated);
+        assert_eq!(results.files[0].rel_path, "z-needle.txt");
+        assert!(results.files.len() <= SEARCH_MAX_HITS);
+        assert!(results.files.iter().map(|f| f.lines.len()).sum::<usize>() <= SEARCH_MAX_HITS);
+    }
+
+    #[test]
+    fn mention_hides_git_and_prefers_exact_file_even_after_eight_substrings() {
+        let tmp = TempDir::new();
+        let root = Path::new(tmp.path());
+        std::fs::create_dir(root.join(".git")).unwrap();
+        for i in 0..10 {
+            std::fs::write(root.join(format!("{i}-main.rs")), "").unwrap();
+        }
+        std::fs::write(root.join("main.rs"), "").unwrap();
+        let hits = file_mention_candidates_blocking(tmp.path(), "main.rs").unwrap();
+        assert_eq!(hits.len(), MENTION_MAX);
+        assert_eq!(hits[0], "main.rs");
+        assert!(!file_mention_candidates_blocking(tmp.path(), "").unwrap().contains(&".git/".to_string()));
     }
 
     #[test]

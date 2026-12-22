@@ -785,10 +785,7 @@ describe("ChatWindow", () => {
     });
     const base = invoke.getMockImplementation()!;
     invoke.mockImplementation((command: string, args?: Record<string, unknown>) => {
-      if (command === "list_dir_entries") return Promise.resolve([
-        { name: "src", relPath: "src", isDir: true },
-        { name: "README.md", relPath: "README.md", isDir: false },
-      ]);
+      if (command === "file_mention_candidates") return Promise.resolve(["src/", "README.md"]);
       return base(command, args);
     });
     render(<ChatWindow />);
@@ -1375,7 +1372,7 @@ describe("ChatWindow", () => {
     render(<ChatWindow />);
     fireEvent.click(await screen.findByRole("button", { name: "计划" }));
     expect(await screen.findByText("计划模式已开启，写出的计划会显示在这里")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "后台 Bash" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "后台命令" })).toBeNull();
   });
 
   /**

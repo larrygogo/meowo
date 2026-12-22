@@ -200,6 +200,21 @@ fn api_profiles_end_to_end() {
     assert_eq!(get(&api::launch_env("antigravity", Some(&g)), "AGY_LLM_GATEWAY_MODELS"), Some("gpt-h,gpt-g"));
     api::set_model("antigravity", &g, "gpt-g").unwrap();
     assert_eq!(api::chat_row_profile("antigravity", &cwd, "agy-conv", &env_g).as_deref(), Some(g.as_str()));
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        // 中转账号还在，只切回默认账号。旧会话重启时不能再带中转地址或密钥。
+        let mut s = settings(&meowo_dir);
+        s["active_profile"].as_object_mut().unwrap().remove("antigravity");
+        std::fs::write(meowo_dir.join("settings.json"), s.to_string()).unwrap();
+        let official = api::resume_env("agy-conv").unwrap();
+        assert_eq!(get(&official, "MEOWO_PROFILE"), None);
+        assert!(!official.iter().any(|(key, _)| key.starts_with("AGY_LLM_GATEWAY_")));
+        assert_eq!(api::chat_row_profile("antigravity", &cwd, "agy-default", &official), None);
+        api::set_active("antigravity", &g).unwrap();
+        let relay = api::resume_env("agy-default").unwrap();
+        assert_eq!(get(&relay, "MEOWO_PROFILE"), Some(g.as_str()));
+        assert_eq!(get(&relay, "AGY_LLM_GATEWAY_URL"), Some("https://gw.example.com"));
+    }
     // 密钥丢了（备份恢复、DPAPI 解不开）：仍注入网关地址、只缺密钥，请求还是发往中转被拒，
     // 不能什么都不注入、静默改走共用的 Google 登录。
     api::set_secret(&api::secret_key("antigravity", &g), "").unwrap();
@@ -209,7 +224,35 @@ fn api_profiles_end_to_end() {
     assert_eq!(get(&env_lost, "AGY_LLM_GATEWAY_API_KEY"), None);
     api::remove("antigravity", &g).expect("删反重力账号");
     assert!(!g_root.exists());
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    assert_eq!(get(&api::resume_env("agy-conv").unwrap(), "MEOWO_PROFILE"), None);
     assert!(api::launch_env("antigravity", Some(&g)).is_empty());
+
+    // Grok 的登录凭据优先于 API Key，因此 API 账号也要有独立的 GROK_HOME。
+    let grok_home = meowo_dir.join("grok-default");
+    std::fs::create_dir_all(&grok_home).unwrap();
+    std::env::set_var("GROK_HOME", &grok_home);
+    let xai = api::create("grok", "Grok API", "https://example.test/v1/", "fixture-two", "bearer", "test-xai-key").unwrap();
+    let xai_env = api::launch_env("grok", Some(&xai));
+    let xai_root = meowo_dir.join("profiles").join("grok").join(&xai);
+    assert_eq!(PathBuf::from(get(&xai_env, "GROK_HOME").unwrap()), xai_root);
+    assert_eq!(get(&xai_env, "XAI_API_KEY"), Some("test-xai-key"));
+    assert_eq!(get(&xai_env, "GROK_XAI_API_BASE_URL"), Some("https://example.test/v1"));
+    assert_eq!(get(&xai_env, "GROK_DEFAULT_MODEL"), Some("fixture-two"));
+    assert_eq!(api::chat_row_profile("grok", &cwd, "grok-api", &xai_env).as_deref(), Some(xai.as_str()));
+    assert!(!settings(&meowo_dir).to_string().contains("test-xai-key"));
+    assert!(!xai_root.join("auth.json").exists());
+    assert!(api::launch_env("grok", None).is_empty());
+    // 选中 API 账号时点「系统默认 → 登录」，轮询必须检查刚登录的目录。
+    api::set_active("grok", &xai).unwrap();
+    assert!(!api::logged_in_as("grok", None));
+    std::fs::write(grok_home.join("auth.json"), r#"{"https://auth.x.ai::client":{"key":"test-login"}}"#).unwrap();
+    assert!(api::logged_in_as("grok", None));
+    assert!(!api::logged_in_as("grok", Some(&xai)));
+    api::remove("grok", &xai).unwrap();
+    assert!(api::logged_in_as("grok", None));
+    assert!(api::secret(&api::secret_key("grok", &xai)).is_none());
+    assert!(!xai_root.exists());
 
     let _ = std::fs::remove_dir_all(&claude_dir);
     let _ = std::fs::remove_dir_all(&meowo_dir);

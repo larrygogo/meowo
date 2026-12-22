@@ -95,16 +95,59 @@ pub(crate) fn restart_session_checked(
     overrides: Option<std::collections::HashMap<String, String>>,
     before_stop: Option<&dyn Fn() -> Result<(), String>>,
 ) -> Result<bool, String> {
+    super::source::check_not_switching(sid)?;
     // 对话通道的会话：停对话进程 → 等它退出 → 按活跃账号接回同一会话，仍留在对话里。
     // 切模型 / 模式不走这里（对话里由 acp::apply_selection_change 当场切或下次打开生效），
     // 所以带 overrides 进来的不碰对话会话，照旧返回「没动它」。
-    if crate::acp::is_active(sid) {
-        if overrides.is_some() {
-            return Ok(false);
-        }
-        if let Some(check) = before_stop {
-            check()?;
-        }
+    let chat = crate::acp::is_active(sid);
+    if chat && overrides.is_some() {
+        return Ok(false);
+    }
+    let session = store.get_session(sid).map_err(|e| e.to_string())?;
+    let cwd = store.session_cwd(sid).map_err(|e| e.to_string())?;
+    let terminal_size = restart_size(broker, sid);
+    if let Some(check) = before_stop {
+        check()?;
+    }
+    if !stop_for_restart(broker, sid, chat)? {
+        return Ok(false);
+    }
+    if chat {
+        reopen_as_chat(app.clone(), broker.clone(), sid, false)?;
+        return Ok(true);
+    }
+    let started = start_managed_resume_sized(
+        app.clone(),
+        broker.clone(),
+        sid,
+        cwd,
+        session.cc_session_id,
+        provider.to_string(),
+        terminal_size,
+        // 存的启动选项由 `prepare_resume_launch` 从 DB 取回；这里只带本次要改的。
+        overrides,
+    )?;
+    if started {
+        announce_restart(app, sid);
+    }
+    Ok(started)
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(super) fn restart_size(broker: &crate::pty::PtyBroker, sid: i64) -> crate::pty::TerminalSize {
+    // 尺寸必须在杀之前取：PTY 记录一收走，grid 就只剩 (0,0)。取不到时退回与看板恢复
+    // 同一个首帧占位——视图挂上来后前端会按真实容器 resize 纠正。
+    let (cols, rows) = broker.grid(sid);
+    if cols == 0 || rows == 0 {
+        crate::pty::TerminalSize::new(100, 30)
+    } else {
+        crate::pty::TerminalSize::new(cols, rows)
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(super) fn stop_for_restart(broker: &crate::pty::PtyBroker, sid: i64, chat: bool) -> Result<bool, String> {
+    if chat {
         if let Err(error) = crate::acp::stop(sid) {
             // 恰好自己退出了：没什么可重启的。
             if !crate::acp::is_active(sid) {
@@ -119,21 +162,7 @@ pub(crate) fn restart_session_checked(
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        reopen_as_chat(app.clone(), broker.clone(), sid, false)?;
         return Ok(true);
-    }
-    let session = store.get_session(sid).map_err(|e| e.to_string())?;
-    let cwd = store.session_cwd(sid).map_err(|e| e.to_string())?;
-    // 尺寸必须在杀之前取：PTY 记录一收走，grid 就只剩 (0,0)。取不到时退回与看板恢复
-    // 同一个首帧占位——视图挂上来后前端会按真实容器 resize 纠正。
-    let (cols, rows) = broker.grid(sid);
-    let terminal_size = if cols == 0 || rows == 0 {
-        crate::pty::TerminalSize::new(100, 30)
-    } else {
-        crate::pty::TerminalSize::new(cols, rows)
-    };
-    if let Some(check) = before_stop {
-        check()?;
     }
     // 与「结束会话」同一条路（stop 会武装 waiter 的升级链——Windows 上 kill 恒报成功
     // 却未必真死，只发一刀会永远等不到收尾）。
@@ -151,29 +180,20 @@ pub(crate) fn restart_session_checked(
         // 账号切换与切模型 / 模式都走这里，原文说「账号」不对、也没进 i18n（做空 M8）。
         return Err("terminal/restart_stuck".into());
     }
-    let started = start_managed_resume_sized(
-        app.clone(),
-        broker.clone(),
-        sid,
-        cwd,
-        session.cc_session_id,
-        provider.to_string(),
-        terminal_size,
-        // 存的启动选项由 `prepare_resume_launch` 从 DB 取回；这里只带本次要改的。
-        overrides,
-    )?;
-    if started {
-        bump_pty_generation(sid);
-        // 画面在对话窗/终端页，而这条重启是设置窗发起的——它们无从知道进程换了代。
-        // 不发这条事件，新 PTY 从 0 起的输出会被旧偏移全判成「已写过」丢弃：终端定格在
-        // 旧进程的最后一帧、打字没有回显（用户实拍「切完账号终端页不刷新」的直接原因）。
-        use tauri::Emitter as _;
-        let _ = app.emit(
-            "pty-restarted",
-            meowo_protocol::ipc::PtyRestartedEvent { session_id: sid },
-        );
-    }
-    Ok(started)
+    Ok(true)
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(super) fn announce_restart(app: &tauri::AppHandle, sid: i64) {
+    bump_pty_generation(sid);
+    // 画面在对话窗/终端页，而这条重启是设置窗发起的——它们无从知道进程换了代。
+    // 不发这条事件，新 PTY 从 0 起的输出会被旧偏移全判成「已写过」丢弃：终端定格在
+    // 旧进程的最后一帧、打字没有回显（用户实拍「切完账号终端页不刷新」的直接原因）。
+    use tauri::Emitter as _;
+    let _ = app.emit(
+        "pty-restarted",
+        meowo_protocol::ipc::PtyRestartedEvent { session_id: sid },
+    );
 }
 
 /// 每个会话的托管进程被就地换过几次（只增不减，进程内有效）。`pending_interaction` 的轮询把它带给前端：
@@ -223,7 +243,7 @@ pub(super) fn start_external_resume(
     session_id: String,
     provider: String,
 ) -> Result<(), String> {
-    let plan = prepare_resume_launch(app, sid, cwd.as_deref(), &session_id, &provider, None)?;
+    let plan = prepare_resume_launch(app, sid, cwd.as_deref(), &session_id, &provider, None, None)?;
     if !spawn_in_terminal(
         &plan.argv,
         plan.cwd.as_deref(),
@@ -245,7 +265,7 @@ pub(super) fn start_external_resume(
         eprintln!("记录 Meowo 拉起标记失败（会话 {sid}）: {e}");
     }
     if supports_cross_account_resume(Some(&provider)) {
-        record_resumed_profile(&session_id, plan.target_profile.as_deref());
+        record_resumed_profile(&session_id, plan.target_profile.as_deref(), plan.stale_model.as_deref());
     }
     Ok(())
 }
@@ -347,6 +367,7 @@ struct ResumeLaunch {
     revived: Option<i64>,
     /// 实际恢复账号（跨账号迁移后可能与原账号不同），成功后写回 DB 用。
     target_profile: Option<String>,
+    stale_model: Option<String>,
 }
 
 /// 恢复启动的共用前置：可判定失败的守卫 → 恢复计划 → 启动选项/附加目录回放 →
@@ -360,6 +381,7 @@ fn prepare_resume_launch(
     session_id: &str,
     provider: &str,
     option_overrides: Option<&std::collections::HashMap<String, String>>,
+    route: Option<&crate::model_sources::ResumeSource>,
 ) -> Result<ResumeLaunch, String> {
     {
         use tauri::Manager;
@@ -402,7 +424,10 @@ fn prepare_resume_launch(
     // takeover 在调用前已经结束旧进程；普通 resume 的旧进程本就不在。此刻先对齐目标账号的
     // 共享目录（如 `projects/` 链接）并复制最后一帧 transcript，既不会与 Claude 追加写入竞争，
     // 也能让后续 `splice_stored_launch_args` / `swap_unsent_resume` 看到一致的目标账号与会话文件。
-    let target_profile = prepare_session_for_active_profile(provider, session_id)?;
+    let target_profile = match route {
+        Some(route) => route.profile.clone(),
+        None => prepare_session_for_active_profile(provider, session_id)?,
+    };
     // 预信任工作目录（按**实际**恢复账号，与下面的 env 同源）：resume/接管重启的进程同样会撞上
     // 信任屏——kimi 升级后旧信任记录像被清空一样重新弹提示（键算法换代，见 trust.rs）。
     // 没有 cwd 时也要确保实际目标账号完成一次共享配置同步（例如回退到非活跃账号时）。
@@ -411,15 +436,20 @@ fn prepare_resume_launch(
     } else if let Some(id) = target_profile.as_deref() {
         crate::profile::sync_shared(provider, id);
     }
-    drop_chat_marker(sid);
-    // 回放会话的启动选项（权限模式等；接管时的改选合并写回），按实际恢复账号解析配置。
-    splice_stored_launch_args(
-        &mut resume,
-        provider,
-        sid,
-        target_profile.as_deref(),
-        option_overrides,
-    );
+    let stale_model = if let Some(route) = route {
+        // 这次明确选了新模型。普通恢复会让 CLI 沿用会话里上一次的模型。
+        let agent = meowo_agent::by_id(provider).ok_or("settings/unsupported")?;
+        let env = crate::profile::env_of(agent.id(), route.profile.as_deref());
+        let args = crate::session_settings::terminal_args_for_selections(
+            agent, &route.selections, &env, resolved.as_deref().map(std::path::Path::new), false,
+        );
+        let insert_at = resume.len().saturating_sub(agent.resume_args().len() + 1);
+        resume.splice(insert_at..insert_at, args);
+        None
+    } else {
+        drop_chat_marker(sid);
+        splice_stored_launch_args(&mut resume, provider, sid, target_profile.as_deref(), option_overrides)
+    };
     // Meowo 记没记过用户发的话：会话文件找不到时据此区分「CLI 正常退出删掉了空文件」与「找不到但有内容」。
     let user_spoke = {
         use tauri::Manager;
@@ -430,7 +460,6 @@ fn prepare_resume_launch(
     };
     swap_unsent_resume(&mut resume, provider, session_id, user_spoke);
     swap_resume_without_transcript(&mut resume, provider, sid, session_id);
-    let revived = prepare_resume(app, session_id);
     // 一律按 prepare 算出的**实际**账号取 env，不再按 agent 身份分支重新推导。
     // target_profile 已经涵盖三种情形：跨账号迁移成功 → 活跃账号；声明了迁移但找不到
     // transcript（用户自设 config-home / 被清理策略删掉）→ 回退该会话原账号；未声明
@@ -438,16 +467,23 @@ fn prepare_resume_launch(
     let env = launch_env_for_resume_target(provider, target_profile.as_deref());
     // 参数与 env 同一个账号：API 账号的中转参数（Codex 的 `-c model_provider=…`）只能走 argv，
     // 漏了它恢复后就落到账号目录里没登录的默认 provider 上。
-    let resume = match meowo_agent::resolve(Some(provider)) {
-        Some(agent) => crate::profile::argv_of(agent.id(), target_profile.as_deref(), resume),
-        None => resume,
+    let resume = match (meowo_agent::resolve(Some(provider)), route) {
+        (Some(agent), Some(route)) => crate::model_sources::launch_argv(
+            agent, target_profile.as_deref(), &route.selections, resume,
+        )?,
+        (Some(agent), None) => crate::model_sources::launch_argv(
+            agent, target_profile.as_deref(), &crate::session_settings::stored_selections_of(sid), resume,
+        )?,
+        (None, _) => resume,
     };
+    let revived = prepare_resume(app, session_id);
     Ok(ResumeLaunch {
         argv: resume,
         cwd: resolved,
         env,
         revived,
         target_profile,
+        stale_model,
     })
 }
 
@@ -467,6 +503,23 @@ pub(crate) fn start_managed_resume_sized(
     terminal_size: crate::pty::TerminalSize,
     option_overrides: Option<std::collections::HashMap<String, String>>,
 ) -> Result<bool, String> {
+    super::source::check_not_switching(sid)?;
+    start_with_source(app, broker, sid, cwd, session_id, provider, terminal_size, option_overrides, None)
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn start_with_source(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    sid: i64,
+    cwd: Option<String>,
+    session_id: String,
+    provider: String,
+    terminal_size: crate::pty::TerminalSize,
+    option_overrides: Option<std::collections::HashMap<String, String>>,
+    route: Option<&crate::model_sources::ResumeSource>,
+) -> Result<bool, String> {
     reject_chat_owned(sid)?;
     let ResumeLaunch {
         argv: resume,
@@ -474,6 +527,7 @@ pub(crate) fn start_managed_resume_sized(
         env,
         revived,
         target_profile,
+        stale_model,
     } = prepare_resume_launch(
         &app,
         sid,
@@ -481,6 +535,7 @@ pub(crate) fn start_managed_resume_sized(
         &session_id,
         &provider,
         option_overrides.as_ref(),
+        route,
     )?;
     let started = match broker.start(
         app.clone(),
@@ -517,8 +572,8 @@ pub(crate) fn start_managed_resume_sized(
     }
     // 只有会跨账号迁移的 agent 需要把账号写回 DB——它的会话账号刚刚可能变了。
     // 其余 agent 的 target_profile 恒等于原账号，写回是纯粹的冗余 DB 写。
-    if supports_cross_account_resume(Some(&provider)) {
-        record_resumed_profile(&session_id, target_profile.as_deref());
+    if route.is_none() && supports_cross_account_resume(Some(&provider)) {
+        record_resumed_profile(&session_id, target_profile.as_deref(), stale_model.as_deref());
     }
     // 秒退探测：CLI 拒绝启动时（典型：resume 一个正被另一进程占用的会话，claude 直接报错
     // 退出），spawn 本身是成功的，错误只打印在 PTY 里就死了——不在这截获，用户看到的只有
@@ -540,7 +595,7 @@ pub(crate) fn start_managed_resume_sized(
             });
         }
         // 有输出 = 进程活着并已开始工作，没必要再守着看它会不会秒退。
-        if broker.output_len(sid) > 0 {
+        if route.is_none() && broker.output_len(sid) > 0 {
             return Ok(true);
         }
     }
@@ -887,9 +942,9 @@ pub(crate) fn reopen_pending_with(
         .ok_or("settings/session_gone")?;
     let agent = meowo_agent::resolve(Some(&launch.provider)).ok_or("未知 agent")?;
     let mut selections = broker.pending_selections(temp_id);
+    let active_profile = crate::model_sources::pending_profile(agent, &selections)?;
     selections.extend(overrides.clone());
-    let active_profile = crate::profile::active_id(agent.id().as_str());
-    let env = launch_env_for_profile(Some(&launch.provider), active_profile.as_deref());
+    let env = launch_env_for_exact_profile(agent, active_profile.as_deref());
     let profile_env = crate::profile::env_of(agent.id(), active_profile.as_deref());
     let mut argv = crate::agent_launch::session_argv(agent);
     argv.extend(crate::session_settings::terminal_args_for_selections(
@@ -899,7 +954,7 @@ pub(crate) fn reopen_pending_with(
         launch.cwd.as_deref().map(std::path::Path::new),
         false,
     ));
-    let argv = crate::profile::argv_of(agent.id(), active_profile.as_deref(), argv);
+    let argv = crate::model_sources::launch_argv(agent, active_profile.as_deref(), &selections, argv)?;
     let (cols, rows) = broker.grid(temp_id);
     let (cols, rows) = if cols == 0 || rows == 0 { (100, 30) } else { (cols, rows) };
     broker.stop(temp_id)?;

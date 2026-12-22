@@ -142,7 +142,7 @@ pub(crate) fn parse_models(resp: &Value, current_model: Option<&str>, current_ef
                 .as_object()
                 .map(|v| v.keys().take(16).cloned().collect())
                 .unwrap_or_default();
-            models.push(ChatModelDto { id, label, efforts });
+            models.push(ChatModelDto { id, label, efforts, default_effort: None });
             if models.len() >= 200 {
                 break;
             }

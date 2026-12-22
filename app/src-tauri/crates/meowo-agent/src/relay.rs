@@ -2,6 +2,34 @@
 
 use serde::Serialize;
 
+/// 中转 `/models` 返回的一个模型。中转端点通常兼容 OpenAI、Anthropic 或 KAP，
+/// 不同协议提供的字段不完全相同，所以能力字段允许为空。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RelayModel {
+    pub id: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
+    /// 中转明确关闭思考时，即使同名的官方模型支持，也不能再补档。
+    pub efforts_disabled: bool,
+    pub always_thinking: bool,
+}
+
+impl RelayModel {
+    pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            efforts: Vec::new(),
+            default_effort: None,
+            efforts_disabled: false,
+            always_thinking: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
@@ -56,7 +84,7 @@ pub struct RelayConfig<'a> {
     pub env_options: &'a [String],
     /// API 账号：中转报出来的全部模型（宿主在保存账号、启动 Meowo 时后台拉取）。
     /// 会话里能切换的模型据此列出；全局中转和拉模型列表时为空。
-    pub models: &'a [String],
+    pub models: &'a [RelayModel],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +103,19 @@ pub struct RelayModelRequest {
 
 pub trait RelayCap: Sync {
     fn ui(&self) -> RelayUi;
+
+    /// 仅用于查 CLI 目录中的同款模型，发送请求仍用中转原始 id。
+    fn native_model_prefix(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// 插件可以补充 CLI 自己提供的思考开关。
+    fn profile_efforts(&self, _model: &mut RelayModel) {}
+
+    /// 部分网关把档位编码到模型 id 里。只允许还原成账号确实列出的型号。
+    fn profile_variant<'a>(&self, _model: &str, _effort: Option<&str>, _offered: &[&'a str]) -> Option<&'a str> {
+        None
+    }
 
     /// 同一插件的旧变体可不支持中转（例如 legacy Kimi）。
     fn supports_variant(&self, _variant_tag: &str) -> bool {
@@ -157,7 +198,7 @@ pub trait RelayCap: Sync {
 /// 会话里可切换的模型：账号选定的模型排第一，再接中转报出来的其余模型（去重、去空）。
 pub fn profile_model_list(config: RelayConfig<'_>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for model in std::iter::once(config.model).chain(config.models.iter().map(String::as_str)) {
+    for model in std::iter::once(config.model).chain(config.models.iter().map(|model| model.id.as_str())) {
         let model = model.trim();
         if !model.is_empty() && !out.iter().any(|m| m == model) {
             out.push(model.to_string());

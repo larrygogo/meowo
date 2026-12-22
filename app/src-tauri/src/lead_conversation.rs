@@ -5,7 +5,7 @@ use meowo_protocol::ipc::{LeadDeliveryDto, LeadGateAnswerDto};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-fn owner(task: &Path) -> Result<String, String> {
+pub(crate) fn owner(task: &Path) -> Result<String, String> {
     let mut raw = String::new();
     std::fs::File::open(task.join(".owner"))
         .map_err(|_| "lead/owner_missing")?
@@ -17,6 +17,17 @@ fn owner(task: &Path) -> Result<String, String> {
         return Err("lead/owner_invalid".into());
     }
     Ok(value.to_owned())
+}
+
+/// 对话进程登记早于界面标记落盘，退出后则只剩标记。与终端接管时清除的标记用同一来源。
+pub(crate) fn chat_owner(store: &meowo_store::Store, id: i64) -> bool {
+    crate::acp::owns_session(id)
+        || store
+            .session_launch_args(id)
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .is_some_and(|args| args[crate::terminal::CHAT_SESSION_MARKER] == "chat")
 }
 
 fn task_for(cwd: &str, gate_id: &str) -> Result<PathBuf, String> {
@@ -98,6 +109,15 @@ fn deliver(
         return Ok(gate.status == "consumed");
     }
     let provider = store.session_provider(id).map_err(|e| e.to_string())?;
+    // 对话宿主没有挂到原生终端的服务上，不向旧终端投递。保留进程内等待器的巡检，
+    // 它不会向会话推送，只撤销已退出 CLI 的失效回执，让 hook 有机会重新交付。
+    if chat_owner(&store, id) {
+        use meowo_agent::lead_install::NativeContinue;
+        let waiter = matches!(crate::lead_native::mechanism(&provider), Some(NativeContinue::InSessionWaiter { .. }));
+        if force || !waiter {
+            return Ok(false);
+        }
+    }
     let cwd = store.session_cwd(id).map_err(|e| e.to_string())?;
     let message = meowo_reporter::lead::answer_message(task, &gate);
     let target = crate::lead_native::NativeTarget {
@@ -123,58 +143,46 @@ fn deliver(
 pub(crate) fn delivery_status(db: &Path, cwd: &str, gate_id: &str) -> Option<LeadDeliveryDto> {
     let task = task_for(cwd, gate_id).ok()?;
     let store = crate::open_store(db).ok()?;
-    let native = owner(&task).ok()?;
+    let Ok(native) = owner(&task) else {
+        return owner_unknown_status(&task, gate_id, cwd);
+    };
     let Some(id) = store.find_session_id_pub(&native).ok()? else {
         return owner_unknown_status(&task, gate_id, cwd);
     };
-    // 宿主经服务投递的机制有真实送达记录（已接收 / 已排队 / 失败可重试），不再是笼统的手动提示。
-    let gate = meowo_reporter::lead::read_gate(&task).filter(|gate| gate.id == gate_id);
-    if gate.is_some_and(|gate| gate.status == "answered") {
-        let provider = store.session_provider(id).ok()?;
-        let session_cwd = store.session_cwd(id).ok().flatten().unwrap_or_else(|| cwd.to_owned());
-        if let Some(dto) = crate::lead_native::delivery_status(
-            db, &provider, id, session_cwd, &task, gate_id, &native,
-        ) {
-            return Some(dto);
-        }
-    }
-    native_session_status(&store, id, &task, gate_id, cwd)
-}
-
-/// 关卡归原生终端会话时的送达状态。答复只保存、不代投（不猜按键、不接管）；
-/// claude 的原生 wait hook 会自己唤醒模型，照旧不显示投递条。其余 provider 的原生 hook
-/// 不能自行开新回合（codex/kimi/opencode 与已移除的 gemini 插件实测），此前这里返回 None、面板什么都不说，
-/// 手机上答完的人以为模型会自己接着做（做空指出的静默降级）。如实说下一步：在会话里发一句话。
-fn native_session_status(
-    store: &meowo_store::Store,
-    id: i64,
-    task: &Path,
-    gate_id: &str,
-    project_cwd: &str,
-) -> Option<LeadDeliveryDto> {
+    meowo_reporter::lead::read_gate(&task)
+        .filter(|gate| gate.id == gate_id && gate.status == "answered")?;
     let provider = store.session_provider(id).ok()?;
-    // 按插件能力而非 provider 身份分（SPEC 约束）：声明了 LeadCap 且原生路径不能自动继续才提示
-    // 手动下一步。没有 LeadCap 的 provider 由宿主自带的 Lead 流程负责原生唤醒（claude 的 wait hook）。
-    // 有续跑机制的（经宿主投递或会话内等待器）由调用处的 lead_native::delivery_status 给真实状态。
-    meowo_agent::by_id(&provider)?.lead()?;
-    // 按本机 CLI 版本过滤后的机制（做空 M6）：版本没到续跑查证线时这里给手动提示，而不是什么都不说。
-    if crate::lead_native::mechanism(&provider).is_some() {
+    let chat = chat_owner(&store, id);
+    if !chat && crate::lead::auto_resume_on_answer(&provider) {
         return None;
     }
-    let gate = meowo_reporter::lead::read_gate(task)?;
-    if gate.id != gate_id || gate.status != "answered" {
-        return None;
+    let session_cwd = store.session_cwd(id).ok().flatten().unwrap_or_else(|| cwd.to_owned());
+    let manual = if chat && !crate::acp::owns_session(id) {
+        "native_offline"
+    } else {
+        "native_manual"
+    };
+    if let Some(mut dto) = crate::lead_native::delivery_status(
+        db, &provider, id, session_cwd.clone(), &task, gate_id, &native,
+    ) {
+        // 从终端转到对话时保留真实回执和不确定状态，但不能再承诺重开对话会触发终端投递。
+        if chat {
+            dto.can_retry = false;
+            if matches!(
+                dto.state.as_str(),
+                "saved" | "waiting" | "native_on_open" | "native_offline" | "native_manual"
+            ) {
+                dto.state = manual.into();
+            }
+        }
+        return Some(dto);
     }
     Some(LeadDeliveryDto {
         session_id: id,
-        cwd: store
-            .session_cwd(id)
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| project_cwd.to_owned()),
+        cwd: session_cwd,
         delivery_id: String::new(),
         can_retry: false,
-        state: "native_manual".into(),
+        state: manual.into(),
         reason: None,
     })
 }
@@ -363,6 +371,13 @@ mod tests {
         fn store(&self) -> meowo_store::Store {
             crate::open_store(&self.db).unwrap()
         }
+        fn mark_chat(&self, provider: &str) {
+            let store = self.store();
+            let id = store.find_session_id_pub("native-root").unwrap().unwrap();
+            store.set_session_provider(id, provider).unwrap();
+            let args = json!({ (crate::terminal::CHAT_SESSION_MARKER): "chat" });
+            store.set_session_launch_args(id, &args.to_string()).unwrap();
+        }
     }
     impl Drop for Fixture {
         fn drop(&mut self) {
@@ -383,6 +398,105 @@ mod tests {
             retry(&f.db, &f.root.to_string_lossy(), "Q-probe", None),
             Err("lead/owner_not_managed".into())
         );
+    }
+
+    #[test]
+    fn unclaimed_answer_is_saved_but_never_promises_delivery() {
+        let f = Fixture::new();
+        std::fs::remove_file(f.task.join(".owner")).unwrap();
+        let status = || delivery_status(&f.db, &f.root.to_string_lossy(), "Q-probe");
+        assert!(status().is_none());
+        assert_eq!(f.answer(), Ok(false));
+        let dto = status().unwrap();
+        assert_eq!((dto.state.as_str(), dto.can_retry, dto.session_id), ("native_owner_unknown", false, 0));
+    }
+
+    #[test]
+    fn owner_without_a_lead_hook_still_gets_manual_instructions() {
+        let f = Fixture::new();
+        let store = f.store();
+        let id = store.find_session_id_pub("native-root").unwrap().unwrap();
+        for provider in ["grok", "qwen-code", "amp", "fixture"] {
+            store.set_session_provider(id, provider).unwrap();
+            assert_eq!(f.answer(), Ok(false));
+            let dto = delivery_status(&f.db, &f.root.to_string_lossy(), "Q-probe").unwrap();
+            assert_eq!((dto.state.as_str(), dto.can_retry, dto.session_id), ("native_manual", false, id), "{provider}");
+        }
+    }
+
+    #[test]
+    fn saved_chat_answers_do_not_promise_tui_delivery_when_reopened() {
+        for provider in ["codex", "opencode", "claude"] {
+            let f = Fixture::new();
+            f.mark_chat(provider);
+            assert_eq!(f.answer(), Ok(false), "{provider}");
+            reconcile_task(&f.db, &f.task, None);
+            assert_eq!(
+                retry(&f.db, &f.root.to_string_lossy(), "Q-probe", None),
+                Err("lead/owner_not_managed".into()),
+                "{provider}"
+            );
+            let dto = delivery_status(&f.db, &f.root.to_string_lossy(), "Q-probe").unwrap();
+            assert_eq!((dto.state.as_str(), dto.can_retry), ("native_offline", false), "{provider}");
+            assert_eq!(meowo_reporter::lead::read_gate(&f.task).unwrap().status, "answered");
+        }
+    }
+
+    #[test]
+    fn active_chat_has_a_manual_next_step_even_before_the_ui_marker_is_saved() {
+        use crate::acp::adapter::{self, Kind};
+        let f = Fixture::new();
+        // 全局适配器表与其他并行测试共用，不能拿临时库从 1 开始的自增 id 注册。
+        let store = f.store();
+        rusqlite::Connection::open(&f.db).unwrap()
+            .execute("UPDATE sqlite_sequence SET seq = 861218789123 WHERE name = 'sessions'", []).unwrap();
+        let project = store.upsert_project_by_root(&f.root.to_string_lossy(), "fixture", 1).unwrap();
+        let (sid, _) = store.start_session(project, "active-owner", 2).unwrap();
+        std::fs::write(f.task.join(".owner"), "active-owner").unwrap();
+        for (provider, kind) in [
+            ("codex", Kind::Codex),
+            ("opencode", Kind::OpencodeHttp),
+            ("kimi", Kind::KimiKap),
+            ("antigravity", Kind::Acp),
+        ] {
+            store.set_session_provider(sid, provider).unwrap();
+            f.answer().unwrap();
+            adapter::bind(sid, kind);
+            let dto = delivery_status(&f.db, &f.root.to_string_lossy(), "Q-probe");
+            adapter::unbind(sid, kind);
+            let dto = dto.unwrap();
+            assert_eq!((dto.state.as_str(), dto.can_retry), ("native_manual", false), "{provider}");
+        }
+    }
+
+    #[test]
+    fn waiter_receipt_survives_switch_to_chat() {
+        let f = Fixture::new();
+        let store = f.store();
+        let id = store.find_session_id_pub("native-root").unwrap().unwrap();
+        store.set_session_provider(id, "kimi").unwrap();
+        f.answer().unwrap();
+        std::fs::write(f.task.join(".delivered"), "Q-probe").unwrap();
+        f.mark_chat("kimi");
+        let dto = delivery_status(&f.db, &f.root.to_string_lossy(), "Q-probe").unwrap();
+        assert_eq!((dto.state.as_str(), dto.can_retry), ("consumed", false));
+    }
+
+    #[test]
+    fn a_dead_waiter_receipt_is_still_revoked_after_switching_to_chat() {
+        let f = Fixture::new();
+        let store = f.store();
+        let id = store.find_session_id_pub("native-root").unwrap().unwrap();
+        store.set_session_provider(id, "kimi").unwrap();
+        f.answer().unwrap();
+        std::fs::write(f.task.join(".delivered"), "Q-probe").unwrap();
+        let handed = json!({"gate": "Q-probe", "cli_pid": std::process::id(), "cli_started": 1});
+        std::fs::write(f.task.join(".delivered-to.json"), handed.to_string()).unwrap();
+        f.mark_chat("kimi");
+        reconcile_task(&f.db, &f.task, None);
+        assert!(!f.task.join(".delivered").exists());
+        let dto = delivery_status(&f.db, &f.root.to_string_lossy(), "Q-probe").unwrap();
+        assert_eq!((dto.state.as_str(), dto.can_retry), ("native_offline", false));
     }
 
     #[test]

@@ -42,6 +42,19 @@ function renderScm(repos: RepoChangesDto[], extra: Partial<Parameters<typeof Sou
   return { ...utils, onSelectRoot, onChanged };
 }
 
+describe("分组差异", () => {
+  it.each(["staged", "work"])("部分暂存时 %s 只比较本组，手动刷新也沿用该范围", async (kind) => {
+    renderScm([repo({ summary: summary([file("src/a.ts", "M", "M")]) })]);
+    fireEvent.click(within(screen.getByTestId("scm-group-" + kind)).getByText("a.ts"));
+    const args = { cwd: "C:/w/meowo", path: "src/a.ts", untracked: false, staged: kind === "staged" };
+    await screen.findByRole("button", { name: "自动换行" });
+    expect(invoke).toHaveBeenCalledWith("git_file_diff", args);
+    vi.mocked(invoke).mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("git_file_diff", args));
+  });
+});
+
 describe("分组规则", () => {
   it("部分暂存的文件同时出现在两组，各自的状态字母；旧后端没有新字段时全算未暂存", () => {
     const files = [file("a.ts", "M", "M"), file("b.ts", "A", null), file("c.ts", null, "U")];
