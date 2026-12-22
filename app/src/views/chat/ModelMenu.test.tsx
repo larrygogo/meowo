@@ -4,6 +4,9 @@ import { ModelMenu } from "./ModelMenu";
 import { zh } from "../../i18n/zh";
 import { PillSelect } from "./PillSelect";
 
+const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+
 afterEach(cleanup);
 
 const base = {
@@ -65,6 +68,88 @@ describe("ModelMenu", () => {
     expect(screen.getByRole("menuitem", { name: "Gemini 4 Neon (XHigh)" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Claude Opus 5.5 (High)" })).toBeTruthy();
     expect(screen.queryByRole("menuitem", { name: "gemini-4-neon-xhigh" })).toBeNull();
+  });
+});
+
+describe("对话模型菜单的账号栏", () => {
+  const active = { id: null, relay: false, current: true, name: "个人", models: [] };
+  const work = { id: "work", relay: true, current: false, name: "工作", models: [{ id: "opus", label: "Opus" }] };
+  const agents = [{ id: "claude", display_name: "Claude Code" }, { id: "codex", display_name: "Codex" }];
+  const switcher = { provider: "claude", sessionId: 7, agents, pick: vi.fn() };
+  const account = () => screen.getByRole("button", { name: zh.chat.modelSourceSwitch });
+  const chooseAccount = (name: string) => {
+    fireEvent.click(account());
+    fireEvent.click(screen.getByRole("option", { name }));
+  };
+  const menu = () => render(<ModelMenu {...base} switcher={switcher} onMore={vi.fn()}
+    effort={{ current: "low", levels: ["low", "high"], onPick: vi.fn() }} />);
+
+  it("账号收为一行，展开才列出其他账号，预览后按所选账号提交同名模型", async () => {
+    invoke.mockResolvedValue([work, active, { ...work, id: "other", name: "备用" }]);
+    switcher.pick.mockClear();
+    menu();
+    await screen.findByRole("searchbox");
+    expect(screen.queryByText(zh.chat.modelMore)).toBeNull();
+    expect(account().textContent).toContain("官方 · 个人");
+    expect(account().getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("API · 工作")).toBeNull();
+    expect(screen.getByRole("menuitem", { name: "Opus" }).getAttribute("aria-current")).toBe("true");
+    fireEvent.click(account());
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+    expect(screen.getByRole("option", { name: "官方 · 个人" }).getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(screen.getByRole("option", { name: "API · 工作" }));
+    expect(account().textContent).toContain("API · 工作");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(switcher.pick).not.toHaveBeenCalled();
+    expect(screen.queryByText("Sonnet")).toBeNull();
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+    const model = screen.getByRole("menuitem", { name: "Opus" });
+    expect(model.hasAttribute("aria-current")).toBe(false);
+    fireEvent.click(model);
+    expect(switcher.pick).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      provider: "claude", from: { id: null, relay: false }, source: { id: "work", relay: true }, model: "opus",
+    }));
+  });
+
+  it("账号下拉的方向键、回车和 Esc 不会误选模型，能切回默认账号", async () => {
+    invoke.mockResolvedValue([active, work]);
+    switcher.pick.mockClear();
+    menu();
+    await screen.findByRole("searchbox");
+    const trigger = account();
+    trigger.focus();
+    fireEvent.click(trigger);
+    fireEvent.keyDown(trigger, { key: "End" });
+    expect(document.activeElement).toBe(screen.getByRole("option", { name: "API · 工作" }));
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(document.activeElement).toBe(trigger);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(trigger.textContent).toContain("官方 · 个人");
+    fireEvent.click(trigger);
+    fireEvent.keyDown(trigger, { key: "End" });
+    fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+    expect(trigger.textContent).toContain("API · 工作");
+    chooseAccount("官方 · 个人");
+    expect(screen.getByText("Sonnet")).toBeTruthy();
+    expect(switcher.pick).not.toHaveBeenCalled();
+  });
+
+  it("单账号不留空栏，搜索仍跨账号和 Agent，切回原 Agent 时恢复当前账号", async () => {
+    invoke.mockImplementation((_cmd: string, args: { provider: string }) => Promise.resolve(
+      args.provider === "claude" ? [active, work] : [{ ...work, current: true, models: [{ id: "o3", label: "O3" }] }]));
+    menu();
+    const search = await screen.findByRole("searchbox");
+    chooseAccount("API · 工作");
+    fireEvent.click(screen.getByRole("button", { name: "Codex" }));
+    await screen.findByText("O3");
+    expect(screen.queryByRole("button", { name: zh.chat.modelSourceSwitch })).toBeNull();
+    expect(screen.queryByText(zh.chat.modelMore)).toBeNull();
+    fireEvent.change(search, { target: { value: "工作 Opus" } });
+    expect(screen.getByRole("menuitem", { name: "Opus" })).toBeTruthy();
+    expect(screen.queryByText("O3")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Claude Code" }));
+    expect(account().textContent).toContain("官方 · 个人");
+    expect(screen.getByText("Sonnet")).toBeTruthy();
   });
 });
 

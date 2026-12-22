@@ -42,7 +42,7 @@ import { JumpToLatest } from "../chat/JumpToLatest";
 import { ChatComposer, type ComposerDraft } from "./ChatComposer";
 import { chatSettingsComposeItem } from "../../features/modelMode/composeBarItems";
 import {
-  journalCompacting, journalContentCount, journalUnseenKind, journalDockFacts, journalHasOutput, journalLiveTool, journalNavEntries,
+  journalCompacting, journalUnseenKind, journalDockFacts, journalHasOutput, journalLiveTool, journalNavEntries,
   journalPromptHistory, journalShowsAnything, journalTurnStartedAt,
 } from "./journalFacts";
 import { JournalTranscript } from "./JournalTranscript";
@@ -111,7 +111,6 @@ type Props = {
   modelButtonRef: MutableRefObject<HTMLButtonElement | null>;
   permissionButtonRef: MutableRefObject<HTMLButtonElement | null>;
   starred?: { id: string; label: string; detail: string }[];
-  onModelMore?: () => void;
   switcher?: ModelSwitcher;
   onPickOther?: (id: string) => void;
   /** 外壳的模型市场选中了这家的模型：交给这里的设置。 */
@@ -393,7 +392,6 @@ export function ChatSessionPage(props: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const restoringScrollRef = useRef(false);
   const overlayRef = useRef<HTMLDivElement>(null);
-  const contentCount = useMemo(() => journalContentCount(entries), [entries]);
   // 时间线视图：吸底、未读数、新消息分隔线共用（未读按回复数，见 chat/unseen.ts）。
   const rowsView = useMemo(() => ({ items: entries, idOf: journalRowId, kind: journalUnseenKind, stampOf: journalRowStamp }), [entries]);
   const { followRef, touchingRef, atBottom, setAtBottom, onScroll, jumpToLatest, resetForSession, revealAt, unseenCount } =
@@ -666,12 +664,10 @@ export function ChatSessionPage(props: Props) {
             disabled: gated,
             sending: send.sending || switching,
             phone,
-            hasContent: contentCount > 0,
             modelButtonRef: props.modelButtonRef,
             permissionButtonRef: props.permissionButtonRef,
             starred: props.starred,
             switcher: props.switcher,
-            onMore: props.onModelMore,
             onPickOther: props.onPickOther,
             onCompact: chatUi?.compact_command
               ? () => { setSendError(""); void send.send({ prompt: chatUi.compact_command!, attachments: [] }); }

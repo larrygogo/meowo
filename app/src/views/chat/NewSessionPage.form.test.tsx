@@ -21,6 +21,7 @@ const api = vi.hoisted(() => ({
   setApiProfileModel: vi.fn(),
   agentLaunchDefaults: vi.fn(),
   agentModelCatalog: vi.fn(),
+  modelSources: vi.fn(),
 }));
 vi.mock("../../api", async (orig) => ({ ...(await orig<typeof import("../../api")>()), ...api }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
@@ -85,6 +86,7 @@ beforeEach(() => {
   api.checkProviderHooks.mockResolvedValue("installed");
   api.agentLaunchDefaults.mockResolvedValue(null);
   api.agentModelCatalog.mockResolvedValue([]);
+  api.modelSources.mockResolvedValue([]);
   api.getSettings.mockResolvedValue({ default_agent: "claude", resume_terminal: "wt" });
   api.listAgents.mockResolvedValue(descriptors(["claude", "codex", "kimi"]));
   api.installedAgentVersions.mockResolvedValue([]);
@@ -98,6 +100,79 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("新建会话表单（新建页）", () => {
+  const account = () => screen.getByRole("button", { name: zh.chat.modelSourceSwitch });
+  const chooseAccount = (name: string) => {
+    fireEvent.click(account());
+    fireEvent.click(screen.getByRole("option", { name }));
+  };
+
+  it("新建页按账号选择同名模型，重开菜单保留选择，启动只给本次会话用", async () => {
+    api.getSettings.mockResolvedValue({ default_agent: "codex" });
+    const shared = { id: "shared", label: "Shared", efforts: ["low", "high"] };
+    api.agentModelCatalog.mockResolvedValue([shared]);
+    api.agentLaunchDefaults.mockResolvedValue({ model: "shared", choices: {}, reasoning_levels: ["low", "high"] });
+    api.modelSources.mockResolvedValue([
+      { id: null, name: "个人", current: true, relay: false, models: [shared] },
+      { id: "team", name: "工作", current: false, relay: true, models: [{ ...shared, relay: true }] },
+    ]);
+    renderPage();
+    await screen.findByTestId("nsp-option-model");
+    fireEvent.click(pill("nsp-option-model"));
+    await screen.findByRole("button", { name: zh.chat.modelSourceSwitch });
+    expect(account().textContent).toContain("官方 · 个人");
+    expect(screen.queryByText("API · 工作")).toBeNull();
+    chooseAccount("API · 工作");
+    expect(api.newSession).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Shared" }));
+    expect(screen.getByTestId("nsp-active-profile").textContent).toContain("工作");
+    fireEvent.click(pill("nsp-option-model"));
+    expect(account().textContent).toContain("API · 工作");
+    expect(screen.getByRole("menuitem", { name: "Shared" }).getAttribute("aria-current")).toBe("true");
+    fireEvent.click(screen.getByRole("radio", { name: "High" }));
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith(
+      normalizePath(DIR), "codex", expect.objectContaining({ model: "shared", effort: "high" }), { id: "team", relay: true },
+    ));
+    expect(api.setApiProfileModel).not.toHaveBeenCalled();
+    expect(localStorage.getItem("meowo-launch-selections")).not.toContain("shared");
+  });
+
+  it("原 API 账号只有一个模型时，也能从静态模型栏切到系统默认登录", async () => {
+    api.getAccounts.mockResolvedValue([{ provider: "claude", active_profile_name: "中转", active_is_api: true, pinned_model: "opus" }]);
+    api.modelSources.mockResolvedValue([
+      { id: "relay", name: "中转", current: true, relay: true, models: [{ id: "opus", label: "Opus" }] },
+      { id: null, name: "个人", current: false, relay: false, models: [{ id: "opus", label: "Opus" }] },
+    ]);
+    renderPage();
+    await screen.findByTestId("nsp-active-profile");
+    await waitFor(() => expect(pill("nsp-option-model").disabled).toBe(false));
+    fireEvent.click(pill("nsp-option-model"));
+    chooseAccount("官方 · 个人");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Opus" }));
+    expect(screen.getByTestId("nsp-active-profile").textContent).toContain("个人");
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith(
+      normalizePath(DIR), "claude", expect.objectContaining({ model: "opus" }), { id: null, relay: false },
+    ));
+  });
+
+  it("缺少当前模型清单仍可用其他账号，换 Agent 后不会带入前一家的账号", async () => {
+    api.getSettings.mockResolvedValue({ default_agent: "codex" });
+    api.modelSources.mockImplementation((provider: string) => Promise.resolve(provider === "codex" ? [
+      { id: null, name: "个人", current: true, relay: false, models: [] },
+      { id: "team", name: "工作", current: false, relay: true, models: [{ id: "shared", label: "Shared" }] },
+    ] : []));
+    renderPage();
+    await screen.findByTestId("nsp-option-model");
+    fireEvent.click(pill("nsp-option-model"));
+    chooseAccount("API · 工作");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Shared" }));
+    pickAgent("Claude Code");
+    expect(screen.queryByTestId("nsp-active-profile")).toBeNull();
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith(normalizePath(DIR), "claude", expect.not.objectContaining({ model: "shared" })));
+  });
+
   it("上次选择已卸载时清除记录并优先使用默认 Agent", async () => {
     localStorage.setItem("meowo-last-agent", "kimi");
     api.listAgents.mockResolvedValue(descriptors(["claude", "codex"]));

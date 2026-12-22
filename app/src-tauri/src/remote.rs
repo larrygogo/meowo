@@ -251,6 +251,7 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "agent_chat_ui",
     "agent_models",
     "agent_model_catalog",
+    "model_sources",
     // 会话设置（任务 20261114-tui-model-switch）：读 CLI 配置的默认值、列自定义 agent、切模型/模式。
     // 切换的值只认插件清单里的 id，宿主不把用户输入拼进 argv；运行中/有审批时前端不调。
     "agent_launch_defaults",
@@ -1918,6 +1919,10 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
             let a = args!(AgentModelCatalogArgs);
             reply_ok(crate::agent_model_catalog(app.clone(), a.provider, a.session_id, a.cwd).await)
         }
+        "model_sources" => {
+            let a = args!(AgentModelCatalogArgs);
+            reply(crate::model_sources::model_sources(a.provider, a.session_id, a.cwd).await)
+        }
         "record_session_settings" => {
             let a = args!(RecordSessionSettingsArgs);
             reply(crate::session_settings::record_session_settings(app.clone(), state, a.session_id, a.model, a.modes).await)
@@ -1985,6 +1990,7 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
                     a.cwd,
                     a.provider,
                     a.options,
+                    a.source,
                 )
                 .await,
             )
@@ -3789,7 +3795,7 @@ Connection: close
                 parse::<AgentModelsArgs>(br#"{"provider":"claude","sessionId":41}"#).map(|_| ())
             }
             // api.ts agentModelCatalog（sessionId 可 null）
-            "agent_model_catalog" => {
+            "agent_model_catalog" | "model_sources" => {
                 parse::<AgentModelCatalogArgs>(br#"{"provider":"kimi","sessionId":41}"#)
                     .and_then(|_| parse::<AgentModelCatalogArgs>(br#"{"provider":"opencode","sessionId":null,"cwd":"C:/repo"}"#))
                     .map(|_| ())
@@ -3832,6 +3838,7 @@ Connection: close
             "new_session" => parse::<NewSessionArgs>(
                 br#"{"cwd":"C:/repo","provider":"claude","options":{"permissionMode":"default"},"extraDirs":["C:/other"]}"#,
             )
+            .and_then(|_| parse::<NewSessionArgs>(br#"{"cwd":"C:/repo","provider":"codex","options":{"model":"shared"},"source":{"id":null,"relay":false}}"#))
             .map(|_| ()),
             // api.ts refreshUsage
             "refresh_usage" => parse::<RefreshUsageArgs>(br#"{"provider":"claude"}"#).map(|_| ()),

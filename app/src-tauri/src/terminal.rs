@@ -362,13 +362,14 @@ pub(crate) async fn new_session(
     provider: String,
     terminal: Option<String>,
     options: Option<std::collections::HashMap<String, String>>,
+    source: Option<crate::model_sources::ModelSource>,
 ) -> Result<i64, String> {
     // 参数为兼容旧前端保留；托管模式不再由这里预选外部终端，视图与终端类型分别由
     // session_open_in / resume_terminal 决定。
     let _ = terminal;
     let reveal_broker = state.ptys.clone();
     let window_app = app.clone();
-    let temp_id = new_session_inner(app, state.ptys.clone(), cwd, provider, options).await?;
+    let temp_id = new_session_inner(app, state.ptys.clone(), cwd, provider, options, source).await?;
     // 用临时负 id 就能 attach：claim 只改注册表的键，subscriber 挂在 ManagedPty 上，
     // 认领前后都指着同一个 PTY，不会断流。
     tauri::async_runtime::spawn_blocking(move || {
@@ -390,6 +391,7 @@ pub(crate) async fn new_session_inner(
     cwd: String,
     provider: String,
     options: Option<std::collections::HashMap<String, String>>,
+    source: Option<crate::model_sources::ModelSource>,
 ) -> Result<i64, String> {
     let dir = validate_new_session_cwd(&cwd)?;
     let agent = meowo_agent::resolve(Some(&provider)).ok_or("未知 agent")?;
@@ -400,49 +402,19 @@ pub(crate) async fn new_session_inner(
     // resume/接管重启进程时经声明表翻译回放（权限模式等是启动参数，不回放每次重启都
     // 重置成 CLI 默认）。存选择而非 flag：接管时改权限只需按选项维度合并。
     let mut selections = options.unwrap_or_default();
-    // 账号标记只由换账号的流程写，新建时传来的一律不认。
-    crate::model_sources::clear_pin(&mut selections);
     selections.remove(crate::acp::handoff_context::KEY);
     // 新建时临时选的界面（对话 / 终端）和启动选项一起传来，键就是对话会话标记。取出来不留在选择里：
     // 终端会话的启动选择不该带着它，对话会话的标记下面另写。
     let launch_surface = selections.remove(CHAT_SESSION_MARKER);
-    // 当前账号钉死了模型（全局中转或模型必填的 API 账号）：丢掉用户以前选的模型。不然对话里它会
-    // 填进 thread/start 的 model、终端里变成 `-m`，盖掉账号的模型，中转只认它配置的那个。
-    let active_profile = crate::profile::active_id(agent.id().as_str());
-    let relay_profile = selections.remove("relay_profile");
-    if let Some(profile) = relay_profile.as_ref() {
-        if active_profile.as_ref() != Some(profile)
-            || !selections.get("model").is_some_and(|model| crate::profile::active_api_models(agent.id()).contains(model))
-        {
-            return Err("settings/model_unknown".into());
-        }
-        if let Some(model) = selections.get_mut("model") {
-            *model = agent.profile_model_id(model);
-        }
-    } else if crate::profile::pinned_model(agent.id()).is_some() {
-        selections.remove("model");
-    }
-    // 代理 + 中转 **+ 当前活跃账号的隔离变量**（`CLAUDE_CONFIG_DIR` 等），三者都在
-    // `launch_env_for_profile` 里。
-    //
-    // 这里曾经只注入代理（`proxy::launch_env`），于是多账号完全不生效：设置页明明切到了另一个
-    // 账号，新开的会话却仍跑在默认账号上——而且毫无迹象，用户只能靠 `/status` 里的邮箱才发现。
-    // 新建会话是**用户切换账号后最先走的一条路**，漏了它等于整个功能没做。
-    let env = launch_env_for_profile(Some(&provider), active_profile.as_deref());
     // PTY 冷启动与杀软扫描可能阻塞数秒，放 blocking 池；首次 SessionStart hook 会把临时 PTY
     // 认领为真实数据库 session。
     tauri::async_runtime::spawn_blocking(move || {
-        // 动态的两类（清单里的模型 `-m`、opencode 自定义 agent）要现读清单校验，放 blocking 池里。
-        let profile_env = crate::profile::env_of(agent.id(), active_profile.as_deref());
-        // 选了模型却进不了参数（清单里没有）要报错，不能静默按默认模型启动（做空 H3）。
-        if relay_profile.is_none() {
-            crate::session_settings::check_model_selection(
-                agent,
-                &selections,
-                &profile_env,
-                Some(std::path::Path::new(&dir)),
-            )?;
-        }
+        // 账号只解析一次。这里的 None 已经是明确的系统登录，不能再回退到全局活跃账号。
+        let profile = crate::model_sources::new_session_profile(
+            agent, source, &mut selections, std::path::Path::new(&dir),
+        )?;
+        let env = launch_env_for_exact_profile(agent, profile.as_deref());
+        let profile_env = crate::profile::env_of(agent.id(), profile.as_deref());
         // 设置里填的自定义命令找不到：报错，不悄悄换回默认程序。
         crate::agent_launch::check_command(agent)?;
         // 用户把这家切到了对话界面：拉起这家的结构化协议进程（ACP / Claude stream-json / Codex
@@ -473,9 +445,9 @@ pub(crate) async fn new_session_inner(
             Some(std::path::Path::new(&dir)),
             false,
         ));
-        let argv = crate::profile::argv_of(agent.id(), active_profile.as_deref(), argv);
+        let argv = crate::model_sources::launch_argv(agent, profile.as_deref(), &selections, argv)?;
         // 预信任工作目录（与上面的 env 同一个账号），否则 kimi 会停在信任屏、hook 不来、会话不落库。
-        prepare_launch_profile(&provider, active_profile.as_deref(), &dir);
+        prepare_launch_profile(&provider, profile.as_deref(), &dir);
         if chat {
             let sid = crate::acp::start(app, broker, &provider, &argv, &dir, &env, &selections)?;
             if coordinator::marked(&selections) {

@@ -703,6 +703,16 @@ bridged_args!(QueueSessionSettingsArgs {
     request: serde_json::Value
 });
 
+/// 不传 source 跟随全局账号。传了 source 且 id 为 null 时明确使用系统默认登录。
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/bridge/"))]
+#[serde(deny_unknown_fields)]
+pub struct ModelSource {
+    pub id: Option<String>,
+    pub relay: bool,
+}
+
 bridged_args!(NewSessionArgs {
     cwd: String,
     provider: String,
@@ -712,6 +722,8 @@ bridged_args!(NewSessionArgs {
     terminal: Option<String>,
     #[serde(default)]
     options: Option<std::collections::HashMap<String, String>>,
+    #[serde(default)]
+    source: Option<ModelSource>,
     // 附加目录已按用户要求去掉，新页面不再发它。字段仍收下并忽略：手机上没刷新的旧页面
     // 还会带 extraDirs，deny_unknown_fields 会把它们的每次新建都打成 400。TS 侧同样不导出。
     #[serde(default)]

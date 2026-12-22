@@ -271,6 +271,16 @@ pub mod test_api {
         let agent = meowo_agent::by_id(provider).expect("已注册的 agent").id();
         super::super::argv_of(agent, id, base.iter().map(|s| s.to_string()).collect())
     }
+    /// 走新建会话实际的账号校验、标记和参数拼装，不启动 CLI。
+    pub fn new_session_argv(provider: &str, id: &str, model: &str) -> Result<Vec<String>, String> {
+        let agent = meowo_agent::by_id(provider).unwrap();
+        let source = crate::model_sources::ModelSource { id: Some(id.into()), relay: true };
+        let mut args = std::collections::HashMap::from([("model".into(), model.into())]);
+        let profile = crate::model_sources::new_session_profile(agent, Some(source), &mut args, std::path::Path::new("."))?;
+        assert_eq!(profile.as_deref(), Some(id));
+        assert_eq!(crate::model_sources::read_pin(&args)?.unwrap().id, profile);
+        crate::model_sources::launch_argv(agent, profile.as_deref(), &args, vec![provider.into()])
+    }
     /// 后台刷新拉到模型列表后的那一步（不联网）。
     pub fn store_models(provider: &str, id: &str, models: &[&str]) -> Result<(), String> {
         let api = super::api_of(provider, id).unwrap_or_default();
