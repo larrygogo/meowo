@@ -26,6 +26,12 @@ node scripts/lead-p1/desktop.mjs $probe $env:TEMP ordinary interrupt role role-c
 node scripts/lead-p1/desktop.mjs $probe $env:TEMP progress-codex progress-claude result-codex result-claude
 ~~~
 
+切换模型失败的场景单独运行，另需 kimi.exe。它让目标模型被拒，检查消息没有发给原来的模型、输入内容还在、排队的消息也没有发出，再换成可用模型重发。
+
+~~~powershell
+node scripts/lead-p1/model-switch.mjs $probe $env:TEMP
+~~~
+
 ## 验证范围
 
 测试使用真实 Tauri AppHandle、产品 ChatWindow、会话适配器、SQLite、Claude Code 和 Codex CLI。HTTP 模型响应由本机脚本按场景合成，工具调用仍由真实 CLI 交给宿主执行。不能从结果推断线上模型会怎样判断任务难度。WebView2 的开发者协议经独立子进程管道收发，鼠标和文字输入通过浏览器分发。不会打开浏览器调试端口或操作其他窗口。

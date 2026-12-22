@@ -45,7 +45,7 @@ function instrument(lib) {
     'session_settings::agent_dynamic_mode_choices new_session recent_cwds workspace::workspace_list',
     'prompt_queue::prompt_queue_list prompt_queue::prompt_queue_enqueue prompt_queue::prompt_queue_claim_batch',
     'prompt_queue::prompt_queue_dispatch_chat prompt_queue::prompt_queue_finish prompt_queue::prompt_queue_orphans',
-    'prompt_queue::prompt_queue_claim prompt_queue::prompt_queue_release device_context::report_session_view',
+    'prompt_queue::prompt_queue_claim prompt_queue::prompt_queue_release',
     'open_new_session_window open_settings register_approval_consumer unregister_approval_consumer',
     'shell_terminal::shell_terminal_list_all material::window_material snap_layout::set_caption_overlay_rects'
   ].join(' ').split(' ')

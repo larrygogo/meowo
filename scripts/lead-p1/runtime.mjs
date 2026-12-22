@@ -15,10 +15,13 @@ const json = (file, value) => writeFileSync(file, JSON.stringify(value, null, 2)
 function environment(home, site, credentials) {
   const proxy = 'http://127.0.0.1:1'
   const {SystemRoot, WINDIR, ComSpec, PATHEXT, ProgramFiles} = process.env
-  const paths = ['claude.exe','codex.exe'].map(name => {
-    const exe = execFileSync('where.exe',[name],{encoding:'utf8',windowsHide:true}).split(/\r?\n/)[0]
+  // Kimi 只有切换模型的场景用到，没装时不影响其余场景。
+  const paths = ['claude.exe','codex.exe','kimi.exe'].flatMap(name => {
+    let exe
+    try { exe = execFileSync('where.exe',[name],{encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','ignore']}).split(/\r?\n/)[0] } catch {}
+    if (name==='kimi.exe' && !exe) return []
     assert.ok(exe && existsSync(exe), name)
-    return dirname(exe)
+    return [dirname(exe)]
   })
   const root = join(home,'.meowo')
   const profile = agent => join(root, 'profiles', agent, 'probe')
@@ -35,10 +38,11 @@ function environment(home, site, credentials) {
     CLAUDE_CONFIG_DIR:join(home,'.claude'), CODEX_HOME:join(home,'.codex'),
     ANTHROPIC_BASE_URL:site,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1', DISABLE_AUTOUPDATER:'1', DISABLE_TELEMETRY:'1',
-    FLOW_DEFAULT:credentials.default, FLOW_PROBE:credentials.probe, OPENAI_BASE_URL:site+'/v1', CODEX_DISABLE_UPDATE_NOTIFIER:'1', TERM:'dumb'
+    FLOW_DEFAULT:credentials.default, FLOW_PROBE:credentials.probe, OPENAI_BASE_URL:site+'/v1', CODEX_DISABLE_UPDATE_NOTIFIER:'1', TERM:'dumb',
+    KIMI_CODE_HOME:join(home,'.kimi-code'), KIMI_DISABLE_TELEMETRY:'1', KIMI_CODE_NO_AUTO_UPDATE:'1'
   }
   for (const dir of [env.TMP,env.LOCALAPPDATA,env.APPDATA,env.CODEX_HOME,env.CLAUDE_CONFIG_DIR,
-    profile('claude'),profile('codex'),env.XDG_CONFIG_HOME,env.WEBVIEW2_USER_DATA_FOLDER, join(home,'repo')]) mkdirSync(dir,{recursive:true})
+    profile('claude'),profile('codex'),profile('kimi'),env.KIMI_CODE_HOME,env.XDG_CONFIG_HOME,env.WEBVIEW2_USER_DATA_FOLDER, join(home,'repo')]) mkdirSync(dir,{recursive:true})
   writeFileSync(join(home,'probe-only'),'isolated')
   // 每次现场生成批次号，桌面实改验收必须带着本轮批次和文件摘要返回。
   const batch = randomUUID()
@@ -48,7 +52,7 @@ function environment(home, site, credentials) {
   json(join(root,'settings.json'),{
     language:'zh',theme:'light',notifications_enabled:false,attention_flash_enabled:false,
     agent_default_ui:'chat',default_agent:'claude',onboarding_seen:true,session_open_in:'chat',
-    profiles:{claude:demo,codex:demo},active_profile:{claude:'probe',codex:'probe'}
+    profiles:{claude:demo,codex:demo,kimi:demo},active_profile:{claude:'probe',codex:'probe',kimi:'probe'}
   })
   // 两个账号使用不同的假凭据。只在本机 HTTP 接收端匹配会话实际使用的账号。
   for (const [dir,key] of [[env.CLAUDE_CONFIG_DIR,credentials.default],[profile('claude'),credentials.probe]]) {
@@ -71,6 +75,12 @@ function environment(home, site, credentials) {
     mkdirSync(dir,{recursive:true})
     writeFileSync(join(dir,'config.toml'),config(key))
   }
+  const kimi = key=>[
+    'default_model = "k-one"','[providers.local]','type = "openai"','base_url = "'+site+'/v1"','api_key = "'+key+'"',
+    ...['k-one','k-two'].flatMap(id=>['[models.'+id+']','provider = "local"','model = "'+id+'"','max_context_size = 131072'])
+  ].join('\n')
+  writeFileSync(join(env.KIMI_CODE_HOME,'config.toml'),kimi(credentials.default))
+  writeFileSync(join(profile('kimi'),'config.toml'),kimi(credentials.probe))
   return env
 }
 
@@ -101,7 +111,7 @@ export async function desktop(build,output,onModel,run) {
   const server = createServer(async(req,res)=>{
     const path = req.url.split('?')[0]
     if (req.method === 'GET') log.write(req.method+' '+path+'\n')
-    if (req.method === 'POST' && ['/v1/responses','/v1/messages'].includes(path)) {
+    if (req.method === 'POST' && ['/v1/responses','/v1/messages','/v1/chat/completions'].includes(path)) {
       try {
         const token = req.headers['x-api-key'] ?? req.headers.authorization?.replace(/^Bearer /,'')
         const account = Object.keys(credentials).find(alias=>credentials[alias]===token)
