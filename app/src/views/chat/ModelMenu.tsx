@@ -95,7 +95,7 @@ export function ModelMenu({ title, position, items, currentId, starred = [], eff
     setQuery(value);
   });
   const resetList = () => {
-    nav.clear();
+    nav.clear(!phone);
     if (list.current) list.current.scrollTop = 0;
   };
   const renderItem = (item: Row, favorite = false) => {
@@ -158,6 +158,8 @@ export function ModelMenu({ title, position, items, currentId, starred = [], eff
   const stateNote = items.length > 0 && (blocked ?? queuedNote);
   const defaultNote = (items.length > 0 || effort) && savesDefault;
   const cacheNote = items.length > 0 && cacheHint && t.chat.modelCacheHint;
+  const accountMenu = sources.accounts.length > 1 && <ModelAccountDropdown accounts={sources.accounts}
+    onSelect={(id) => { sources.browseAccount(id); resetList(); }} />;
   const notes = (
     <>
       {sources.showCurrent && (stateNote || defaultNote || cacheNote) && (
@@ -167,8 +169,7 @@ export function ModelMenu({ title, position, items, currentId, starred = [], eff
           {cacheNote && <div>{cacheNote}</div>}
         </div>
       )}
-      {sources.accounts.length > 1 && <ModelAccountDropdown accounts={sources.accounts}
-        onSelect={(id) => { sources.browseAccount(id); resetList(); }} />}
+      {!phone && accountMenu}
       {!switcher && onMore && (
         <div className="chat-model-quick-section">
           <button type="button" role="menuitem" className="chat-model-item chat-model-quick-more" onClick={onMore}>
@@ -218,13 +219,14 @@ export function ModelMenu({ title, position, items, currentId, starred = [], eff
           <input {...nav.inputProps} autoFocus={!phone} type={sources.ready ? "search" : "text"}
             aria-label={sources.ready ? t.chat.modelSourceSearch : t.chat.modelSearchPlaceholder}
             placeholder={switcher ? t.chat.modelSourceSearch : t.chat.modelSearchPlaceholder} autoCapitalize="none" autoCorrect="off" />
-          {query && <button type="button" className="icon-btn" aria-label={t.settings.searchClear} onClick={nav.clear}>
+          {query && <button type="button" className="icon-btn" aria-label={t.settings.searchClear} onClick={() => nav.clear()}>
             <Icon glyph={icClose} size={14} />
           </button>}
           {switcher && <button type="button" className="icon-btn" aria-label={t.chat.modelRefresh}
             data-tip={t.chat.modelRefresh} onClick={sources.refresh}><Icon glyph={icRefresh} size={16} /></button>}
         </div>
       )}
+      {phone && accountMenu}
       {switcher ? <div className="model-source-panel">
         {switcher.agents.length > 1 && <AgentRail agents={switcher.agents} selected={matches ? "" : sources.selected} onSelect={(id) => {
           sources.browse(id);

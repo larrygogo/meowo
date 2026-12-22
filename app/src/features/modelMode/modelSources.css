@@ -74,3 +74,8 @@
 .model-account-dropdown .dd-menu { max-height: calc(216px * var(--cc-ui)); scrollbar-width: thin; }
 .model-account-dropdown .dd-item { min-height: var(--btn-h-lg); gap: var(--sp-8); white-space: normal; overflow-wrap: anywhere; }
 .model-account-dropdown .dd-item.sel { background: var(--fill-selected); }
+
+.chat-sheet-list .model-agent-rail button { width: 44px; height: 44px; }
+.chat-sheet-list .model-account-dropdown .dd-btn,
+.chat-sheet-list .model-account-dropdown .dd-item,
+.chat-sheet-list .model-source-panel .chat-model-item { min-height: 44px; }

@@ -84,6 +84,23 @@ describe("对话模型菜单的账号栏", () => {
   const menu = () => render(<ModelMenu {...base} switcher={switcher} onMore={vi.fn()}
     effort={{ current: "low", levels: ["low", "high"], onPick: vi.fn() }} />);
 
+  it("手机账号入口在滚动清单外，换账号或 Agent 不弹出搜索键盘", async () => {
+    invoke.mockResolvedValue([active, work]);
+    switcher.pick.mockClear();
+    render(<ModelMenu {...base} phone switcher={switcher} />);
+    const search = await screen.findByRole("searchbox");
+    expect(account().closest(".is-list")).toBeNull();
+    chooseAccount("API · 工作");
+    expect(document.activeElement).not.toBe(search);
+    fireEvent.click(screen.getByRole("button", { name: "Codex" }));
+    await screen.findByText("API · 工作");
+    expect(document.activeElement).not.toBe(search);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Opus" }));
+    expect(switcher.pick).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      provider: "codex", source: { id: "work", relay: true }, model: "opus",
+    }));
+  });
+
   it("账号收为一行，展开才列出其他账号，预览后按所选账号提交同名模型", async () => {
     invoke.mockResolvedValue([work, active, { ...work, id: "other", name: "备用" }]);
     switcher.pick.mockClear();

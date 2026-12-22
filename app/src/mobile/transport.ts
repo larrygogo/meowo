@@ -204,6 +204,8 @@ const SETTINGS_WRITES = new Set(["pin_workspace", "hide_workspace", "set_workspa
 const SLOW_COMMANDS = new Set([
   "save_pasted_attachment",
   "new_session",
+  "switch_session_source",
+  "switch_session_engine",
   "fork_session",
   "start_managed_terminal",
   "takeover_managed_terminal",

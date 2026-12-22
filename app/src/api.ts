@@ -86,6 +86,8 @@ import type { ListSubdirectoriesArgs } from "./generated/contracts/bridge/ListSu
 import type { ManagedTerminalSnapshotArgs } from "./generated/contracts/bridge/ManagedTerminalSnapshotArgs";
 import type { MoveSessionRankArgs } from "./generated/contracts/bridge/MoveSessionRankArgs";
 import type { NewSessionArgs } from "./generated/contracts/bridge/NewSessionArgs";
+import type { SwitchSessionEngineArgs } from "./generated/contracts/bridge/SwitchSessionEngineArgs";
+import type { SwitchSessionSourceArgs } from "./generated/contracts/bridge/SwitchSessionSourceArgs";
 import type { RecentCwdsArgs } from "./generated/contracts/bridge/RecentCwdsArgs";
 import type { RegisterApprovalConsumerArgs } from "./generated/contracts/bridge/RegisterApprovalConsumerArgs";
 import type { RemoveSessionWorktreeArgs } from "./generated/contracts/bridge/RemoveSessionWorktreeArgs";
@@ -2263,12 +2265,12 @@ export function modelSources(provider: AgentId, sessionId?: number, cwd?: string
 }
 /** 对话里换账号：仍是同一条会话。from 是菜单里显示的当前账号，会话已变时后端拒绝。 */
 export function switchSessionSource(sessionId: number, provider: AgentId, from: ModelSource, source: ModelSource, model: string): Promise<void> {
-  return invoke("switch_session_source", { sessionId, provider, from, source, model });
+  return invoke("switch_session_source", { sessionId, provider, from, source, model } satisfies SwitchSessionSourceArgs);
 }
 
 /** 对话里换引擎：仍是同一条会话。from 是当前引擎；source、model 不给就用目标引擎现在的账号和默认模型。 */
 export function switchSessionEngine(sessionId: number, from: AgentId, provider: AgentId, source?: ModelSource, model?: string): Promise<void> {
-  return invoke("switch_session_engine", { sessionId, from, provider, source: source ?? null, model: model ?? null });
+  return invoke("switch_session_engine", { sessionId, from, provider, source: source ?? null, model: model ?? null } satisfies SwitchSessionEngineArgs);
 }
 
 export function copySessionToProvider(

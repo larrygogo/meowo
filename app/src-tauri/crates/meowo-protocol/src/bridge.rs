@@ -713,6 +713,24 @@ pub struct ModelSource {
     pub relay: bool,
 }
 
+bridged_args!(SwitchSessionSourceArgs {
+    #[cfg_attr(test, ts(type = "number"))]
+    session_id: i64,
+    provider: String,
+    from: ModelSource,
+    source: ModelSource,
+    model: String
+});
+
+bridged_args!(SwitchSessionEngineArgs {
+    #[cfg_attr(test, ts(type = "number"))]
+    session_id: i64,
+    from: String,
+    provider: String,
+    source: Option<ModelSource>,
+    model: Option<String>
+});
+
 bridged_args!(NewSessionArgs {
     cwd: String,
     provider: String,
