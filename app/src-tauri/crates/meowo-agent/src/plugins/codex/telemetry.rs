@@ -1136,7 +1136,7 @@ impl TranscriptSpec for CodexTranscript {
         &self,
         source_dir: Option<&Path>,
         session_id: &str,
-    ) -> Result<Vec<PathBuf>, String> {
+    ) -> Result<Vec<crate::transcript::ResumeFile>, String> {
         // 上一次切换留下的副本可能与原件同一时间写入，优先沿用会话所属账号。
         // 原账号已删除时，仍允许用其他账号留存的副本恢复。
         let known = source_dir
@@ -1146,7 +1146,7 @@ impl TranscriptSpec for CodexTranscript {
             return Ok(Vec::new());
         };
         let current = super::lineage::current_rollout(&known, session_id);
-        super::lineage::resume_files(&current)
+        super::lineage::resume_files(&current, session_id)
     }
 
     /// codex 自己起的线程名：`<CODEX_HOME>/session_index.jsonl` 里该会话**最后一条**的

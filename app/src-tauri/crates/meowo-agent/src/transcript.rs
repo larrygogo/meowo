@@ -835,6 +835,13 @@ pub trait SubagentSpec: Sync {
     }
 }
 
+/// 原生恢复文件。跨线程分叉只授权同步引用的前缀，读取时不能越过这个字节偏移。
+#[derive(Debug, PartialEq, Eq)]
+pub struct ResumeFile {
+    pub path: PathBuf,
+    pub prefix_bytes: Option<u64>,
+}
+
 /// 某 agent 的 transcript 规格：定位文件 + 解析标题 + 产出增量解析器。
 /// Sync：以 &'static dyn 共享。
 pub trait TranscriptSpec: Sync {
@@ -863,10 +870,11 @@ pub trait TranscriptSpec: Sync {
         &self,
         _source_dir: Option<&Path>,
         session_id: &str,
-    ) -> Result<Vec<PathBuf>, String> {
+    ) -> Result<Vec<ResumeFile>, String> {
         Ok(self
             .resolve_transcript_path(None, None, session_id)
             .into_iter()
+            .map(|path| ResumeFile { path, prefix_bytes: None })
             .collect())
     }
     /// 高频轮询（看板/侧栏每 ~2s 一次刷新）专用的定位：允许实现对「找不到」做短期负缓存，
