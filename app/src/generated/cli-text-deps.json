@@ -1668,7 +1668,7 @@
           "needle": "history_base",
           "note": "0.163+ 回溯续写段的 session_meta（lineage.rs 拼接）；0.166.0 codex.exe 6 处",
           "rule": "record:history_base",
-          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/lineage.rs:26"
+          "source": "app/src-tauri/crates/meowo-agent/src/plugins/codex/lineage.rs:27"
         },
         {
           "legacy": false,
