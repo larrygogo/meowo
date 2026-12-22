@@ -124,6 +124,12 @@ describe("病态 markdown 降级", () => {
     expect(markdownTooComplex("前\n\n***\n\n后")).toBe(false);
   });
 
+  // parse5 8.1.1 以前遇到连续两个低位代理会抛 RangeError（GHSA-wp8c-jm64-5g84），整条消息退回原文。
+  it("HTML 里夹着残缺的 emoji 半字符时照常排版", () => {
+    const { container } = timedRender("**粗体**\n\n<b>前\udc00\udc00后</b>");
+    expect(container.querySelector("strong")?.textContent).toBe("粗体");
+  });
+
   it("预检阈值：正常嵌套放行，超深嵌套、超长拦下", () => {
     expect(markdownTooComplex("> a\n> > b\n- x\n  - y\n    1. z")).toBe(false);
     expect(markdownTooComplex(`${"- ".repeat(40)}x`)).toBe(true);

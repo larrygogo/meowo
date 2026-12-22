@@ -1,45 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { savePastedAttachment } from "../../api";
 import type { useT } from "../../i18n";
-import { formatBackendError } from "../../i18n/errors";
-import { attachmentOf, base64OfBuffer, type Attachment, type AnnotationBox } from "../../views/chat/drafts";
+import { attachmentOf, type Attachment } from "../../views/chat/drafts";
 import { focusAfterRemoval } from "../../views/chat/focusAfterRemoval";
 import { ATTACHMENT_LIMIT, mergeAttachments, pickAttachments, uploadFailureText, uploadFiles } from "./attachmentUpload";
+import { useImageAnnotation } from "./useImageAnnotation";
 import { NO_SESSION_SCOPE, useSessionState, type SessionScope } from "../../views/chat/sessionScope";
 
 type T = ReturnType<typeof useT>;
 
 export { ATTACHMENT_LIMIT } from "./attachmentUpload";
-
-type AnnotationTarget = {
-  path: string;
-  replace: string | null;
-  label: string;
-  initialBoxes?: AnnotationBox[];
-};
-
-function annotationTarget(files: Attachment[], path: string, replace: string | null): AnnotationTarget {
-  const previous = files.find(file => file.path === replace)?.annotation;
-  if (previous) return { path: previous.source, replace, label: previous.label, initialBoxes: previous.boxes };
-  // 标签跟图走。附件最多 12 个，删除或调序时，其他图上已画进去的字母仍能和说明对上。
-  const used = new Set(files.map(file => file.annotation?.label));
-  const label = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].find(letter => !used.has(letter)) ?? "A";
-  return { path, replace, label };
-}
-
-function replaceNotes(prompt: string, previous: string | undefined, block: string): string {
-  if (previous) {
-    const parts = prompt.split("\n\n");
-    const index = parts.indexOf(previous);
-    if (index >= 0) {
-      parts.splice(index, 1, ...(block ? [block] : []));
-      return parts.join("\n\n");
-    }
-  }
-  if (!block) return prompt;
-  return [prompt.trimEnd(), block].filter(Boolean).join("\n\n");
-}
 
 export type ComposerAttachmentsDeps = {
   sessionId: number;
@@ -77,8 +47,9 @@ export function useComposerAttachments({
   const [attachmentNotice, setAttachmentNotice] = useSessionState(scope, "");
   // 终端输入框里有 Meowo 认不出、清不掉的残图：发送先拦下，等用户在终端清完点「已清理」。
   const [imageDraftBlocked, setImageDraftBlocked] = useState(false);
-  /// 图片标注：path 是要标的附件；replace 非空时标完替换掉这张附件。
-  const [annotating, setAnnotating] = useSessionState<AnnotationTarget | null>(scope, null);
+  const { dropNotes, ...annotation } = useImageAnnotation({
+    t, setAttachments, attachmentsRef, setPrompt, promptInputRef, isCurrentOperation, onError: setAttachmentNotice, scope,
+  });
 
   /// 按路径加附件（文件选择器、拖放）：去重、截到上限，超了给提示。
   /// 提示按 ref 里的当前值预判；updater 内不做副作用。
@@ -93,8 +64,7 @@ export function useComposerAttachments({
   /// 移除一个附件。焦点交给下一个附件的「×」，没有了回输入框（走查 C-10）。
   const removeAttachment = (button: HTMLElement, path: string) => {
     focusAfterRemoval(button, { list: ".chat-attachments", item: "[data-attachment-remove]", fallback: () => promptInputRef.current });
-    const previous = attachmentsRef.current.find(file => file.path === path)?.annotation;
-    if (previous?.block) setPrompt(current => replaceNotes(current, previous.block, ""));
+    dropNotes(path);
     setAttachments((items) => items.filter((item) => item.path !== path));
   };
   /// 粘贴文件/图片：webview 的剪贴板只给 File 内容、拿不到源路径，而附件协议是「路径列表
@@ -122,55 +92,6 @@ export function useComposerAttachments({
     }
     addPaths(picked.paths, t.chat.attachmentLimit(ATTACHMENT_LIMIT));
   };
-  /// 附件卡上的「标注」：标完换成带框的那张。
-  const annotate = (path: string) => setAnnotating(annotationTarget(attachmentsRef.current, path, path));
-  // 大图里的「圈出来回复」（imageReply.ts）：标好的图作为新附件，不替换已有附件。
-  const replyWithImage = useCallback((path: string) => setAnnotating(annotationTarget(attachmentsRef.current, path, null)), [attachmentsRef, setAnnotating]);
-  const closeAnnotation = () => setAnnotating(null);
-  const finishAnnotation = async ({ png, notes, boxes = [] }: { png: Blob | null; notes: string[]; boxes?: AnnotationBox[] }) => {
-    const target = annotating;
-    if (!target) return;
-    const full = () => !target.replace && attachmentsRef.current.length >= ATTACHMENT_LIMIT
-      && (png || !attachmentsRef.current.some(file => file.path === target.path));
-    if (full()) {
-      setAttachmentNotice(t.chat.attachmentLimit(ATTACHMENT_LIMIT));
-      return;
-    }
-    let path = target.path;
-    if (png) {
-      try {
-        path = await savePastedAttachment(`screenshot-${target.label}.png`, base64OfBuffer(await png.arrayBuffer()));
-      } catch (error) {
-        setAttachmentNotice(formatBackendError(error, t.locale));
-        return;
-      }
-    }
-    if (!isCurrentOperation()) return;
-    if (full()) {
-      setAttachmentNotice(t.chat.attachmentLimit(ATTACHMENT_LIMIT));
-      return;
-    }
-    const previous = attachmentsRef.current.find(file => file.path === target.replace);
-    if (target.replace && !previous) return;
-    setAnnotating(null);
-    const next = attachmentOf(path);
-    const lines = notes.map((note, index) => note ? `${target.label}${index + 1}. ${note}` : "").filter(Boolean);
-    const block = lines.length ? [t.chat.annotateNotesIntro(target.label), ...lines].join("\n") : "";
-    if (png) next.annotation = { label: target.label, source: target.path, boxes, block };
-    setAttachments((current) => {
-      if (target.replace) {
-        if (path === target.replace) return current;
-        if (current.some(file => file.path === path)) return current.filter(file => file.path !== target.replace);
-        return current.map(file => file.path === target.replace ? next : file);
-      }
-      if (current.some(file => file.path === path)) return current;
-      return [...current, next].slice(0, ATTACHMENT_LIMIT);
-    });
-    if (block || previous?.annotation?.block) {
-      setPrompt(current => replaceNotes(current, previous?.annotation?.block, block));
-    }
-    requestAnimationFrame(() => promptInputRef.current?.focus());
-  };
   /// 残图拦截的「已清理」：用户在终端里清掉了，解除拦截。
   const clearImageDraftBlock = () => {
     partialImageDraftsRef.current.delete(sessionId);
@@ -181,7 +102,7 @@ export function useComposerAttachments({
     attachmentNotice, setAttachmentNotice,
     uploading: pending > 0,
     imageDraftBlocked, setImageDraftBlocked, clearImageDraftBlock,
-    annotating, annotate, replyWithImage, closeAnnotation, finishAnnotation,
+    ...annotation,
     addPaths, removeAttachment, pasteAttachments, chooseAttachments,
   };
 }
