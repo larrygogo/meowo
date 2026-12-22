@@ -1,5 +1,5 @@
 import { createRef, useState } from "react";
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { FilesView } from "./GitDiffView";
@@ -16,7 +16,7 @@ afterEach(() => {
 });
 
 describe("工作区文件", () => {
-  it("定位文件会展开目录并选中目标，不打开空预览，窄面板也能看到树", async () => {
+  it("定位安装包保留文件树，显示文件名和所在目录，明确点击运行后才交给系统", async () => {
     vi.mocked(invoke).mockImplementation(async (cmd, args) => {
       if (cmd !== "list_dir_entries") return [];
       return (args as { rel: string }).rel === ""
@@ -27,7 +27,50 @@ describe("工作区文件", () => {
     const row = await screen.findByRole("button", { name: "setup.exe" });
     expect(row.getAttribute("aria-current")).toBe("true");
     expect(view.container.querySelector(".chat-files.has-selection")).toBeNull();
+    view.rerender(<FilesView cwd="C:/w" />);
+    const preview = within(view.container.querySelector<HTMLElement>(".chat-files-preview")!);
+    expect(preview.queryByText("选择文件预览")).toBeNull();
+    expect(preview.getByText("setup.exe")).toBeTruthy();
+    expect(preview.getByText("C:\\w\\dist")).toBeTruthy();
     expect(invoke).not.toHaveBeenCalledWith("read_file_text", expect.anything());
+    expect(invoke).not.toHaveBeenCalledWith("open_path_with", expect.anything());
+    fireEvent.click(preview.getByRole("button", { name: "运行程序" }));
+    expect(invoke).toHaveBeenCalledWith("open_path_with", { cwd: "C:/w", rel: "dist/setup.exe", opener: "default" });
+    await waitFor(() => expect(preview.getByRole("button", { name: "在文件夹中显示" }).hasAttribute("disabled")).toBe(false));
+    fireEvent.click(preview.getByRole("button", { name: "在文件夹中显示" }));
+    expect(invoke).toHaveBeenCalledWith("reveal_path_in_file_manager", { cwd: "C:/w", rel: "dist/setup.exe" });
+  });
+
+  it("打开失败可见，换到另一份文件时清除旧提示和操作", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === "open_path_with") throw "路径不存在";
+      if (cmd === "list_dir_entries") return ["data.bin", "notes.md"].map(name => ({ name, relPath: name, isDir: false }));
+      if (cmd === "read_file_text") return { relPath: "notes.md", text: "文件正文", binary: false, truncated: false };
+      return [];
+    });
+    render(<FilesView cwd="D:/output" reveal={{ rel: "data.bin", nonce: 1, selectOnly: true }} />);
+    fireEvent.click(await screen.findByRole("button", { name: "打开" }));
+    expect(invoke).toHaveBeenCalledWith("open_path_with", { cwd: "D:/output", rel: "data.bin", opener: "default" });
+    expect((await screen.findByRole("alert")).textContent).toContain("路径不存在");
+    fireEvent.click(screen.getByRole("button", { name: "notes.md" }));
+    await screen.findByText("文件正文");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "在文件夹中显示" })).toBeNull();
+  });
+
+  it("直接点文件树的程序也显示同一份运行操作，不依赖系统推荐的编辑器", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === "list_dir_entries") return [{ name: "Setup.EXE", relPath: "Setup.EXE", isDir: false }];
+      if (cmd === "read_file_text") return { relPath: "Setup.EXE", text: "", binary: true, truncated: false };
+      if (cmd === "list_file_openers") return [{ id: "editor", name: "Editor" }];
+      return [];
+    });
+    render(<FilesView cwd="D:/out" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Setup.EXE" }));
+    const run = await screen.findByRole("button", { name: "运行程序" });
+    expect(invoke).not.toHaveBeenCalledWith("open_path_with", expect.anything());
+    fireEvent.click(run);
+    expect(invoke).toHaveBeenCalledWith("open_path_with", { cwd: "D:/out", rel: "Setup.EXE", opener: "default" });
   });
 
   it("桌面 @ 补全只搜名字，收起后迟到的结果不能重开菜单", async () => {

@@ -1750,6 +1750,7 @@ export const en: Dict = {
     fileSending: "Receiving the file…",
     fileFailed: "The file didn't come through",
     fileOpen: "Open",
+    fileRun: "Run program",
     fileReveal: "Show in folder",
     fileSaveAs: "Save as…",
     fileSaved: "Saved",

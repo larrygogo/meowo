@@ -1,17 +1,63 @@
 import { useState } from "react";
-import { workspaceEntry, type WorkspaceAction } from "../../api";
+import { openPathWith, revealPathInFileManager, workspaceEntry, type WorkspaceAction } from "../../api";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
+import { normalizePath } from "../../paths";
 import type { Dict } from "../../i18n/zh";
 import { Icon } from "../../icons/Icon";
 import { icClock, icFilePlus, icFileText, icFolderPlus } from "../../icons/glyphs.chat";
-import { icPencil, icTrash } from "../../icons/glyphs";
+import { icExternal, icFolder, icFolderOpen, icPencil, icTrash } from "../../icons/glyphs";
 import { AppModal } from "../AppModal";
-import type { PathMenuItem } from "./pathMenu";
+import { fileKindIcon } from "./FileCard";
+import { extKeyOf, joinAbsPath, type PathMenuItem } from "./pathMenu";
 import "./workspaceTools.css";
 
 export type EntryRequest = { action: WorkspaceAction; rel: string; isDir: boolean };
 export type HistoryRequest = { path: string; blame: boolean };
+
+/** 对话里的链接文字可能隐藏扩展名。先显示实际文件，再由用户明确交给系统打开。 */
+export function WorkspaceSelection({ cwd, rel, isDir = false, unavailable = false }: {
+  cwd: string; rel: string; isDir?: boolean; unavailable?: boolean;
+}) {
+  const t = useT();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const slash = rel.lastIndexOf("/");
+  const name = rel.slice(slash + 1);
+  const parent = normalizePath(slash < 0 ? cwd : joinAbsPath(cwd, rel.slice(0, slash)));
+  const run = !isDir && extKeyOf(rel) === "exe";
+  const act = async (show: boolean) => {
+    setError("");
+    setBusy(true);
+    try {
+      if (show) await revealPathInFileManager(cwd, rel);
+      else await openPathWith(cwd, rel, "default");
+    } catch (e) {
+      setError(formatBackendError(e, t.locale));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="workspace-selection">
+      <div className="workspace-selection-info" role="status">
+        <Icon glyph={isDir ? icFolder : fileKindIcon(name)} size={20} />
+        <strong dir="ltr">{name}</strong>
+        <span dir="ltr">{parent}</span>
+        {unavailable && <span>{t.chat.previewUnavailable}</span>}
+      </div>
+      <div className="workspace-selection-actions">
+        <button type="button" className="ns-btn" disabled={busy} onClick={() => void act(false)}>
+          <Icon glyph={icExternal} size={14} />{run ? t.chat.fileRun : t.chat.fileOpen}
+        </button>
+        <button type="button" className="ns-btn" disabled={busy} onClick={() => void act(true)}>
+          <Icon glyph={icFolderOpen} size={14} />{t.chat.fileReveal}
+        </button>
+      </div>
+      {error && <div role="alert">{error}</div>}
+    </div>
+  );
+}
 
 export function workspaceMenu(t: Dict, { rel, isDir }: { rel: string; isDir: boolean },
   request: (entry: EntryRequest) => void, history: (request: HistoryRequest) => void): (PathMenuItem | "sep")[] {

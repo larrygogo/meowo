@@ -1985,6 +1985,7 @@ export const zh = {
     fileSending: "正在接收文件…",
     fileFailed: "文件发送失败",
     fileOpen: "打开",
+    fileRun: "运行程序",
     fileReveal: "在文件夹中显示",
     fileSaveAs: "另存为…",
     fileSaved: "已保存",
