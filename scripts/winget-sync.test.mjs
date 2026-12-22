@@ -47,16 +47,18 @@ test("等我们回应的标签要提醒，普通标签和已关闭的不提醒",
 const WORKFLOW = '$wcVersion = "1.0.0.0"';
 const quiet = { log() {} };
 
-function fakeGh({ listed = null, listError = "HTTP 404", latest = "0.9.12", items = [item("0.9.9")], tool = "1.0.0.0", issue = null } = {}) {
+function fakeGh({ listed = null, listError = "HTTP 404", latest = "0.9.12", items = [item("0.9.9")], tool = "1.0.0.0", issue = null, others = [], incomplete = false } = {}) {
   const writes = [];
   const gh = (args) => {
     const line = args.join(" ");
+    if (line.includes("winget-create/releases/latest") && !tool) throw new Error("HTTP 502");
     if (line.includes("winget-create/releases/latest")) return JSON.stringify({ tag_name: `v${tool}`, assets: [{ name: "wingetcreate.exe", digest: "sha256:abc" }] });
     if (line.includes("releases/latest")) return JSON.stringify({ tag_name: `v${latest}` });
     if (line.includes("/contents/")) {
       if (!listed) throw Object.assign(new Error("gh failed"), { stderr: listError });
       return JSON.stringify(listed.map((name) => ({ type: "dir", name })));
     }
+    if (line.includes("search/issues")) return JSON.stringify({ incomplete_results: incomplete, items: others });
     if (line.includes("winget-pkgs/issues")) return JSON.stringify(items);
     if (line.includes("{repo}/issues") && line.includes("creator=github-actions[bot]")) return JSON.stringify(issue ? [issue] : []);
     if (args[0] === "issue") {
@@ -74,12 +76,12 @@ const item = (version, state = "open", labels = []) => ({
 
 test("check：排队中不提交也不写 issue；收录后取最高版本来比", () => {
   let f = fakeGh({ items: [item("0.9.9")] });
-  assert.equal(check(f.gh, WORKFLOW, quiet), null);
+  assert.equal(check(f.gh, WORKFLOW, quiet).submit, null);
   assert.deepEqual(f.writes, []);
   f = fakeGh({ listed: ["0.9.9", "0.9.10"], latest: "0.9.10" });
-  assert.equal(check(f.gh, WORKFLOW, quiet), null);
+  assert.equal(check(f.gh, WORKFLOW, quiet).submit, null);
   f = fakeGh({ listed: ["0.9.9"] });
-  assert.equal(check(f.gh, WORKFLOW, quiet), "0.9.12");
+  assert.equal(check(f.gh, WORKFLOW, quiet).submit, "0.9.12");
 });
 
 test("check：读取失败或读到空列表时报错，不误报没收录", () => {
@@ -107,7 +109,7 @@ test("check：issue 新建一次，内容没变不打扰，变了才评论，恢
   check(f.gh, WORKFLOW, quiet);
   assert.deepEqual(f.verbs(), ["close"]);
   f = fakeGh({ listed: ["0.9.9"], issue });
-  assert.equal(check(f.gh, WORKFLOW, quiet), "0.9.12");
+  assert.equal(check(f.gh, WORKFLOW, quiet).submit, "0.9.12");
   assert.deepEqual(f.verbs(), [], "提交结果出来前不关");
 });
 
@@ -115,4 +117,30 @@ test("check：提交工具出新版时提醒，带上新哈希", () => {
   const f = fakeGh({ items: [item("0.9.9")], tool: "2.0.0.0" });
   check(f.gh, WORKFLOW, quiet);
   assert.match(f.writes[0].join(" "), /2\.0\.0\.0.*sha256:abc/);
+});
+
+test("check：别人已提交同一版本就不再提交，搜索不完整时报错", () => {
+  const listed = ["0.9.9"];
+  assert.equal(check(fakeGh({ listed, others: [item("0.9.12")] }).gh, WORKFLOW, quiet).submit, null);
+  assert.equal(check(fakeGh({ listed, others: [item("0.9.11")] }).gh, WORKFLOW, quiet).submit, "0.9.12");
+  assert.throws(() => check(fakeGh({ listed, incomplete: true }).gh, WORKFLOW, quiet));
+});
+
+test("check：试用版漏标预发布时报错，不提交", () => {
+  assert.throws(() => check(fakeGh({ listed: ["0.9.9"], latest: "0.10.0-beta.1" }).gh, WORKFLOW, quiet), /不是正式版/);
+});
+
+test("check：查不到工具新版不挡提交；不提交时报错，不误关 issue", () => {
+  assert.equal(check(fakeGh({ listed: ["0.9.9"], tool: null }).gh, WORKFLOW, quiet).submit, "0.9.12");
+  const f = fakeGh({ tool: null, issue: { number: 7, title: ISSUE_TITLE, body: "x" } });
+  assert.throws(() => check(f.gh, WORKFLOW, quiet));
+  assert.deepEqual(f.writes, []);
+});
+
+test("check：要提交时把其他问题交出来，供提交失败时一起写进 issue", () => {
+  const f = fakeGh({ listed: ["0.9.9"], items: [item("0.9.11", "open", ["Needs-Author-Feedback"])] });
+  const r = check(f.gh, WORKFLOW, quiet);
+  assert.equal(r.submit, "0.9.12");
+  assert.match(r.problems[0], /pr\/0\.9\.11/);
+  assert.deepEqual(f.writes, []);
 });

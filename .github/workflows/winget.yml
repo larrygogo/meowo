@@ -14,8 +14,6 @@ on:
 
 permissions:
   contents: read
-  issues: write
-  pull-requests: read # 缺了它，读别的仓库的 PR 会静默得到空列表
 
 # 发版和定时撞在一起时串行跑，避免同一版本提交两次。
 concurrency:
@@ -28,9 +26,14 @@ jobs:
     if: ${{ github.event_name != 'release' || !github.event.release.prerelease }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read # 缺了它，读别的仓库的 PR 会静默得到空列表
     outputs:
       submit: ${{ steps.check.outputs.submit }}
       version: ${{ steps.check.outputs.version }}
+      problems: ${{ steps.check.outputs.problems }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - id: check
@@ -77,9 +80,13 @@ jobs:
 
   report-failure:
     needs: [check, submit]
-    if: ${{ failure() && needs.submit.result == 'failure' }}
+    # 不用 failure()：提交超时的结果是 cancelled，那样不会提醒。
+    if: ${{ always() && needs.check.outputs.submit == 'true' && needs.submit.result != 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: 开 issue 提醒
@@ -87,4 +94,5 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.check.outputs.version }}
+          PROBLEMS: ${{ needs.check.outputs.problems }}
         run: node scripts/winget-sync.mjs submit-failed

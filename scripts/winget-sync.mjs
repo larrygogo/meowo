@@ -61,7 +61,8 @@ export function decide({ listed, latest, pulls }) {
 function readState(gh) {
   const release = JSON.parse(gh(["api", "repos/{owner}/{repo}/releases/latest"]));
   const latest = release.tag_name.replace(/^v/, "");
-  if (!parseVersion(latest)) throw new Error(`最新正式版的 tag 不合规范：${release.tag_name}`);
+  // 试用版漏标成预发布时也会出现在 releases/latest，不能投到 winget。
+  if (parseVersion(latest)?.beta !== null) throw new Error(`releases/latest 不是正式版：${release.tag_name}`);
 
   // 只有明确的 404 才算没收录，网络错误和限流照常抛出，避免误报。
   let listed = null;
@@ -87,6 +88,14 @@ function readState(gh) {
   // 结果里去掉（2026-12-22 在 Actions 上实测），不拦会误报成「没有排队的 PR」。
   if (!pulls.length) throw new Error("没有读到任何 Meowo 的收录 PR，检查令牌有没有 pull-requests: read 权限");
   return { listed, latest, pulls };
+}
+
+/** 别人也可以给 winget 提交 Meowo 的更新。同一版本已有打开的 PR 时返回它的链接。 */
+function openPullByAnyone(gh, version) {
+  const query = `repo:${PKGS_REPO} is:pr is:open ${PACKAGE_ID} in:title`;
+  const found = JSON.parse(gh(["api", "-X", "GET", "search/issues", "-f", `q=${query}`, "-f", "per_page=100"]));
+  if (found.incomplete_results) throw new Error("GitHub 搜索结果不完整，这次不提交");
+  return found.items.find((i) => versionFromTitle(i.title) === version)?.html_url ?? null;
 }
 
 /** workflow 里固定的 wingetcreate 版本落后时返回提醒。旧工具生成的清单格式会被停用。 */
@@ -120,25 +129,38 @@ export function syncIssue(problems, gh) {
 
 export function check(gh, workflow, log = console) {
   const state = readState(gh);
-  const { submit, problems } = decide(state);
-  problems.push(...toolProblem(gh, workflow));
+  let { submit, problems } = decide(state);
+  const existing = submit && openPullByAnyone(gh, submit);
+  if (existing) {
+    log.log(`${submit} 已有人提交：${existing}`);
+    submit = null;
+  }
+  try {
+    problems.push(...toolProblem(gh, workflow));
+  } catch (error) {
+    // 查工具新版只是附带提醒，查不到不能挡住提交。不提交时照常报错，免得把已有的提醒误关。
+    if (submit === null) throw error;
+    log.log(`::warning::没查到 wingetcreate 的最新版本：${error.message}`);
+  }
   log.log(`已收录：${state.listed ?? "无"}；最新正式版：${state.latest}；${submit ? `提交 ${submit}` : "不用提交"}`);
   for (const p of problems) log.log(`::warning::${p}`);
   // 马上要提交时先不动 issue：提交失败会由 submit-failed 写，两边都写会天天互相改、天天评论。
   // 提交成功的话，下一轮对账再关。
   if (submit === null) syncIssue(problems, gh);
-  return submit;
+  return { submit, problems };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const command = process.argv[2];
   if (command === "check") {
     const workflow = readFileSync(new URL("../.github/workflows/winget.yml", import.meta.url), "utf8");
-    const submit = check(realGh, workflow);
-    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `submit=${submit !== null}\nversion=${submit ?? ""}\n`);
+    const { submit, problems } = check(realGh, workflow);
+    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `submit=${submit !== null}\nversion=${submit ?? ""}\nproblems=${JSON.stringify(problems)}\n`);
   } else if (command === "submit-failed") {
     // 不写运行链接：每天失败一次链接就变一次，会天天评论。
-    syncIssue([`向 winget 提交 ${process.env.VERSION} 失败，每天会自动重试。日志在 Actions 的 winget 里；常见原因是 WINGET_PAT 过期或提交工具过旧。`], realGh);
+    // 带上对账时发现的其他问题，不然会被这条盖掉。
+    const others = JSON.parse(process.env.PROBLEMS || "[]");
+    syncIssue([`向 winget 提交 ${process.env.VERSION} 失败，每天会自动重试。日志在 Actions 的 winget 里；常见原因是 WINGET_PAT 过期或提交工具过旧。`, ...others], realGh);
   } else {
     console.error("用法：node scripts/winget-sync.mjs check | submit-failed");
     process.exitCode = 2;
