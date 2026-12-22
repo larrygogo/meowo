@@ -18,6 +18,10 @@ pub fn load(root: &Path) -> Result<Rules, String> {
 }
 
 pub fn save(root: &Path, previous: &Rules, next: &Rules) -> Result<(), String> {
+    // 首次启动时还没有工作区，锁文件的父目录也可能尚未建立。
+    if let Some(parent) = root.parent() {
+        std::fs::create_dir_all(parent).map_err(|_| "rules/write")?;
+    }
     let lock = std::fs::File::options().create(true).truncate(false).write(true)
         .open(root.with_file_name("rules.lock")).map_err(|_| "rules/write")?;
     lock.try_lock().map_err(|_| "rules/conflict")?;
@@ -42,6 +46,12 @@ fn managed_suffix(text: &str) -> bool {
 // 旧版工作区在目录说明前插入过运行时提示。只按生成文件的结构迁移，
 // 不再把那段提示作为新工作区内容，也不让它继续承担产品行为约束。
 fn managed_file(existing: &str, manifest: &Manifest) -> bool {
+    // 先认旧版按原始字节校验的规则，再兼容编辑器统一改写的 CRLF。
+    matches_generated(existing, manifest)
+        || (existing.contains("\r\n") && matches_generated(&existing.replace("\r\n", "\n"), manifest))
+}
+
+fn matches_generated(existing: &str, manifest: &Manifest) -> bool {
     let current = agents_md(manifest);
     if existing.strip_prefix(&current).is_some_and(managed_suffix) || existing == current {
         return true;
@@ -66,13 +76,18 @@ pub(super) fn refresh(root: &Path, hub: &Path, manifest: &Manifest, dirs: &[Path
     if !managed_file(&existing, manifest) {
         return;
     }
-    if let Some(rendered) = render(root, manifest, dirs).filter(|text| text != &existing) {
+    if let Some(rendered) = render(root, manifest, dirs).filter(|text| *text != existing.replace("\r\n", "\n")) {
         let _ = crate::fsutil::write_atomic(&instructions, &rendered);
     }
 }
 
 pub fn direct(root: &Path, cwd: &Path) -> String {
     if cwd.starts_with(root) || !cwd.is_absolute() {
+        return String::new();
+    }
+    // Windows 盘符大小写或扩展路径前缀不同也可能指向同一个工作区，不能重复注入。
+    #[cfg(windows)]
+    if Path::new(&super::path_key(cwd)).starts_with(super::path_key(root)) {
         return String::new();
     }
     load(root).map(|rules| body(&rules, Some(cwd))).unwrap_or_default()
@@ -84,7 +99,7 @@ pub fn status(root: &Path, hub: &Path) -> &'static str {
     let dirs: Vec<_> = manifest.dirs.iter().map(PathBuf::from)
         .filter(|path| path.is_dir() && super::dir_rule(path, root).is_ok()).collect();
     let Some(expected) = render(root, &manifest, &dirs) else { return "unknown" };
-    if expected == existing {
+    if expected == existing.replace("\r\n", "\n") {
         "current"
     } else if managed_file(&existing, &manifest) {
         "pending"
@@ -98,7 +113,15 @@ fn body(rules: &Rules, project: Option<&Path>) -> String {
     if !rules.global.trim().is_empty() {
         body.push_str(&format!("\n## Global rules\n{}\n", rules.global.trim()));
     }
-    let project_rule = project.and_then(|path| rules.projects.get(path));
+    let project_rule = project.and_then(|path| {
+        let exact = rules.projects.get(path);
+        #[cfg(windows)]
+        let exact = exact.or_else(|| {
+            let key = super::path_key(path);
+            rules.projects.iter().find(|(p, _)| super::path_key(p) == key).map(|(_, rule)| rule)
+        });
+        exact
+    });
     if let Some(rule) = project_rule.filter(|text| !text.trim().is_empty()) {
         body.push_str(&format!("\n## Project rules (override global defaults)\n{}\n", rule.trim()));
     }
@@ -111,7 +134,7 @@ pub(super) fn render(root: &Path, manifest: &Manifest, dirs: &[PathBuf]) -> Opti
         [project] if manifest.dirs.len() == 1 => Some(project.as_path()),
         _ => None,
     };
-    let body = body(&load(root).ok()?, project);
+    let body = body(&load(root).ok()?, project).replace("\r\n", "\n");
     if !body.is_empty() {
         next.push_str(&body);
         next.push_str(&checksum(&body));

@@ -4,6 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { busyProps } from "../../busyButton";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
+import { pathKey } from "../../paths";
 import { useWorkspaces } from "../../workspaces";
 import { Dropdown } from "../menu";
 import { InfoTip } from "./InfoTip";
@@ -59,12 +60,20 @@ export function SharedRules() {
     return () => { active = false; };
   }, [revision]);
 
-  const paths = new Set(workspaces.flatMap(workspace => workspace.dirs.map(dir => dir.path)));
+  // 文件夹选择器可能返回不同盘符大小写或斜杠。沿用已存的键，避免保存出第二份规则。
+  const rulePaths = new Set([...Object.keys(previous?.projects ?? {}), ...Object.keys(draft?.projects ?? {})]);
+  const byPath = new Map([...rulePaths].map(path => [pathKey(path), path]));
+  const rulePath = (path: string) => rulePaths.has(path) ? path : byPath.get(pathKey(path)) ?? path;
+  const paths = new Set(workspaces.flatMap(workspace => workspace.dirs.map(dir => rulePath(dir.path))));
   const registered = paths.has(scope);
-  for (const path of Object.keys(previous?.projects ?? {})) paths.add(path);
-  for (const path of Object.keys(draft?.projects ?? {})) paths.add(path);
+  for (const path of rulePaths) paths.add(path);
   if (scope) paths.add(scope);
-  const dirty = JSON.stringify(previous) !== JSON.stringify(draft);
+  // 删掉再输回同一路径会改变键的顺序，草稿内容一致时不应提示用户放弃修改。
+  const dirty = !!previous && !!draft && (
+    previous.global !== draft.global ||
+    Object.keys(previous.projects).length !== Object.keys(draft.projects).length ||
+    Object.entries(previous.projects).some(([path, text]) => draft.projects[path] !== text)
+  );
 
   function edit(text: string) {
     if (!draft) return;
@@ -79,7 +88,7 @@ export function SharedRules() {
     if (busy) return;
     if (value !== PICK_SCOPE) return setScope(value);
     void open({ directory: true }).then(path => {
-      if (typeof path === "string" && path) setScope(path);
+      if (typeof path === "string" && path) setScope(rulePath(path));
     }).catch(setError);
   }
 

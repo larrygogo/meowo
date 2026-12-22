@@ -477,6 +477,47 @@ mod tests {
 
 
     #[test]
+    fn shared_rules_survive_first_save_and_windows_line_endings() {
+        let base = tmp("rules-crlf");
+        let root = base.join("fresh").join("workspaces");
+        let project = base.join("front");
+        std::fs::create_dir_all(&project).unwrap();
+        let path = project.to_string_lossy().into_owned();
+        let rules = serde_json::from_value(serde_json::json!({
+            "global": "one\r\ntwo", "projects": {(path.clone()): "project-only"}
+        })).unwrap();
+        shared_rules::save(&root, &Default::default(), &rules).unwrap();
+        let single = create_in(&root, "single", std::slice::from_ref(&path), 1000).unwrap();
+        let hub = Path::new(&single.hub);
+        let file = hub.join("AGENTS.md");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let crlf = text.replace("\r\n", "\n").replace('\n', "\r\n");
+        std::fs::write(&file, &crlf).unwrap();
+        assert_eq!(shared_rules::status(&root, hub), "current");
+        std::fs::write(&file, crlf.replace("project-only", "manual")).unwrap();
+        assert_eq!(shared_rules::status(&root, hub), "edited");
+        assert!(update_in(&root, &single.hub, "renamed", &[path]).is_err());
+        assert!(std::fs::read_to_string(file).unwrap().contains("manual"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shared_rules_match_windows_paths_without_reapplying_hub_rules() {
+        let base = tmp("rules-path");
+        let root = base.join("workspaces");
+        let project = base.join("front");
+        let path = project.to_string_lossy().into_owned();
+        let rules = serde_json::from_value(serde_json::json!({
+            "global":"global", "projects":{(path):"project-only"}
+        })).unwrap();
+        shared_rules::save(&root, &Default::default(), &rules).unwrap();
+        let variant = |path: &Path| PathBuf::from(path.to_string_lossy().replace('\\', "/").to_uppercase() + "/");
+        assert!(shared_rules::direct(&root, &variant(&project)).contains("project-only"));
+        assert!(shared_rules::direct(&root, &variant(&root.join("hub"))).is_empty());
+        assert_eq!(shared_rules::direct(&root, &variant(&base.join("workspaces-2"))).trim(), "## Global rules\nglobal");
+    }
+
+    #[test]
     fn shared_rules_refresh_and_isolate_projects() {
         let base = tmp("shared-rules");
         let root = base.join("workspaces");
