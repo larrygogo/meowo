@@ -32,6 +32,20 @@ node scripts/lead-p1/desktop.mjs $probe $env:TEMP progress-codex progress-claude
 node scripts/lead-p1/model-switch.mjs $probe $env:TEMP
 ~~~
 
+换账号、换 Agent 的场景同样单独运行，每个都用全新的主目录和数据库。acp-refuse 另需 qwen。
+
+~~~powershell
+node scripts/lead-p1/account-switch.mjs $probe $env:TEMP
+node scripts/lead-p1/engine-switch.mjs $probe $env:TEMP
+node scripts/lead-p1/engine-failure.mjs $probe $env:TEMP
+node scripts/lead-p1/acp-refuse.mjs $probe $env:TEMP
+~~~
+
+- account-switch 在官方登录与 API 账号之间来回切换，按请求里的凭据判断消息发给了谁，另开一条会话检查不受影响，并覆盖目标账号起不来和应用重启。
+- engine-switch 依次使用 Codex、Claude Code、Kimi Code 再回到 Codex，检查始终一条会话、前文只带一次、原线程能接回、完全访问不会带过去。
+- engine-failure 让目标 Agent 起不来，检查退回原 Agent 且草稿还在，再从界面菜单完成一次切换。副本里的确认框改为自动同意，文案记在 host.log。
+- acp-refuse 在回合进行中改选用不了的模型，检查后面的消息退回排队，没有发给原来的模型。
+
 ## 验证范围
 
 测试使用真实 Tauri AppHandle、产品 ChatWindow、会话适配器、SQLite、Claude Code 和 Codex CLI。HTTP 模型响应由本机脚本按场景合成，工具调用仍由真实 CLI 交给宿主执行。不能从结果推断线上模型会怎样判断任务难度。WebView2 的开发者协议经独立子进程管道收发，鼠标和文字输入通过浏览器分发。不会打开浏览器调试端口或操作其他窗口。
