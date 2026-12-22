@@ -102,7 +102,8 @@ function toolProblem(gh, workflow) {
 
 /** 全部问题共用一条 issue：内容变了才评论提醒，没变不打扰，解决后关闭。 */
 export function syncIssue(problems, gh) {
-  const issues = JSON.parse(gh(["issue", "list", "--state", "open", "--author", "app/github-actions", "--limit", "100", "--json", "number,title,body"]));
+  // 不用 gh issue list --author：它查不到机器人开的 issue（2026-12-22 实测返回空），会关不掉旧的、天天新建。
+  const issues = JSON.parse(gh(["api", "-X", "GET", "repos/{owner}/{repo}/issues", "-f", "state=open", "-f", "creator=github-actions[bot]", "-f", "per_page=100"]));
   const issue = issues.find((i) => i.title === ISSUE_TITLE);
   if (!problems.length) {
     if (issue) gh(["issue", "close", String(issue.number), "--comment", "已恢复正常，自动关闭。"]);

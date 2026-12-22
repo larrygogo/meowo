@@ -58,7 +58,7 @@ function fakeGh({ listed = null, listError = "HTTP 404", latest = "0.9.12", item
       return JSON.stringify(listed.map((name) => ({ type: "dir", name })));
     }
     if (line.includes("winget-pkgs/issues")) return JSON.stringify(items);
-    if (line.startsWith("issue list")) return JSON.stringify(issue ? [issue] : []);
+    if (line.includes("{repo}/issues") && line.includes("creator=github-actions[bot]")) return JSON.stringify(issue ? [issue] : []);
     if (args[0] === "issue") {
       writes.push(args);
       return "";
