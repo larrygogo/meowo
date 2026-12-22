@@ -250,7 +250,8 @@ impl Store {
     /// v35: （只在开发分支用过的回填，已作废；v36 的补列对 v35 库同样生效。）
     /// v36: sessions 加 origin_known 列（这条会话由认得 created_in_meowo 的版本写入，来源可信）。
     /// v37: 加 session_profile_history 表（会话换账号前在哪个账号、用到什么时候）。
-    const USER_VERSION: i64 = 37;
+    /// v38: 加 session_bindings 表（一条对话先后用过的原生会话，对话里换引擎用）。
+    const USER_VERSION: i64 = 38;
 
     /// 一次性建表 + 迁移 + 建索引，用 `PRAGMA user_version` 门控：已是最新版直接返回，
     /// 避免 statusline/hook 每次 open 都重跑 DDL 与注定失败的 ALTER（hot-path 浪费）。
@@ -265,6 +266,7 @@ impl Store {
         }
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(crate::managed::SCHEMA)?;
+        conn.execute_batch(crate::bindings::SCHEMA)?;
         if version == 29 {
             let tx = ImmediateTx::begin(conn)?;
             tx.conn.execute_batch(

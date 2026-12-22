@@ -1,3 +1,4 @@
+pub mod bindings;
 pub mod checkpoint;
 pub mod delegation;
 pub mod error;
