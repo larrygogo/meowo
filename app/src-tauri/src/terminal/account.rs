@@ -222,6 +222,17 @@ pub(super) fn prepare_session_for_profile(
     session_id: &str,
     target_profile: Option<String>,
 ) -> Result<Option<String>, String> {
+    prepare_from_profile(agent, session_id, profile_of_session(session_id), target_profile)
+}
+
+/// 切回已用过的引擎时，原生 id 还在 session_bindings 里，不能向当前会话行问它的账号。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(super) fn prepare_from_profile(
+    agent: &'static dyn meowo_agent::AgentPlugin,
+    session_id: &str,
+    stored: Option<String>,
+    target_profile: Option<String>,
+) -> Result<Option<String>, String> {
     let provider = agent.id().as_str();
     let Some(spec) = agent.cross_account_session() else {
         // 共用会话库，无需查找或同步文件。None 就是切回默认登录，不能回退到原中转。
@@ -236,7 +247,6 @@ pub(super) fn prepare_session_for_profile(
     // 用户自设该 agent 的 config-home（插件本就当一等配置支持）或 transcript 被清理策略
     // 删掉时都查不到，而 agent 自己的 resume 找得到会话。若目标账号已与默认共享历史目录，
     // 直接按目标账号恢复；未共享时退回该会话记录的账号原样恢复。
-    let stored = profile_of_session(session_id);
     let source_dir = crate::profile::data_dir(provider, stored.as_deref());
     let files = match agent.telemetry().and_then(|cap| cap.transcript()) {
         Some(transcript) => transcript.resume_files(source_dir.as_deref(), session_id)?,

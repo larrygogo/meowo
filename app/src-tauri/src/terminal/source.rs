@@ -42,7 +42,8 @@ pub(super) fn ensure_idle(state: &crate::AppState, store: &Store, sid: i64, head
         return Err(CHANGED.into());
     }
     let delivering = store.queued_prompts(sid).map_err(|_| BUSY)?.iter().any(|item| item.state == "delivering");
-    if delivering
+    if header.pending_review.is_some()
+        || delivering
         || !session_settings::host_idle(state, &history)
         || session_settings::lead_holds_restart(header)
         || session_settings::queued_session_settings(sid).is_some()
@@ -126,12 +127,13 @@ fn switch_blocking(
     retarget(&mut args, model);
     model_sources::remember_used(&mut args, header.profile.as_deref());
     // 校验目标账号可用、模型在它的清单里。可能要现问 CLI，所以放在占用会话之前。
-    let target = model_sources::select(agent, source, &mut args, std::path::Path::new(&dir))?;
+    let target = model_sources::select(agent, source.clone(), &mut args, std::path::Path::new(&dir))?;
     let next = serde_json::to_string(&args).map_err(|_| UNAVAILABLE)?;
 
     // 上面的查询可能花几秒：占住会话后再核对一遍，旧菜单不能停掉刚开始的新一轮。
     let _slot = chat::ContinueInChatSlot::take(sid).ok_or(BUSY)?;
     let current = store.session_header(sid).map_err(|_| CHANGED)?;
+    check_source(&current, provider, from, &source)?;
     if current.cc_session_id != header.cc_session_id
         || current.profile != header.profile
         || store.session_launch_args(sid).map_err(|_| CHANGED)?.unwrap_or_else(|| "{}".into()) != previous

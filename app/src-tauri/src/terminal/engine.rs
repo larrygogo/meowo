@@ -54,8 +54,8 @@ fn set_permission(from: &dyn AgentPlugin, now: &Choices, to: &dyn AgentPlugin, a
         (_, None) => true,
     };
     if let Some(saved) = picked(to, args) {
-        let both_full = saved.risk && picked(from, now).is_some_and(|c| c.risk);
-        if both_full || (!saved.risk && within(saved)) {
+        // 两边都曾开过完全访问也不沿用。换回去以后需要用户重新选择。
+        if !saved.risk && within(saved) {
             return Ok(());
         }
     }
@@ -142,6 +142,9 @@ pub(crate) async fn switch_session_engine(
     source: Option<ModelSource>,
     model: Option<String>,
 ) -> Result<(), String> {
+    if source.is_some() != model.is_some() {
+        return Err("settings/model_source_unavailable".into());
+    }
     tauri::async_runtime::spawn_blocking(move || switch_blocking(&app, session_id, &from, &provider, source.zip(model)))
         .await
         .map_err(|e| e.to_string())?
@@ -179,7 +182,8 @@ fn switch_blocking(
 
     let _slot = chat::ContinueInChatSlot::take(sid).ok_or(BUSY)?;
     let latest = store.session_header(sid).map_err(|_| CHANGED)?;
-    if latest.cc_session_id != header.cc_session_id
+    if latest.archived || latest.superseded_by.is_some() || latest.provider != from
+        || latest.cc_session_id != header.cc_session_id
         || latest.profile != header.profile
         || store.session_launch_args(sid).map_err(|_| CHANGED)? != previous
     {
@@ -188,7 +192,13 @@ fn switch_blocking(
     source::ensure_idle(&state, &store, sid, &latest)?;
     source::stop_chat(sid)?;
 
-    let at = crate::journal::cursor(sid)?;
+    let at = match crate::journal::cursor(sid) {
+        Ok(at) => at,
+        Err(error) => return source::switch_or_recover(
+            || Err(error),
+            || chat::reopen_as_chat(app.clone(), state.ptys.clone(), sid, false),
+        ),
+    };
     // 换下来的引擎看到了哪里：自己带着的前文还没用上，就停在它上一次看到的位置。
     let old = Binding {
         native_id: header.cc_session_id.clone(),
@@ -206,7 +216,7 @@ fn switch_blocking(
             }
             let native = store.session_header(sid).map_err(|e| e.to_string())?.cc_session_id;
             if native != old.native_id {
-                store.switch_binding(sid, &native, &old, i64::MIN, crate::now_ms()).map_err(|e| e.to_string())?;
+                store.restore_binding(sid, &native, &old, to.prior.as_ref(), crate::now_ms()).map_err(|e| e.to_string())?;
             }
             chat::reopen_as_chat(app.clone(), state.ptys.clone(), sid, false)
         },
@@ -239,14 +249,14 @@ fn open(
     let provider = to.agent.id().as_str();
     let args = dump(&to.args)?;
     if let Some(prior) = &to.prior {
-        store.switch_binding(sid, &old.native_id, prior, old.seen, crate::now_ms()).map_err(|e| e.to_string())?;
-        // 换了账号的先把它的历史同步过去；账号没变时不用动。
+        // 先同步再提交。进程在这里退出时，绝不能让旧的完全访问权限早于新权限和前文游标生效。
         if prior.profile != to.profile
-            && account::prepare_session_for_profile(to.agent, &prior.native_id, to.profile.clone())? != to.profile
+            && account::prepare_from_profile(to.agent, &prior.native_id, prior.profile.clone(), to.profile.clone())? != to.profile
         {
             return Err("settings/source_missing_history".into());
         }
-        store.set_session_source(sid, to.profile.as_deref(), &args, crate::now_ms()).map_err(|e| e.to_string())?;
+        let next = Binding { profile: to.profile.clone(), launch_args: Some(args), ..prior.clone() };
+        store.switch_binding(sid, &old.native_id, &next, old.seen, crate::now_ms()).map_err(|e| e.to_string())?;
         chat::reopen_as_chat(app.clone(), broker, sid, false)?;
     } else {
         super::prepare_launch_profile(provider, to.profile.as_deref(), dir);
@@ -297,9 +307,15 @@ mod tests {
     }
 
     #[test]
+    fn returning_from_full_access_never_reactivates_saved_full_access() {
+        let from = ("claude", "permission", "bypassPermissions");
+        assert_eq!(moved(from, "codex", &[("approval", "yolo")]).unwrap()["approval"], "readOnly");
+        assert_eq!(moved(from, "kimi", &[("permission", "auto")]).unwrap()["permission"], "manual");
+    }
+
+    #[test]
     fn going_back_keeps_what_was_chosen_there_unless_it_is_wider() {
         assert_eq!(moved(("claude", "permission", "auto"), "kimi", &[("permission", "yolo")]).unwrap()["permission"], "yolo");
-        assert_eq!(moved(("claude", "permission", "bypassPermissions"), "codex", &[("approval", "yolo")]).unwrap()["approval"], "yolo");
         assert_eq!(moved(("claude", "permission", "auto"), "codex", &[("approval", "yolo")]).unwrap()["approval"], "readOnly");
     }
 }

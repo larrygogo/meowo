@@ -1,6 +1,6 @@
 // 在原对话里换引擎：Codex → Claude Code → Kimi Code → Codex。真实产品窗口与真实 CLI，模型接口由本机合成。
 import assert from 'node:assert/strict'
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -92,6 +92,22 @@ await desktop(root,output,onModel,async ({ipc,page,shot,home,out,cwd,reboot})=>{
   db.close(); await reboot(); db = open()
   await ipc('reopen_chat_session',{sessionId:row().id})
   assert.equal((await say('重启后 QX-6','QX-6')).engine,'kimi')
+  // 旧线程起不来时，退回 Kimi。修好再切，仍要接回原线程并从原位置补前文。
+  const saved = ()=>db.prepare("SELECT native_id,profile,launch_args,CAST(seen AS TEXT) AS seen FROM session_bindings WHERE provider='codex'").get()
+  const prior = saved()
+  const kimi = row().cc_session_id
+  const configs = [join(home,'.codex/config.toml'),join(home,'.meowo/profiles/codex/probe/config.toml')]
+  const good = configs.map(f=>readFileSync(f))
+  try {
+    for (const f of configs) writeFileSync(f,'invalid = = [')
+    await assert.rejects(ipc('switch_session_engine',{sessionId:row().id,from:'kimi',provider:'codex',source:null,model:null}),/source_restored/)
+    await idle()
+    assert.equal(row().cc_session_id,kimi)
+    assert.deepEqual(saved(),prior,'切回失败后旧线程的账号、设置或进度变了')
+    log({step:'prior binding restored',native:prior.native_id,seen:prior.seen})
+  } finally {
+    configs.forEach((f,i)=>writeFileSync(f,good[i]))
+  }
   await move('kimi','codex')
   assert.equal(row().cc_session_id,codex,'没有接回原来的 Codex 线程')
   assert.equal(args().approval,'readOnly','完全访问自动恢复了')

@@ -558,7 +558,8 @@ impl Store {
         // 「等待你回复」通知对每个外来新会话空响一次（watch.rs 的 waiting_fingerprint）。
         tx.execute(
             "INSERT INTO sessions (project_id, cc_session_id, status, started_at, last_event_at, origin_known)
-             VALUES (?1, ?2, 'running', ?3, ?3, 1)
+             SELECT ?1, ?2, 'running', ?3, ?3, 1
+             WHERE NOT EXISTS (SELECT 1 FROM session_bindings WHERE native_id = ?2)
              ON CONFLICT(cc_session_id) DO UPDATE SET
                  status = CASE WHEN sessions.status = 'ended' THEN 'waiting' ELSE sessions.status END,
                  last_event_at = excluded.last_event_at,
@@ -1524,6 +1525,14 @@ impl Store {
     /// 否则换完会话仍在，底栏的用量却空了。新 id 已被占用时整笔回滚。
     pub fn rebind_session_id(&self, session_id: i64, new_cc_session_id: &str) -> Result<(), StoreError> {
         let tx = self.conn.unchecked_transaction()?;
+        // 跨服务商分叉也会收到原线程迟到的上报，和换引擎一样保留其归属。它不再用于恢复。
+        self.reclaim_native(session_id, new_cc_session_id)?;
+        tx.execute(
+            "INSERT INTO session_bindings (native_id, session_id, provider, profile, launch_args, seen, left_at)
+             SELECT cc_session_id, id, COALESCE(provider, ?3), profile, launch_args, ?4, ?5
+             FROM sessions WHERE id=?1 AND cc_session_id<>?2",
+            rusqlite::params![session_id, new_cc_session_id, crate::models::DEFAULT_PROVIDER, i64::MIN, crate::now_ms()],
+        )?;
         tx.execute(
             "UPDATE session_context SET cc_session_id=?2 WHERE cc_session_id=(
                  SELECT cc_session_id FROM sessions WHERE id=?1)",

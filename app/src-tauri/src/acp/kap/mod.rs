@@ -719,9 +719,19 @@ fn sync_stored_options(session: &KimiKapSession, sid: i64) -> Result<(), String>
             if data["agent"].is_object() {
                 sync_agent_state(sid, session, &data["agent"]);
             }
+            if setting == Setting::Model && !session.agent.lock().is_ok_and(|a| a.model.as_ref() == stored.get("model")) {
+                return Err(unapplied::refusal(setting, ""));
+            }
             Ok(())
         }
-        Err(e) if setting.holds_message() => Err(unapplied::refusal(setting, &e.to_string())),
+        Err(e) if setting.holds_message() => {
+            // 超时后 Kimi 仍可能完成设置。用户改回旧值时也要重写，不能依赖请求前的缓存。
+            if let Ok(mut state) = session.agent.lock() {
+                if patch.contains_key("model") { state.model = None; }
+                if patch.contains_key("permission_mode") { state.permission_mode = None; }
+            }
+            Err(unapplied::refusal(setting, &e.to_string()))
+        }
         Err(e) => {
             unapplied::report_effort(sid, "Kimi", &e.to_string());
             Ok(())

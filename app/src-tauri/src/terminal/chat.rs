@@ -215,10 +215,10 @@ static CONTINUING_IN_CHAT: std::sync::LazyLock<std::sync::Mutex<std::collections
     std::sync::LazyLock::new(Default::default);
 
 /// 占住一个会话的「在对话中继续」，离开作用域（成功、出错、panic）时放开。已被占住返回 None。
-pub(super) struct ContinueInChatSlot(i64);
+pub(crate) struct ContinueInChatSlot(i64);
 
 impl ContinueInChatSlot {
-    pub(super) fn take(sid: i64) -> Option<Self> {
+    pub(crate) fn take(sid: i64) -> Option<Self> {
         let mut busy = CONTINUING_IN_CHAT.lock().unwrap_or_else(|e| e.into_inner());
         // 用 then（闭包）而不是 then_some：后者先把 Self 造出来，占不到时它在持锁状态下被丢弃，Drop 再拿同一把锁
         // 就死锁了，还会把别人占着的记录删掉。

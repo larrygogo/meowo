@@ -112,8 +112,6 @@ struct AcpSession {
 #[derive(Default)]
 struct Outbox {
     pending: std::collections::VecDeque<String>,
-    /// 换引擎后带给这家的前文，随最先发出的一句带出去。
-    context: Option<String>,
     /// 投递线程在跑：新消息只入列，由它按先后发出。
     draining: bool,
 }
@@ -1047,7 +1045,7 @@ pub(super) fn profile_in_env(env: &[(String, String)]) -> Option<&str> {
 }
 
 /// 发一句话：立刻返回，回合在后台线程里跑完后把状态写回 waiting。
-pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String, context: Option<String>) -> Result<(), String> {
+pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
     if let Some(command) = withheld_command(&text, session.withheld) {
         return Err(format!("/{command} 在 {} 的对话里不能用，没有发出", session.name));
@@ -1064,9 +1062,6 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String, conte
     crate::chat::ensure_journal_for(session_id);
     let spawn = {
         let mut outbox = session.outbox.lock().map_err(|_| "对话发送队列失效")?;
-        if context.is_some() {
-            outbox.context = context;
-        }
         outbox.pending.push_back(text);
         !std::mem::replace(&mut outbox.draining, true)
     };
@@ -1208,8 +1203,8 @@ fn run_turn(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64, 
     // 先写设置再记日志：没写进去这句就不发，对话里不能留一条看起来已经发出的消息。
     if let Err((setting, e)) = apply_selections(session, session_id) {
         // 进程断开由 Closed 报原因，这里只把话退回去。
-        if e != AcpError::Closed {
-            super::unapplied::report_refusal(session_id, setting, &error_words(&e));
+        if e != Some(AcpError::Closed) {
+            super::unapplied::report_refusal(session_id, setting, &e.as_ref().map(error_words).unwrap_or_default());
         }
         return Turn::Unsent(text);
     }
@@ -1222,7 +1217,8 @@ fn run_turn(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64, 
         .map(|mut j| j.begin_prompt(&text, crate::now_ms()))
         .unwrap_or_default();
     crate::journal::write_outs(app, session_id, outs);
-    let context = session.outbox.lock().ok().and_then(|mut o| o.context.take()).unwrap_or_default();
+    // 排队时上一句可能还没有答复。到真正投递时再看日志，避免重复带前文或把前文加到斜杠命令上。
+    let context = super::handoff_context::for_prompt(session_id, &text).unwrap_or_default();
     let wire = format!("{context}{text}");
     let params = json!({
         "sessionId": session.acp_session_id,
@@ -1543,10 +1539,14 @@ fn selection_state(session: &AcpSession) -> (Vec<Value>, Value, bool) {
     (config, models, gateway)
 }
 
-fn apply_selections(session: &AcpSession, sid: i64) -> Result<(), (Setting, AcpError)> {
+fn apply_selections(session: &AcpSession, sid: i64) -> Result<(), (Setting, Option<AcpError>)> {
     let selections = crate::session_settings::stored_selections_of(sid);
     let (config, models, gateway) = selection_state(session);
-    let writes = pending_writes(&config, &models, &selections, session.plan_option, gateway).into_iter().map(|(want, setting)| (setting, want));
+    let pending = pending_writes(&config, &models, &selections, session.plan_option, gateway).ok_or((Setting::Model, None))?;
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let writes = pending.into_iter().map(|(want, setting)| (setting, want));
     let write = |want: Write| {
         let result = match &want {
             Write::Config { id, value } => session
@@ -1581,7 +1581,15 @@ fn apply_selections(session: &AcpSession, sid: i64) -> Result<(), (Setting, AcpE
     };
     let written = super::unapplied::write_all(writes, write, |e| super::unapplied::report_effort(sid, session.name, &error_words(&e)));
     refresh_options(session, sid);
-    written
+    written.map_err(|(setting, error)| (setting, Some(error)))?;
+    // RPC 成功也可能仍返回旧值。使用合并后的配置确认，不能把旧模型当作切换成功。
+    let (config, models, gateway) = selection_state(session);
+    let remaining = pending_writes(&config, &models, &selections, session.plan_option, gateway)
+        .ok_or((Setting::Model, None))?;
+    if let Some((_, setting)) = remaining.into_iter().find(|(_, setting)| setting.holds_message()) {
+        return Err((setting, None));
+    }
+    Ok(())
 }
 
 /// 超时的写入可能稍后才生效，Agent 的当前值已经说不准：清掉，下一句一定重写一次。
@@ -1614,14 +1622,14 @@ enum Write {
     Model(String),
 }
 
-/// 存档与 Agent 当前值的差：要写的项和它是哪一项设置。存的值不在 Agent 报的可选值里就不写。
+/// None 表示目标模型已不在清单中。此时跳过设置继续发送，会把排队的消息发给旧模型。
 fn pending_writes(
     config: &[Value],
     models_state: &Value,
     selections: &HashMap<String, String>,
     plan_option: Option<&str>,
     gateway: bool,
-) -> Vec<(Write, Setting)> {
+) -> Option<Vec<(Write, Setting)>> {
     use super::options::{config_option, select_choices};
     let mut out = Vec::new();
     let mut config_write = |category: &str, wanted: Option<&String>, setting: Setting| {
@@ -1642,17 +1650,25 @@ fn pending_writes(
     if let Some(option) = plan_option {
         config_write("mode", selections.get(option), Setting::Mode);
     }
-    if !has_model_config {
-        if let Some(model) = model {
+    if let Some(model) = model.filter(|m| !m.is_empty()) {
+        if has_model_config {
+            let option = config_option(config, "model")?;
+            if option["currentValue"] != model.as_str() && !out.iter().any(|(_, s)| *s == Setting::Model) {
+                return None;
+            }
+        } else {
             let offered = models_state["availableModels"]
                 .as_array()
                 .is_some_and(|list| list.iter().any(|m| m["modelId"] == model.as_str()));
-            if offered && models_state["currentModelId"].as_str() != Some(model.as_str()) {
+            if models_state["currentModelId"].as_str() != Some(model.as_str()) {
+                if !offered {
+                    return None;
+                }
                 out.push((Write::Model(model.clone()), Setting::Model));
             }
         }
     }
-    out
+    Some(out)
 }
 
 /// 配置项变了：重算推给前端的模型、思考档清单。
@@ -2270,9 +2286,9 @@ mod tests {
         let mut config = vec![json!({"id": "model", "category": "model", "currentValue": "a",
             "options": [{"value": "a", "name": "A"}, {"value": "b", "name": "B"}]})];
         let back = HashMap::from([("model".to_string(), "a".to_string())]);
-        assert!(pending_writes(&config, &Value::Null, &back, None, false).is_empty());
+        assert!(pending_writes(&config, &Value::Null, &back, None, false).unwrap().is_empty());
         forget_option(&mut config, "model");
-        let writes = pending_writes(&config, &Value::Null, &back, None, false);
+        let writes = pending_writes(&config, &Value::Null, &back, None, false).unwrap();
         assert_eq!(writes, vec![(Write::Config { id: "model".into(), value: "a".into() }, Setting::Model)]);
     }
 
@@ -2325,14 +2341,14 @@ mod tests {
             ("effort".to_string(), "high".to_string()),
             ("agent".to_string(), "plan".to_string()),
         ]);
-        let writes: Vec<_> = pending_writes(&config, &Value::Null, &picked, Some("agent"), false).into_iter().map(|(w, _)| w).collect();
+        let writes: Vec<_> = pending_writes(&config, &Value::Null, &picked, Some("agent"), false).unwrap().into_iter().map(|(w, _)| w).collect();
         assert_eq!(writes, [
             Write::Config { id: "model".into(), value: "b".into() },
             Write::Config { id: "mode".into(), value: "plan".into() },
         ]);
         // 没声明计划选项的家（Kimi、Antigravity 的 mode 是权限档）不写计划；Agent 没报的值不写。
         let odd = HashMap::from([("model".to_string(), "zzz".to_string()), ("agent".to_string(), "plan".to_string())]);
-        assert!(pending_writes(&config, &Value::Null, &odd, None, false).is_empty());
+        assert!(pending_writes(&config, &Value::Null, &odd, None, false).is_none());
     }
 
     #[test]
@@ -2341,16 +2357,16 @@ mod tests {
             {"modelId":"gemini-4-neon-high"},{"modelId":"gemini-4-neon-low"}
         ]});
         let mut picked = HashMap::from([("model".into(),"gemini-4-neon".into()),("effort".into(),"low".into())]);
-        assert_eq!(pending_writes(&[], &state, &picked, None, true)[0].0, Write::Model("gemini-4-neon-low".into()));
+        assert_eq!(pending_writes(&[], &state, &picked, None, true).unwrap()[0].0, Write::Model("gemini-4-neon-low".into()));
         picked.insert("effort".into(), "ultra".into());
-        assert!(pending_writes(&[], &state, &picked, None, true).is_empty());
+        assert!(pending_writes(&[], &state, &picked, None, true).unwrap().is_empty());
     }
 
     #[test]
     fn model_falls_back_to_set_model_without_a_model_config() {
         let state = json!({"availableModels": [{"modelId": "g1"}, {"modelId": "g2"}], "currentModelId": "g1"});
         let picked = HashMap::from([("model".to_string(), "g2".to_string())]);
-        let writes: Vec<_> = pending_writes(&[], &state, &picked, None, false).into_iter().map(|(w, _)| w).collect();
+        let writes: Vec<_> = pending_writes(&[], &state, &picked, None, false).unwrap().into_iter().map(|(w, _)| w).collect();
         assert_eq!(writes, [Write::Model("g2".into())]);
     }
 

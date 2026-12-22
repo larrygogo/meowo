@@ -552,7 +552,7 @@ impl ChatAdapter for AcpAdapter {
         super::session::forkable(sid)
     }
     fn prompt(&self, app: tauri::AppHandle, sid: i64, input: PromptInput) -> Result<(), String> {
-        super::session::prompt(app, sid, input.to_plain_text(), input.context)
+        super::session::prompt(app, sid, input.to_plain_text())
     }
     fn cancel(&self, sid: i64) -> Result<(), String> {
         super::session::cancel(sid)

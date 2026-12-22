@@ -39,6 +39,7 @@ node scripts/lead-p1/account-switch.mjs $probe $env:TEMP
 node scripts/lead-p1/engine-switch.mjs $probe $env:TEMP
 node scripts/lead-p1/engine-failure.mjs $probe $env:TEMP
 node scripts/lead-p1/acp-refuse.mjs $probe $env:TEMP
+node scripts/lead-p1/acp-refuse.mjs $probe $env:TEMP missing
 ~~~
 
 - account-switch 在官方登录与 API 账号之间来回切换，按请求里的凭据判断消息发给了谁，另开一条会话检查不受影响，并覆盖目标账号起不来和应用重启。

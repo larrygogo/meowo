@@ -56,7 +56,7 @@ await desktop(root,output,onModel,async ({ipc,page,shot,home,out,cwd})=>{
   await page.click('切换模型'); await sleep(900)
   await page.click('Claude Code','.model-agent-rail button'); await sleep(1500)
   await shot('01-menu')
-  await page.click('默认模型','.model-source-panel [role=menuitem]'); 
+  await page.click('默认模型','.model-source-panel [role=menuitem]')
   await poll(()=>row().provider==='claude' && row().status==='waiting','switched from menu',40000)
   await sleep(1200)
   await shot('02-switched')

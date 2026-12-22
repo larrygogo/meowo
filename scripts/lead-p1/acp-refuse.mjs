@@ -42,7 +42,7 @@ await desktop(root,output,onModel,async ({ipc,home,out,cwd})=>{
   await send('第一句 QX-1')
   await poll(()=>got('QX-1').length,'first',40000)
   await send('第二句 QX-2'); await send('第三句 QX-3')
-  await ipc('set_session_launch_selection',{sessionId:row().id,option:'model',choice:id('q-broken')})
+  await ipc('set_session_launch_selection',{sessionId:row().id,option:'model',choice:process.argv[4]==='missing'?'q-removed(openai)':id('q-broken')})
   held.resolve()
   const queue = ()=>ipc('prompt_queue_list',{sessionId:row().id})
   await poll(async()=>(await queue()).length===2 && row().status==='waiting','held back',40000)

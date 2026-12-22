@@ -583,11 +583,14 @@ pub(crate) fn commands(session_id: i64) -> Option<Vec<meowo_protocol::ipc::ChatC
 }
 
 pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, mut input: adapter::PromptInput) -> Result<(), String> {
+    // 另一个窗口可能同时换引擎或账号。拿到适配器到消息交出去之间，不能换掉底下的进程。
+    let _slot = crate::terminal::ContinueInChatSlot::take(session_id).ok_or("settings/source_busy")?;
+    let adapter = adapter::of(session_id).ok_or("对话界面会话已结束")?;
     failure::clear(session_id);
-    if !input.is_delegation() {
+    if !input.is_delegation() && adapter.kind() != adapter::Kind::Acp {
         input.context = handoff_context::for_prompt(session_id, &input.text);
     }
-    adapter::of(session_id).ok_or("对话界面会话已结束")?.prompt(app, session_id, input)
+    adapter.prompt(app, session_id, input)
 }
 
 pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
