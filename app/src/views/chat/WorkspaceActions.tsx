@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { openPathWith, revealPathInFileManager, workspaceEntry, type WorkspaceAction } from "../../api";
+import { busyProps } from "../../busyButton";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import { normalizePath } from "../../paths";
@@ -47,10 +48,10 @@ export function WorkspaceSelection({ cwd, rel, isDir = false, unavailable = fals
         {unavailable && <span>{t.chat.previewUnavailable}</span>}
       </div>
       <div className="workspace-selection-actions">
-        <button type="button" className="ns-btn" disabled={busy} onClick={() => void act(false)}>
+        <button type="button" className="ns-btn" {...busyProps(busy, () => void act(false))}>
           <Icon glyph={icExternal} size={14} />{run ? t.chat.fileRun : t.chat.fileOpen}
         </button>
-        <button type="button" className="ns-btn" disabled={busy} onClick={() => void act(true)}>
+        <button type="button" className="ns-btn" {...busyProps(busy, () => void act(true))}>
           <Icon glyph={icFolderOpen} size={14} />{t.chat.fileReveal}
         </button>
       </div>

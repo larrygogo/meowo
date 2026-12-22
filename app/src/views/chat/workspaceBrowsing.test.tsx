@@ -34,10 +34,20 @@ describe("工作区文件", () => {
     expect(preview.getByText("C:\\w\\dist")).toBeTruthy();
     expect(invoke).not.toHaveBeenCalledWith("read_file_text", expect.anything());
     expect(invoke).not.toHaveBeenCalledWith("open_path_with", expect.anything());
-    fireEvent.click(preview.getByRole("button", { name: "运行程序" }));
+    const run = preview.getByRole("button", { name: "运行程序" });
+    const reveal = preview.getByRole("button", { name: "在文件夹中显示" });
+    run.focus();
+    fireEvent.click(run);
     expect(invoke).toHaveBeenCalledWith("open_path_with", { cwd: "C:/w", rel: "dist/setup.exe", opener: "default" });
-    await waitFor(() => expect(preview.getByRole("button", { name: "在文件夹中显示" }).hasAttribute("disabled")).toBe(false));
-    fireEvent.click(preview.getByRole("button", { name: "在文件夹中显示" }));
+    expect(run.getAttribute("aria-disabled")).toBe("true");
+    expect(reveal.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(run);
+    fireEvent.click(run);
+    fireEvent.click(reveal);
+    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "open_path_with")).toHaveLength(1);
+    expect(invoke).not.toHaveBeenCalledWith("reveal_path_in_file_manager", expect.anything());
+    await waitFor(() => expect(reveal.hasAttribute("aria-disabled")).toBe(false));
+    fireEvent.click(reveal);
     expect(invoke).toHaveBeenCalledWith("reveal_path_in_file_manager", { cwd: "C:/w", rel: "dist/setup.exe" });
   });
 
