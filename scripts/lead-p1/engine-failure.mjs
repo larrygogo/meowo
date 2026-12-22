@@ -40,6 +40,8 @@ await desktop(root,output,onModel,async ({ipc,page,shot,home,out,cwd})=>{
   const good = configs.map(f=>readFileSync(f))
   for (const f of configs) writeFileSync(f,'这不是合法配置 = = [')
   const before = row()
+  // 其他窗口改过默认账号，退回仍应是这条对话原来用的那个。
+  await ipc('set_active_profile',{provider:'kimi',id:null})
   await assert.rejects(ipc('switch_session_engine',{sessionId:before.id,from:'kimi',provider:'codex',source:null,model:null}),/source_restored/)
   await idle()
   const after = row()
@@ -56,6 +58,7 @@ await desktop(root,output,onModel,async ({ipc,page,shot,home,out,cwd})=>{
   await page.click('切换模型'); await sleep(900)
   await page.click('Claude Code','.model-agent-rail button'); await sleep(1500)
   await shot('01-menu')
+  assert.ok(await page.eval(()=>[...document.querySelectorAll('.model-agent-rail img')].every(img=>img.naturalWidth>0)),'切换菜单的图标没载入')
   await page.click('默认模型','.model-source-panel [role=menuitem]')
   await poll(()=>row().provider==='claude' && row().status==='waiting','switched from menu',40000)
   await sleep(1200)

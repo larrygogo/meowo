@@ -9,7 +9,7 @@ import { dirname, extname, join, resolve, sep } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { verify } from './build.mjs'
 
-const mime = {'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.woff2':'font/woff2'}
+const mime = {'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.woff2':'font/woff2'}
 const json = (file, value) => writeFileSync(file, JSON.stringify(value, null, 2), {flag:'wx'})
 
 function environment(home, site, credentials) {

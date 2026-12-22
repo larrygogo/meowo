@@ -68,6 +68,23 @@ pub(crate) fn reopen_checked_chat(
     adopt: bool,
     intent: Option<&meowo_protocol::delegation::Delegation>,
 ) -> Result<(), String> {
+    reopen_with_history(app, broker, sid, adopt, intent, ChatHistory::Continue)
+}
+
+/// 切换和回退都已确定账号。其他窗口可能刚改过全局默认账号，不能用它替换这条会话的选择。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(super) fn reopen_after_switch(app: tauri::AppHandle, broker: crate::pty::PtyBroker, sid: i64) -> Result<(), String> {
+    reopen_with_history(app, broker, sid, false, None, ChatHistory::Exact)
+}
+
+fn reopen_with_history(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    sid: i64,
+    adopt: bool,
+    intent: Option<&meowo_protocol::delegation::Delegation>,
+    history: ChatHistory,
+) -> Result<(), String> {
     if crate::acp::is_active(sid) {
         return if intent.is_none() { Ok(()) } else { Err("delegation/locked".into()) };
     }
@@ -87,6 +104,9 @@ pub(crate) fn reopen_checked_chat(
     let provider = header.provider.clone();
     let agent = chat_agent_ready(&provider)?;
     ensure_session_profile_available(&provider, &header.cc_session_id)?;
+    if matches!(history, ChatHistory::Exact) && header.profile.as_deref().is_some_and(|id| !crate::profile::exists(&provider, id)) {
+        return Err("settings/model_source_unavailable".into());
+    }
     let dir = header
         .cwd
         .clone()
@@ -98,7 +118,7 @@ pub(crate) fn reopen_checked_chat(
     if selections.remove(CHAT_SESSION_MARKER).as_deref() != Some("chat") && !adopt {
         return Err("这条会话是在终端里开的，恢复也在终端里".into());
     }
-    let history = if pinned.is_some() || worker_guard.is_some() { ChatHistory::Worker } else { ChatHistory::Continue };
+    let history = if pinned.is_some() || worker_guard.is_some() { ChatHistory::Exact } else { history };
     let ChatLaunch { profile, stale_model, env, argv } =
         prepare_chat_launch(agent, &header, &dir, &mut selections, history)?;
     crate::acp::reopen(app, broker, sid, &provider, &argv, &header.cc_session_id, &dir, &env, &selections)?;
@@ -122,7 +142,8 @@ pub(crate) fn reopen_checked_chat(
 enum ChatHistory {
     Continue,
     Fresh,
-    Worker,
+    /// 由委派或切换流程指定了这条会话的账号和模型。
+    Exact,
 }
 
 struct ChatLaunch {
@@ -142,7 +163,7 @@ pub(super) fn launch_as_given(
     dir: &str,
     selections: &mut std::collections::HashMap<String, String>,
 ) -> Result<LaunchLine, String> {
-    let launch = prepare_chat_launch(agent, header, dir, selections, ChatHistory::Worker)?;
+    let launch = prepare_chat_launch(agent, header, dir, selections, ChatHistory::Exact)?;
     Ok((launch.env, launch.argv))
 }
 
@@ -156,7 +177,7 @@ fn prepare_chat_launch(
 ) -> Result<ChatLaunch, String> {
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     let profile = match history {
-        ChatHistory::Worker => header.profile.clone(),
+        ChatHistory::Exact => header.profile.clone(),
         _ if coordinator::marked(selections) => header.profile.clone(),
         // /clear 不读旧历史。不能因为找不到旧 transcript 又切回旧中转，也不该复制旧对话。
         ChatHistory::Fresh if agent.supports_cross_account_resume() => crate::model_sources::pending_profile(agent, selections)?,
@@ -167,7 +188,7 @@ fn prepare_chat_launch(
         let _ = history;
         header.profile.clone()
     };
-    let stale_model = if matches!(history, ChatHistory::Worker) { None } else {prepare_resume_model(
+    let stale_model = if matches!(history, ChatHistory::Exact) { None } else {prepare_resume_model(
         agent,
         header.profile.as_deref(),
         profile.as_deref(),

@@ -144,7 +144,7 @@ fn switch_blocking(
     stop_chat(sid)?;
 
     let reopen = || {
-        chat::reopen_as_chat(app.clone(), state.ptys.clone(), sid, false)?;
+        chat::reopen_after_switch(app.clone(), state.ptys.clone(), sid)?;
         crate::acp::is_active(sid).then_some(()).ok_or_else(|| CHANGED.to_string())
     };
     let result = switch_or_recover(

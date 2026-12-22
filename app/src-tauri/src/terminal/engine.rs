@@ -196,7 +196,7 @@ fn switch_blocking(
         Ok(at) => at,
         Err(error) => return source::switch_or_recover(
             || Err(error),
-            || chat::reopen_as_chat(app.clone(), state.ptys.clone(), sid, false),
+            || chat::reopen_after_switch(app.clone(), state.ptys.clone(), sid),
         ),
     };
     // 换下来的引擎看到了哪里：自己带着的前文还没用上，就停在它上一次看到的位置。
@@ -218,7 +218,7 @@ fn switch_blocking(
             if native != old.native_id {
                 store.restore_binding(sid, &native, &old, to.prior.as_ref(), crate::now_ms()).map_err(|e| e.to_string())?;
             }
-            chat::reopen_as_chat(app.clone(), state.ptys.clone(), sid, false)
+            chat::reopen_after_switch(app.clone(), state.ptys.clone(), sid)
         },
     );
     if result.is_ok() {
@@ -257,7 +257,7 @@ fn open(
         }
         let next = Binding { profile: to.profile.clone(), launch_args: Some(args), ..prior.clone() };
         store.switch_binding(sid, &old.native_id, &next, old.seen, crate::now_ms()).map_err(|e| e.to_string())?;
-        chat::reopen_as_chat(app.clone(), broker, sid, false)?;
+        chat::reopen_after_switch(app.clone(), broker, sid)?;
     } else {
         super::prepare_launch_profile(provider, to.profile.as_deref(), dir);
         let mut row = header.clone();
