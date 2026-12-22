@@ -2000,6 +2000,15 @@ impl Store {
         Ok(())
     }
 
+    /// 会话里换账号：账号和启动选择在同一笔事务里写，恢复时不会读到新账号配旧模型。
+    pub fn set_session_source(&self, session_id: i64, profile: Option<&str>, launch_args: &str, now_ms: i64) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        Self::set_profile_in(&tx, session_id, profile, now_ms)?;
+        tx.execute("UPDATE sessions SET launch_args = ?1 WHERE id = ?2", rusqlite::params![launch_args, session_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub(crate) fn set_profile_in(
         tx: &rusqlite::Transaction<'_>,
         session_id: i64,

@@ -30,11 +30,13 @@ fn reopen_chat_session_blocking(
     broker: crate::pty::PtyBroker,
     sid: i64,
 ) -> Result<(), String> {
+    // 正在换账号或换引擎：等那边开好，不能再起一个进程去接同一段对话。
+    let _slot = ContinueInChatSlot::take(sid).ok_or("settings/source_busy")?;
     reopen_as_chat(app, broker, sid, false)
 }
 
 /// 这家能不能开对话会话：声明了结构化协议、CLI 版本够。
-fn chat_agent_ready(provider: &str) -> Result<&'static dyn meowo_agent::AgentPlugin, String> {
+pub(super) fn chat_agent_ready(provider: &str) -> Result<&'static dyn meowo_agent::AgentPlugin, String> {
     let agent = meowo_agent::resolve(Some(provider)).ok_or("未知 agent")?;
     if agent.chat_protocol().is_none() {
         return Err(format!("{} 没有对话界面", agent.display_name()));
@@ -143,7 +145,7 @@ fn prepare_chat_launch(
         ChatHistory::Worker => header.profile.clone(),
         _ if coordinator::marked(selections) => header.profile.clone(),
         // /clear 不读旧历史。不能因为找不到旧 transcript 又切回旧中转，也不该复制旧对话。
-        ChatHistory::Fresh if agent.supports_cross_account_resume() => crate::profile::active_id(&header.provider),
+        ChatHistory::Fresh if agent.supports_cross_account_resume() => crate::model_sources::pending_profile(agent, selections)?,
         _ => prepare_session_for_active_profile(&header.provider, &header.cc_session_id)?,
     };
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -169,7 +171,7 @@ fn prepare_chat_launch(
         Some(std::path::Path::new(dir)),
         false,
     ));
-    let argv = crate::profile::argv_of(agent.id(), profile.as_deref(), argv);
+    let argv = crate::model_sources::launch_argv(agent, profile.as_deref(), selections, argv)?;
     Ok(ChatLaunch { profile, stale_model, env, argv })
 }
 
@@ -199,10 +201,10 @@ static CONTINUING_IN_CHAT: std::sync::LazyLock<std::sync::Mutex<std::collections
     std::sync::LazyLock::new(Default::default);
 
 /// 占住一个会话的「在对话中继续」，离开作用域（成功、出错、panic）时放开。已被占住返回 None。
-struct ContinueInChatSlot(i64);
+pub(super) struct ContinueInChatSlot(i64);
 
 impl ContinueInChatSlot {
-    fn take(sid: i64) -> Option<Self> {
+    pub(super) fn take(sid: i64) -> Option<Self> {
         let mut busy = CONTINUING_IN_CHAT.lock().unwrap_or_else(|e| e.into_inner());
         // 用 then（闭包）而不是 then_some：后者先把 Self 造出来，占不到时它在持锁状态下被丢弃，Drop 再拿同一把锁
         // 就死锁了，还会把别人占着的记录删掉。

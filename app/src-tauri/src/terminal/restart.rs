@@ -434,7 +434,9 @@ fn prepare_resume_launch(
     // 参数与 env 同一个账号：API 账号的中转参数（Codex 的 `-c model_provider=…`）只能走 argv，
     // 漏了它恢复后就落到账号目录里没登录的默认 provider 上。
     let resume = match meowo_agent::resolve(Some(provider)) {
-        Some(agent) => crate::profile::argv_of(agent.id(), target_profile.as_deref(), resume),
+        Some(agent) => crate::model_sources::launch_argv(
+            agent, target_profile.as_deref(), &crate::session_settings::stored_selections_of(sid), resume,
+        )?,
         None => resume,
     };
     Ok(ResumeLaunch {

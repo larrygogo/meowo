@@ -169,6 +169,9 @@ pub(crate) fn check_launch_key(store: &meowo_store::Store, sid: i64, option: &st
     if option == crate::terminal::CHAT_SESSION_MARKER {
         return crate::delegation::reject_replacement(store, sid);
     }
+    if option == crate::model_sources::PIN {
+        return Err("settings/unsupported".into());
+    }
     if option != "effort" {
         crate::delegation::check_session_change(store, sid)?;
     }
@@ -195,7 +198,17 @@ pub(crate) async fn session_launch_selections(
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_archived, is_safe_id};
+    use super::{apply_archived, check_launch_key, is_safe_id};
+
+    /// 账号标记只由换账号的流程写。能从普通启动选项改的话，手机页就能让会话换到别的账号上。
+    #[test]
+    fn account_marker_cannot_be_set_as_a_launch_option() {
+        let store = meowo_store::Store::open_in_memory().unwrap();
+        let project = store.upsert_project_by_root("C:/p", "p", 1).unwrap();
+        let (sid, _) = store.start_session(project, "s", 2).unwrap();
+        assert!(check_launch_key(&store, sid, crate::model_sources::PIN).is_err());
+        assert!(check_launch_key(&store, sid, "model").is_ok());
+    }
 
     /// 目录已删的会话不能放回进行中（修复前会照常放回去，点开只有一个注定失败的「恢复会话」）；
     /// 目录还在的照常放回。标记完成不受目录影响。
