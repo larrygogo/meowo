@@ -52,7 +52,7 @@ function instrument(lib) {
   for (const cmd of allowed) assert.ok(registered.includes(cmd + ','), 'unregistered ' + cmd)
   assert.ok(!registered.includes('delegation_start,'))
   // 只有并发冲突和未绑定中断测试可走这个入口。测试命令不接受写权限。
-  allowed.push('probe_reserved_dispatch')
+  allowed.push('probe_reserved_dispatch', 'confirm::confirm_dialog')
   const host = read(local('host.rs')).replace('// APP_STATE', lib.slice(state, handler))
     .replace('// HANDLERS', '.invoke_handler(tauri::generate_handler![' + allowed.join(', ') + '])')
   return '#![allow(dead_code, unused_imports)]\n' + lib.slice(0, start) + host + lib.slice(end)
@@ -91,6 +91,14 @@ export async function build(previous) {
     const source = join(src, file)
     if (key.endsWith('.rs') || key.endsWith('.sql')) product.update(key).update(readFileSync(source))
     if (key === 'src/lib.rs') return put(file, instrument(read(source)))
+    if (key === 'src/confirm.rs') {
+      // 确认框是独立的原生小窗，弹出来会抢用户的焦点。改为把文案记进宿主日志并当作同意。
+      const confirm = read(source)
+      const body = confirm.indexOf('{\n', confirm.indexOf(') -> Result<bool, String>', confirm.indexOf('fn confirm_dialog(')))
+      assert.ok(body > 0)
+      return put(file, '#![allow(unreachable_code, unused_variables)]\n' + confirm.slice(0, body + 2)
+        + '    println!("CONFIRM {title} | {message}");\n    return Ok(true);\n' + confirm.slice(body + 2))
+    }
     if (key === 'src/window.rs') {
       // 新建会话仍由产品 emit 切换会话，只禁止把测试用的隐藏窗口拉到前台。
       const window = read(source)

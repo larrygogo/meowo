@@ -132,13 +132,16 @@ struct ChatLaunch {
     argv: Vec<String>,
 }
 
+/// 启动进程要的环境变量和参数。
+pub(super) type LaunchLine = (Vec<(String, String)>, Vec<String>);
+
 /// 按会话头里写明的账号拼启动参数，不看全局活跃账号、不同步历史（换引擎新建原生会话用）。
 pub(super) fn launch_as_given(
     agent: &'static dyn meowo_agent::AgentPlugin,
     header: &meowo_store::store::SessionHeader,
     dir: &str,
     selections: &mut std::collections::HashMap<String, String>,
-) -> Result<(Vec<(String, String)>, Vec<String>), String> {
+) -> Result<LaunchLine, String> {
     let launch = prepare_chat_launch(agent, header, dir, selections, ChatHistory::Worker)?;
     Ok((launch.env, launch.argv))
 }

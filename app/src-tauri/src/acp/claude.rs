@@ -344,6 +344,7 @@ pub(crate) fn launch_args(
 
 /// 拉起 claude、建会话行、握手，返回 sessions 表的行 id。`argv` 是终端会话本来要用的 argv（程序 +
 /// 用户启动参数 + 启动选项 + 中转），宿主去掉它占用的参数后沿用其余的（模型、`--add-dir` 等）。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn start(
     app: tauri::AppHandle,
     broker: crate::pty::PtyBroker,

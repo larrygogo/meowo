@@ -83,6 +83,7 @@ export function useModelSources(switcher: ModelSwitcher | undefined, items: Mode
   const rows: SourceRows[] = [];
   for (const agent of visible) {
     const sources = catalog[agent.id] ?? [];
+    const before = rows.length;
     const own = agent.id === current;
     const chosen = own ? switcher?.chosen : undefined;
     const from = own && sessionId !== undefined ? sources.find((s) => s.current) : undefined;
@@ -118,6 +119,10 @@ export function useModelSources(switcher: ModelSwitcher | undefined, items: Mode
           },
         });
       }
+    }
+    // 读不出登录身份或模型清单的 Agent 也可能正常可用：给「默认模型」，用它当前的账号切过去。
+    if (!own && sessionId !== undefined && catalog[agent.id] !== undefined && rows.length === before) {
+      rows.push({ id: "provider:" + agent.id, label: t.chat.switchProviderDefaultModel, group: agent.display_name });
     }
   }
   return {

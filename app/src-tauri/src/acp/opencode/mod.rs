@@ -313,6 +313,7 @@ fn register(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn start(
     app: tauri::AppHandle,
     broker: crate::pty::PtyBroker,

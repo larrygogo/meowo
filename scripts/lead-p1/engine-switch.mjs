@@ -1,6 +1,6 @@
 // 在原对话里换引擎：Codex → Claude Code → Kimi Code → Codex。真实产品窗口与真实 CLI，模型接口由本机合成。
 import assert from 'node:assert/strict'
-import { appendFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -101,8 +101,7 @@ await desktop(root,output,onModel,async ({ipc,page,shot,home,out,cwd,reboot})=>{
   assert.equal(back.count.QX1,1,'已经看过的内容又带了一遍')
   for (const mark of ['QX2','QX3','QX5','QX6']) assert.ok(back.count[mark],mark+' 没有补给 Codex')
 
-  // 目标起不来：退回 Codex 原线程，照常能用。
-  writeFileSync(join(home,'.meowo/profiles/claude/probe/settings.json'),'{}')
+  // 旧菜单、不存在的账号：动手前就拒绝，什么都不变。起不来再退回的情况见 engine-failure.mjs。
   const before = row()
   await assert.rejects(ipc('switch_session_engine',{sessionId:row().id,from:'claude',provider:'kimi',source:null,model:null}),/session_gone/)
   await assert.rejects(ipc('switch_session_engine',{sessionId:row().id,from:'codex',provider:'claude',source:{id:'gone',relay:true},model:'x'}),/model_source_unavailable/)

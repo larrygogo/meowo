@@ -597,6 +597,7 @@ fn register(
 }
 
 /// 拉起 ACP 子进程、握手、建会话，返回 sessions 表的行 id。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn start(
     app: tauri::AppHandle,
     broker: crate::pty::PtyBroker,
