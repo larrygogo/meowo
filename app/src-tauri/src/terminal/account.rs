@@ -107,6 +107,7 @@ fn sync_session_files(
     source: &std::path::Path,
     target_root: &std::path::Path,
     session_id: &str,
+    prefix_bytes: Option<u64>,
 ) -> Result<(), String> {
     // 数据根按插件声明的层数上溯（claude 3 / codex 5 / kimi 6，各自的实测出处在插件里）。
     let source_root = source
@@ -138,7 +139,14 @@ fn sync_session_files(
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
-        if !target_up_to_date(source, &target) {
+        if spec.append_only_history || prefix_bytes.is_some() {
+            // 同一父线程被分叉引用后，目标可能只保留到分叉点。原线程本身切号也要做前缀核对。
+            let end = match prefix_bytes {
+                Some(end) => end,
+                None => source.metadata().map_err(|_| "session/incomplete-history")?.len(),
+            };
+            sync_fork_prefix(source, &target, end).map_err(|_| "session/incomplete-history")?;
+        } else if !target_up_to_date(source, &target) {
             std::fs::copy(source, &target).map_err(|error| format!("同步会话失败：{error}"))?;
         }
     } else {
@@ -171,6 +179,60 @@ fn sync_session_files(
             &subagents,
             &target.parent().unwrap_or(target_root).join(session_id),
         )?;
+    }
+    Ok(())
+}
+
+/// 分叉时记录的边界在复制前后都有效。源文件可能仍在追加，不能先看长度再整份复制。
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn sync_fork_prefix(source: &std::path::Path, target: &std::path::Path, end: u64) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind, Read, Seek};
+    let mut input = std::fs::File::open(source)?;
+    let meta = input.metadata()?;
+    if end == 0 || meta.len() < end {
+        return Err(Error::from(ErrorKind::UnexpectedEof));
+    }
+    // 已有的内容只能原样保留或补长。切回原账号时，短副本即使时间较新也绝不能截断原件。
+    let previous = match std::fs::File::open(target) {
+        Ok(mut existing) => {
+            existing.try_lock()?;
+            let len = existing.metadata()?.len();
+            let mut remaining = len.min(end);
+            let (mut a, mut b) = ([0u8; 8192], [0u8; 8192]);
+            while remaining > 0 {
+                let n = remaining.min(a.len() as u64) as usize;
+                input.read_exact(&mut a[..n])?;
+                existing.read_exact(&mut b[..n])?;
+                if a[..n] != b[..n] {
+                    return Err(Error::from(ErrorKind::InvalidData));
+                }
+                remaining -= n as u64;
+            }
+            if len >= end {
+                return Ok(());
+            }
+            input.rewind()?;
+            Some((existing, len))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let parent = target.parent().ok_or(ErrorKind::InvalidInput)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    if std::io::copy(&mut input.take(end), &mut tmp)? != end {
+        return Err(Error::from(ErrorKind::UnexpectedEof));
+    }
+    // 不能让刚复制的前缀在跨账号扫描时因写入时间较新而压过完整记录。
+    tmp.as_file().set_modified(meta.modified()?)?;
+    if let Some((existing, len)) = previous {
+        if existing.metadata()?.len() != len || target.metadata()?.len() != len {
+            return Err(Error::from(ErrorKind::InvalidData));
+        }
+        // Windows 上打开的目标句柄会让替换返回 ERROR_ACCESS_DENIED。
+        drop(existing);
+        tmp.persist(target).map_err(|err| err.error)?;
+    } else {
+        tmp.persist_noclobber(target).map_err(|err| err.error)?;
     }
     Ok(())
 }
@@ -267,7 +329,7 @@ pub(super) fn prepare_from_profile(
     let target_root = crate::profile::data_dir(provider, target_profile.as_deref())
         .ok_or("无法定位当前账号目录")?;
     for source in files {
-        sync_session_files(spec, &source, &target_root, session_id)?;
+        sync_session_files(spec, &source.path, &target_root, session_id, source.prefix_bytes)?;
     }
     Ok(target_profile)
 }
@@ -328,7 +390,7 @@ fn filter_resume_model(
 
 #[cfg(all(test, any(target_os = "windows", target_os = "macos")))]
 mod cross_account_resume_tests {
-    use super::sync_session_files;
+    use super::{sync_fork_prefix, sync_session_files};
 
     #[test]
     fn relay_review_switch_account_accepts_qualified_and_grouped_models() {
@@ -446,7 +508,7 @@ mod cross_account_resume_tests {
         std::fs::write(subagent.join("agent.jsonl"), "child").unwrap();
         std::fs::write(source_root.join(".credentials.json"), "secret").unwrap();
 
-        sync_session_files(claude_spec(), &transcript, &target_root, session).unwrap();
+        sync_session_files(claude_spec(), &transcript, &target_root, session, None).unwrap();
 
         assert_eq!(
             std::fs::read_to_string(
@@ -501,9 +563,97 @@ mod cross_account_resume_tests {
         assert!(ok);
         let via_profile = profile_root.join("projects").join("p").join(format!("{session}.jsonl"));
 
-        sync_session_files(claude_spec(), &via_profile, &default_root, session).unwrap();
+        sync_session_files(claude_spec(), &via_profile, &default_root, session, None).unwrap();
         assert_eq!(std::fs::read_to_string(&transcript).unwrap(), "conversation");
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn codex_handoff_does_not_copy_messages_after_a_fork() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("source");
+        let target = temp.path().join("target");
+        let day = "sessions/2026/12/22";
+        let prior = "rollout-2026-12-22T01-23-45-original.jsonl";
+        let child = "rollout-2026-12-22T01-25-45-relay.jsonl";
+        let parent_path = home.join(day).join(prior);
+        let target_parent = target.join(day).join(prior);
+        std::fs::create_dir_all(home.join(day)).unwrap();
+        let shared = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"original\"}}\n";
+        let meta = serde_json::json!({"type":"session_meta","payload":{
+            "id":"relay", "forked_from_id":"original",
+            "history_base":{"thread_id":"original","end_byte_offset":shared.len()}
+        }});
+        std::fs::write(&parent_path, format!("{shared}private\n")).unwrap();
+        std::fs::write(home.join(day).join(child), format!("{meta}\n")).unwrap();
+        let transcript = meowo_agent::by_id("codex").unwrap().telemetry().unwrap().transcript().unwrap();
+        let files = transcript.resume_files(Some(&home), "relay").unwrap();
+        assert_eq!(files.len(), 2);
+        let transfer = || {
+            for source in &files {
+                sync_session_files(spec_of("codex"), &source.path, &target, "relay", source.prefix_bytes)?;
+            }
+            Ok::<_, String>(())
+        };
+        transfer().unwrap();
+        assert_eq!(std::fs::read_to_string(&target_parent).unwrap(), shared);
+        assert_eq!(std::fs::read_to_string(target.join(day).join(child)).unwrap(), format!("{meta}\n"));
+        // 选好文件后原会话仍可能追加；目标账号也可能已经有自己的续写。
+        std::fs::write(&parent_path, format!("{shared}private\nlater\n")).unwrap();
+        std::fs::write(&target_parent, format!("{shared}local\n")).unwrap();
+        transfer().unwrap();
+        assert_eq!(std::fs::read_to_string(&target_parent).unwrap(), format!("{shared}local\n"));
+        std::fs::write(&target_parent, "different\n").unwrap();
+        assert_eq!(transfer().unwrap_err(), "session/incomplete-history");
+        assert_eq!(std::fs::read_to_string(&target_parent).unwrap(), "different\n");
+        let missing = temp.path().join("missing.jsonl");
+        std::fs::write(&parent_path, "short\n").unwrap();
+        assert!(sync_fork_prefix(&parent_path, &missing, shared.len() as u64).is_err());
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn codex_short_fork_never_truncates_the_original_on_return() {
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("a");
+        let b = tmp.path().join("b");
+        let file = "sessions/2026/12/22/rollout-2026-12-22T01-23-45-original.jsonl";
+        let (original, copy) = (a.join(file), b.join(file));
+        fs::create_dir_all(original.parent().unwrap()).unwrap();
+        let full = "one\ntwo\nprivate\n";
+        fs::write(&original, full).unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(90);
+        fs::File::options().write(true).open(&original).unwrap().set_modified(old).unwrap();
+        let send = |end| sync_session_files(spec_of("codex"), &original, &b, "original", end);
+        send(Some(4)).unwrap();
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "one\n");
+        // 即便短副本因文件同步工具而获得了更新的时间戳，也不能拿它覆盖原件。
+        fs::write(&copy, "one\n").unwrap();
+        sync_session_files(spec_of("codex"), &copy, &a, "original", None).unwrap();
+        assert_eq!(fs::read_to_string(&original).unwrap(), full);
+        send(None).unwrap();
+        assert_eq!(fs::read_to_string(&copy).unwrap(), full);
+        fs::write(&copy, "one\nlocal\n").unwrap();
+        assert_eq!(send(None).unwrap_err(), "session/incomplete-history");
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "one\nlocal\n");
+    }
+
+    #[test]
+    fn codex_later_fork_extends_only_a_matching_prefix() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("source");
+        let dst = tmp.path().join("target");
+        std::fs::write(&src, "one\ntwo\nprivate\n").unwrap();
+        sync_fork_prefix(&src, &dst, 4).unwrap();
+        sync_fork_prefix(&src, &dst, 8).unwrap();
+        assert_eq!(std::fs::read_to_string(&dst).unwrap(), "one\ntwo\n");
+        sync_fork_prefix(&src, &dst, 4).unwrap();
+        assert!(sync_fork_prefix(&src, &dst, 99).is_err());
+        assert_eq!(std::fs::read_to_string(&dst).unwrap(), "one\ntwo\n");
+        std::fs::write(&dst, "one\nNEW\n").unwrap();
+        assert!(sync_fork_prefix(&src, &dst, 8).is_err());
+        assert_eq!(std::fs::read_to_string(&dst).unwrap(), "one\nNEW\n");
     }
 
     /// codex 的会话正文埋在**日期分层**下、文件名还带 `rollout-<时刻>-` 前缀：证明搬运
@@ -523,7 +673,7 @@ mod cross_account_resume_tests {
         std::fs::write(source_root.join("history.jsonl"), "别家的历史").unwrap();
         std::fs::write(source_root.join("thread_history_1.sqlite"), "投影").unwrap();
 
-        sync_session_files(spec_of("codex"), &transcript, &target_root, session).unwrap();
+        sync_session_files(spec_of("codex"), &transcript, &target_root, session, None).unwrap();
 
         assert_eq!(
             std::fs::read_to_string(target_root.join(&relative)).unwrap(),
@@ -558,7 +708,7 @@ mod cross_account_resume_tests {
         std::fs::write(source_root.join("credentials/kimi-code.json"), "secret").unwrap();
         std::fs::write(source_root.join("session_index.jsonl"), "别家的账本").unwrap();
 
-        sync_session_files(spec_of("kimi"), &transcript, &target_root, session).unwrap();
+        sync_session_files(spec_of("kimi"), &transcript, &target_root, session, None).unwrap();
 
         let moved = target_root.join(&session_rel);
         assert_eq!(

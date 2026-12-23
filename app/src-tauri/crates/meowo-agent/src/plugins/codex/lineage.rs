@@ -12,6 +12,7 @@
 //! 增长时原地追加；链变了（又回溯一次）换一代文件名，宿主按「路径变了」重置前端。没有
 //! history_base 的会话（绝大多数）直接返回原文件，零开销。
 
+use crate::transcript::ResumeFile;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -182,12 +183,16 @@ fn parent_chain(current: &Path) -> Option<Vec<(PathBuf, u64)>> {
 
 /// 0.179 实测，分叉只记 history_base，少一个父段就会报 missing source rollout。
 /// 交给 Codex 的必须是按原路径保存的各段，供对话页读取的拼接缓存无法用来恢复。
-pub(super) fn resume_files(current: &Path) -> Result<Vec<PathBuf>, String> {
+pub(super) fn resume_files(current: &Path, thread_id: &str) -> Result<Vec<ResumeFile>, String> {
     let parents = parent_chain(current).ok_or("session/incomplete-history")?;
     Ok(parents
         .into_iter()
-        .map(|(path, _)| path)
-        .chain([current.to_path_buf()])
+        .map(|(path, end)| ResumeFile {
+            // 原线程在分叉后还会继续写，交接时只带走子线程引用的历史。
+            prefix_bytes: (!belongs_to(&path, thread_id)).then_some(end),
+            path,
+        })
+        .chain([ResumeFile { path: current.to_path_buf(), prefix_bytes: None }])
         .collect())
 }
 
@@ -303,11 +308,15 @@ mod tests {
         link(&child, "root", 3);
         link(&latest, "child", child.metadata().unwrap().len());
         assert_eq!(
-            resume_files(&latest).unwrap(),
-            [&root, &child, &latest].map(PathBuf::from)
+            resume_files(&latest, "child").unwrap(),
+            [
+                ResumeFile { path: root.clone(), prefix_bytes: Some(3) },
+                ResumeFile { path: child, prefix_bytes: None },
+                ResumeFile { path: latest.clone(), prefix_bytes: None },
+            ]
         );
         std::fs::remove_file(root).unwrap();
-        assert!(resume_files(&latest).is_err());
+        assert!(resume_files(&latest, "child").is_err());
         let _ = std::fs::remove_dir_all(home);
     }
 
