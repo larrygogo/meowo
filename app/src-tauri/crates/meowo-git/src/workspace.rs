@@ -57,13 +57,10 @@ pub fn grant_dirs(cwd: Option<&str>) -> Vec<PathBuf> {
     grant_dirs_at(&root(), cwd)
 }
 
-fn grant_dirs_at(root: &Path, cwd: Option<&str>) -> Vec<PathBuf> {
-    let Some(cwd) = cwd.map(str::trim).filter(|c| !c.is_empty()) else {
-        return Vec::new();
-    };
-    let Some(manifest) = meowo_protocol::workspace::read_manifest(root, Path::new(cwd)) else {
-        return Vec::new();
-    };
+/// 只读解析工作区当前合法的实体目录（不含刷新说明文件的副作用，供远程文件浏览鉴权等只读路径使用）。
+fn resolve_grant_dirs(root: &Path, cwd: Option<&str>) -> Option<(Manifest, Vec<PathBuf>)> {
+    let cwd = cwd.map(str::trim).filter(|c| !c.is_empty())?;
+    let manifest = meowo_protocol::workspace::read_manifest(root, Path::new(cwd))?;
     // 启动时按建立时的同一套规则复核：登记文件万一被改（手动、或别的程序），越界的目录也不交出去、不预写信任。
     let dirs: Vec<_> = manifest
         .dirs
@@ -71,7 +68,17 @@ fn grant_dirs_at(root: &Path, cwd: Option<&str>) -> Vec<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.is_dir() && dir_rule(p, root).is_ok())
         .collect();
-    shared_rules::refresh(root, Path::new(cwd), &manifest, &dirs);
+    Some((manifest, dirs))
+}
+
+fn grant_dirs_at(root: &Path, cwd: Option<&str>) -> Vec<PathBuf> {
+    let Some(cwd_str) = cwd.map(str::trim).filter(|c| !c.is_empty()) else {
+        return Vec::new();
+    };
+    let Some((manifest, dirs)) = resolve_grant_dirs(root, Some(cwd_str)) else {
+        return Vec::new();
+    };
+    shared_rules::refresh(root, Path::new(cwd_str), &manifest, &dirs);
     dirs
 }
 
@@ -125,9 +132,9 @@ pub fn authorize_file_root_at(
     }
     let anchored = |anchor: &Path| safe(anchor) && within(anchor);
     if anchored(&session)
-        || grant_dirs_at(root, Some(session_cwd))
-            .iter()
-            .any(|dir| std::fs::canonicalize(dir).is_ok_and(|granted| anchored(&granted)))
+        || resolve_grant_dirs(root, Some(session_cwd))
+            .is_some_and(|(_, dirs)| dirs.iter()
+            .any(|dir| std::fs::canonicalize(dir).is_ok_and(|granted| anchored(&granted))))
         || related()
             .iter()
             .any(|dir| std::fs::canonicalize(dir).is_ok_and(|repo| anchored(&repo)))
@@ -394,7 +401,9 @@ pub fn update_in(root: &Path, hub: &str, name: &str, dirs: &[String]) -> Result<
     let dirs = clean_dirs(dirs, root, &old.dirs)?;
     check_unique(root, &name, Some(&hub_path))?;
     if matches!(shared_rules::status(root, &hub_path), "edited" | "unknown")
-        || ["CLAUDE.md", "GEMINI.md"].iter().any(|file| std::fs::read_to_string(hub_path.join(file)).as_deref().ok() != Some("@AGENTS.md\n"))
+        || ["CLAUDE.md", "GEMINI.md"].iter().any(|file| {
+            !matches!(std::fs::read_to_string(hub_path.join(file)).as_deref(), Ok("@AGENTS.md\n" | "@AGENTS.md\r\n"))
+        })
     {
         return Err("workspace/instructions_changed".into());
     }
@@ -475,6 +484,103 @@ mod tests {
         dir
     }
 
+
+    #[test]
+    fn shared_rules_survive_first_save_and_windows_line_endings() {
+        let base = tmp("rules-crlf");
+        let root = base.join("fresh").join("workspaces");
+        let project = base.join("front");
+        std::fs::create_dir_all(&project).unwrap();
+        let path = project.to_string_lossy().into_owned();
+        let rules = serde_json::from_value(serde_json::json!({
+            "global": "one\r\ntwo", "projects": {(path.clone()): "project-only"}
+        })).unwrap();
+        shared_rules::save(&root, &Default::default(), &rules).unwrap();
+        let single = create_in(&root, "single", std::slice::from_ref(&path), 1000).unwrap();
+        let hub = Path::new(&single.hub);
+        let file = hub.join("AGENTS.md");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let crlf = text.replace("\r\n", "\n").replace('\n', "\r\n");
+        std::fs::write(&file, &crlf).unwrap();
+        assert_eq!(shared_rules::status(&root, hub), "current");
+        std::fs::write(&file, crlf.replace("project-only", "manual")).unwrap();
+        assert_eq!(shared_rules::status(&root, hub), "edited");
+        assert!(update_in(&root, &single.hub, "renamed", &[path]).is_err());
+        assert!(std::fs::read_to_string(file).unwrap().contains("manual"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shared_rules_match_windows_paths_without_reapplying_hub_rules() {
+        let base = tmp("rules-path");
+        let root = base.join("workspaces");
+        let project = base.join("front");
+        let path = project.to_string_lossy().into_owned();
+        let rules = serde_json::from_value(serde_json::json!({
+            "global":"global", "projects":{(path):"project-only"}
+        })).unwrap();
+        shared_rules::save(&root, &Default::default(), &rules).unwrap();
+        let variant = |path: &Path| PathBuf::from(path.to_string_lossy().replace('\\', "/").to_uppercase() + "/");
+        assert!(shared_rules::direct(&root, &variant(&project)).contains("project-only"));
+        assert!(shared_rules::direct(&root, &variant(&root.join("hub"))).is_empty());
+        assert_eq!(shared_rules::direct(&root, &variant(&base.join("workspaces-2"))).trim(), "## Global rules\nglobal");
+    }
+
+    #[test]
+    fn shared_rules_keep_notes_between_title_and_project_list() {
+        let base = tmp("rules-manual");
+        let root = base.join("workspaces");
+        let project = base.join("front");
+        std::fs::create_dir_all(&project).unwrap();
+        let path = project.to_string_lossy().into_owned();
+        let ws = create_in(&root, "single", &[path], 1000).unwrap();
+        let hub = Path::new(&ws.hub);
+        let file = hub.join("AGENTS.md");
+        let original = std::fs::read_to_string(&file).unwrap();
+        for note in ["本地说明", "你正在喵呜（Meowo）中工作。\n本地说明"] {
+            let custom = original.replacen("This folder", &format!("{note}\n\nThis folder"), 1);
+            for text in [custom.clone(), custom.replace('\n', "\r\n")] {
+                std::fs::write(&file, &text).unwrap();
+                grant_dirs_at(&root, Some(&ws.hub));
+                assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+                assert_eq!(shared_rules::status(&root, hub), "edited");
+            }
+        }
+    }
+
+    #[test]
+    fn shared_rules_accept_only_unmodified_crlf_includes() {
+        let base = tmp("rules-includes");
+        let root = base.join("workspaces");
+        let project = base.join("front");
+        std::fs::create_dir_all(&project).unwrap();
+        let dirs = [project.to_string_lossy().into_owned()];
+        let ws = create_in(&root, "single", &dirs, 1000).unwrap();
+        let hub = Path::new(&ws.hub);
+        for name in ["CLAUDE.md", "GEMINI.md"] {
+            std::fs::write(hub.join(name), "@AGENTS.md\r\n").unwrap();
+        }
+        update_in(&root, &ws.hub, "renamed", &dirs).unwrap();
+        std::fs::write(hub.join("GEMINI.md"), "@AGENTS.md\r\nmanual\r\n").unwrap();
+        assert!(update_in(&root, &ws.hub, "blocked", &dirs).is_err());
+    }
+
+    #[test]
+    fn file_authorization_does_not_refresh_pending_instructions() {
+        let base = tmp("rules-read-only");
+        let root = base.join("data").join("workspaces");
+        let project = base.join("front");
+        std::fs::create_dir_all(&project).unwrap();
+        let path = project.to_string_lossy().into_owned();
+        let ws = create_in(&root, "single", std::slice::from_ref(&path), 1000).unwrap();
+        let hub = Path::new(&ws.hub);
+        let rules = serde_json::from_value(serde_json::json!({"global":"new"})).unwrap();
+        shared_rules::save(&root, &Default::default(), &rules).unwrap();
+        authorize_file_root_at(&root, &ws.hub, &path, Vec::new).unwrap();
+        assert_eq!(shared_rules::status(&root, hub), "pending");
+        grant_dirs_at(&root, Some(&ws.hub));
+        assert_eq!(shared_rules::status(&root, hub), "current");
+    }
 
     #[test]
     fn shared_rules_refresh_and_isolate_projects() {

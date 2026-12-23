@@ -6,22 +6,36 @@ pub(crate) use meowo_git::workspace::*;
 use meowo_protocol::workspace::WorkspaceDto;
 
 #[tauri::command]
-pub(crate) async fn shared_rules_status() -> std::collections::BTreeMap<String, String> {
-    let root = root();
-    list_in(&root).into_iter().map(|workspace| {
-        let status = shared_rules::status(&root, std::path::Path::new(&workspace.hub));
-        (workspace.hub, status.to_owned())
-    }).collect()
+pub(crate) async fn shared_rules_status() -> Result<std::collections::BTreeMap<String, String>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let root = root();
+        list_in(&root)
+            .into_iter()
+            .map(|workspace| {
+                let status = shared_rules::status(&root, std::path::Path::new(&workspace.hub));
+                (workspace.hub, status.to_owned())
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub(crate) async fn shared_rules_load() -> Result<shared_rules::Rules, String> {
-    shared_rules::load(&root())
+    tauri::async_runtime::spawn_blocking(|| shared_rules::load(&root()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub(crate) async fn shared_rules_save(previous: shared_rules::Rules, next: shared_rules::Rules) -> Result<(), String> {
-    shared_rules::save(&root(), &previous, &next)
+pub(crate) async fn shared_rules_save(
+    previous: shared_rules::Rules,
+    next: shared_rules::Rules,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || shared_rules::save(&root(), &previous, &next))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
