@@ -763,10 +763,11 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         assert_eq!(store.user_version().unwrap(), Store::CURRENT_USER_VERSION);
 
+        let workspace = if cfg!(windows) { "C:/work/meowo" } else { "/work/meowo" };
         let a = store
             .create_item(
                 NewItemInput {
-                    workspace_cwd: "C:/work/meowo".into(),
+                    workspace_cwd: workspace.into(),
                     title: "修复手机页滑动跳动".into(),
                     note: "快速滑动时会回弹".into(),
                     attachments: vec![ItemAttachment {
@@ -875,7 +876,12 @@ mod tests {
             .unwrap();
         assert!(finished.done);
         assert_eq!(finished.conclusion, "已修复并验证");
-        assert_eq!(store.list_items(Some("c:\\work\\meowo\\"), false).unwrap().len(), 0);
-        assert_eq!(store.list_items(Some("c:\\work\\meowo\\"), true).unwrap().len(), 1);
+        // 工作区键只有 Windows 折叠大小写。其他平台仍应匹配末尾带斜杠的同名目录。
+        let query = if cfg!(windows) { "c:\\work\\meowo\\" } else { "/work/meowo/" };
+        assert!(store.list_items(Some(query), false).unwrap().is_empty());
+        assert_eq!(store.list_items(Some(query), true).unwrap().len(), 1);
+        let other_case = workspace.replace("meowo", "Meowo");
+        let matches = store.list_items(Some(&other_case), true).unwrap();
+        assert_eq!(matches.len(), usize::from(cfg!(windows)));
     }
 }
