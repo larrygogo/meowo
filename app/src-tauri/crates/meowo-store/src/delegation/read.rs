@@ -343,28 +343,33 @@ impl Store {
 
     /// 交接日志与任务在不同的库。恢复未确认的交接时，只能认当时那次请求的分派，
     /// 不能拿同目录的会话、后续重派或另一个任务的启动结果补写。
-    pub fn delegate_request(
+    /// 一次工具调用可以派多件，其余各件的请求号在后面接 `#序号`。
+    pub fn delegate_requests(
         &self,
         parent: i64,
         request: &str,
-    ) -> Result<Option<Delegation>, StoreError> {
+    ) -> Result<Vec<Delegation>, StoreError> {
         if !self.has_delegations()? {
-            return Ok(None);
+            return Ok(Vec::new());
         }
         let tx = self.conn.unchecked_transaction()?;
-        let dispatch: Option<String> = tx
-            .query_row(
+        let ids = tx
+            .prepare(
                 "SELECT d.dispatch_id FROM delegation_requests q
                  JOIN delegation_dispatches d USING(dispatch_id)
                  JOIN delegation_runs r USING(task_id)
-                 WHERE q.parent_id=?1 AND q.request_id=?2 AND r.parent_id=q.parent_id",
-                params![parent, request],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let result = dispatch.map(|id| self.snapshot(&id)).transpose()?;
+                 WHERE q.parent_id=?1 AND r.parent_id=q.parent_id
+                   AND (q.request_id=?2 OR substr(q.request_id,1,length(?2)+1)=?2||'#')
+                 ORDER BY r.seq",
+            )?
+            .query_map(params![parent, request], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let tasks = ids
+            .iter()
+            .map(|id| self.snapshot(id))
+            .collect::<Result<_, _>>()?;
         tx.commit()?;
-        Ok(result)
+        Ok(tasks)
     }
 
     pub fn delegate_history(&self, parent: i64) -> Result<Vec<Delegation>, StoreError> {

@@ -6,17 +6,19 @@ use meowo_protocol::journal::{JournalBody, JournalItem};
 const UNCONFIRMED: &str = "delegationUnconfirmed";
 
 fn lookup(db: &Store, sid: i64, request: &str, rejected: bool) -> &'static str {
-    match db.delegate_request(sid, request) {
-        Ok(Some(d)) if d.child_id.is_some() && d.child_native_id.is_some() => {
-            if d.generation > 1 {
-                "reassigned"
-            } else {
-                "delegated"
-            }
-        }
-        Ok(Some(d)) if d.state == DelegationState::Failed => "delegationFailed",
-        Ok(None) if rejected => "delegationFailed",
-        _ => UNCONFIRMED,
+    let Ok(tasks) = db.delegate_requests(sid, request) else {
+        return UNCONFIRMED;
+    };
+    // 一次可以派多件。有一件确实启动了就算已交出，其余各件的结果在任务栏里看。
+    let bound = tasks
+        .iter()
+        .find(|d| d.child_id.is_some() && d.child_native_id.is_some());
+    match bound {
+        Some(d) if d.generation > 1 => "reassigned",
+        Some(_) => "delegated",
+        None if tasks.is_empty() && !rejected => UNCONFIRMED,
+        None if tasks.iter().all(|d| d.state == DelegationState::Failed) => "delegationFailed",
+        None => UNCONFIRMED,
     }
 }
 

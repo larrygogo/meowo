@@ -1931,6 +1931,7 @@ pub fn run() {
             lead_task_snapshot,
             delegation::delegation_capabilities,
             delegation::delegation_get,
+            delegation::delegation_tasks,
             delegation::delegation_history,
             delegation::delegation_session_links,
             delegation::delegation_act,

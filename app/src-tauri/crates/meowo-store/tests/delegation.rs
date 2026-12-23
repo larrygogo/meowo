@@ -506,7 +506,7 @@ fn same_directory_and_same_event_id_do_not_confer_authority() {
             .is_err());
         let current = db.delegate_get(parent).unwrap().unwrap();
         assert_eq!(current.events.last(), Some(e));
-        assert_eq!(db.delegate_request(parent, "start").unwrap(), Some(current));
+        assert_eq!(db.delegate_requests(parent, "start").unwrap(), [current]);
     }
     for (parent, e) in claims {
         db.delegate_settle(
@@ -705,7 +705,7 @@ fn late_receipt_cannot_cross_a_new_generation_or_task_even_with_the_same_event_i
         let old = db.delegate_get(c).unwrap().unwrap();
         let settled = if retry { Delivery::Stale } else { Delivery::Acked };
         assert_eq!(old.events[1].delivery, settled);
-        assert_eq!(db.delegate_request(p, "start").unwrap(), Some(old));
+        assert_eq!(db.delegate_requests(p, "start").unwrap(), [old]);
         db.delegate_settle(
             p,
             "q",
@@ -715,7 +715,7 @@ fn late_receipt_cannot_cross_a_new_generation_or_task_even_with_the_same_event_i
         .unwrap();
         let current = db.delegate_get(p).unwrap().unwrap();
         assert_eq!(current.events.last().unwrap().delivery, Delivery::Acked);
-        assert_eq!(db.delegate_request(p, "next").unwrap(), Some(current));
+        assert_eq!(db.delegate_requests(p, "next").unwrap(), [current]);
         assert!(db.delegate_claim(p).unwrap().is_none());
     }
 }

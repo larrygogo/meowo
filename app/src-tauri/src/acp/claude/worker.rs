@@ -92,10 +92,10 @@ fn judge(write: bool, current: bool, parent_full: bool, request: &Value) -> Verd
 /// 主会话此刻是不是完全访问。每次都重新看，不在派发时记下来：用户中途调低主会话的权限，
 /// 执行者的下一条命令就要改为询问。委派期间新选的权限不会写进主会话进程，所以存档也要看。
 fn parent_full_access(sid: i64) -> bool {
-    let Ok(Some(task)) = delegation::status(sid) else {
+    let Some(task) = delegation::worker_task(sid) else {
         return false;
     };
-    let Some(parent) = get(task.parent_id).filter(|_| task.child_id == Some(sid)) else {
+    let Some(parent) = get(task.parent_id) else {
         return false;
     };
     let selected = crate::open_store(&crate::db_path())

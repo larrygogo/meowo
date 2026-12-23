@@ -17,7 +17,7 @@ function record(kind: DelegationEvent["kind"], body: string, extra: Partial<Dele
 }
 
 function task(overrides: Partial<Delegation> = {}): Delegation {
-  return { runId: "run", taskId: "task", parentId: 11, childId: 12, childNativeId: "native", dispatchId: "d1",
+  return { runId: "run", taskId: "task", number: 1, parentId: 11, childId: 12, childNativeId: "native", dispatchId: "d1",
     version: 2, generation: 1, goal: "修复表单校验", cwd: "C:/repo", profileId: null, state: "running", canReassign: false,
     provider: "claude", model: "claude-sonnet-4-6", workspaceWrite: false, events: [record("progress", "已定位问题")], ...overrides };
 }

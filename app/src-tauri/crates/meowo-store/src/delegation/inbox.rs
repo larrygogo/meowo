@@ -95,6 +95,24 @@ impl Store {
         )?)
     }
 
+    /// 下一条要投递的消息属于哪次派发。领取前要按它自己的账号和模型核对，不能拿别的任务代替。
+    pub fn delegate_next(&self, target: i64) -> Result<Option<String>, StoreError> {
+        if !self.has_delegation_models()? {
+            return Ok(None);
+        }
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT e.dispatch_id FROM delegation_events e {AVAILABLE} AND e.target_id=?1
+                     ORDER BY e.seq LIMIT 1"
+                ),
+                [target],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn delegate_claim(&self, target: i64) -> Result<Option<DelegationEvent>, StoreError> {
         if !self.delegate_pending(target)? {
             return Ok(None);

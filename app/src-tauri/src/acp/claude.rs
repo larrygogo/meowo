@@ -33,7 +33,7 @@ mod coordinator;
 mod guard;
 mod worker;
 
-pub(crate) use guard::{approve_write, effective_model, reserve_dispatch, valid_upgrade, worker_matches};
+pub(crate) use guard::{approve_write, effective_model, may_dispatch, reserve_dispatch, valid_upgrade, worker_matches};
 
 /// 握手的等待上限：claude 冷启动要跑 SessionStart hook、连 MCP，实测数秒。
 const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
@@ -749,7 +749,10 @@ fn on_message(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>, ms
                 return;
             }
             let worker_asks = channel.worker.is_some() && request["subtype"] == "can_use_tool";
-            if (channel.blocks_execution() && !worker_asks) || request["subtype"] == "mcp_message" {
+            // 协调期间放行的查看工具，读工作区外的文件时 CLI 仍会来问，照常交给用户决定。
+            let view_asks = !channel.restricted && request["subtype"] == "can_use_tool"
+                && channel.guard.lock().is_ok_and(|g| g.may_view(&request["tool_name"]));
+            if (channel.blocks_execution() && !worker_asks && !view_asks) || request["subtype"] == "mcp_message" {
                 coordinator::handle(sid, session, channel, &msg);
                 return;
             }

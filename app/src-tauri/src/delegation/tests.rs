@@ -315,7 +315,7 @@ fn delegation_profile_queues_only_original_provider_and_account_and_obeys_user_p
     let targets = |provider, account| db.delegate_profile_targets(provider, account).unwrap();
     assert!(targets("codex", profile).is_empty());
     for (provider, owner, kind) in [
-        ("codex", profile, K::Progress),
+        ("codex", profile, K::Question),
         ("claude", profile, K::Result),
         ("codex", None, K::Idle),
     ] {

@@ -3,16 +3,17 @@
 
 pub(crate) mod coordinator;
 mod delivery;
+pub(crate) mod dispatch;
 pub(crate) mod handover;
 mod identity;
 mod launch;
+#[cfg(test)]
+mod parallel_tests;
 #[cfg(test)]
 mod tests;
 mod upgrade;
 pub(crate) mod worker;
 
-use crate::acp::adapter::Kind;
-use meowo_agent::acp::ChatProtocol;
 use meowo_protocol::delegation::*;
 use meowo_store::{Store, StoreError};
 use tauri::{AppHandle, Emitter};
@@ -20,8 +21,10 @@ use tauri::{AppHandle, Emitter};
 pub(crate) use delivery::{
     closed, completed, profile_changed, reopened, track, track_receipt, turn_done, user_input, wake,
 };
-pub(crate) use identity::{check_session_change, confirmed_stopped, coordinating, pinned};
-pub(crate) use launch::{before_reopen, reject_replacement, reject_worker, worker_policy};
+pub(crate) use identity::{active_task, check_session_change, coordinating, pinned};
+pub(crate) use launch::{
+    before_reopen, pinned_policy, reject_replacement, reject_worker, worker_policy,
+};
 pub(crate) use worker::{can_deliver, tool_call, turn_started};
 
 #[derive(serde::Serialize, Debug, PartialEq)]
@@ -32,12 +35,7 @@ pub(crate) struct DelegationCapabilities {
 
 #[tauri::command]
 pub(crate) fn delegation_capabilities(provider: String) -> DelegationCapabilities {
-    let protocol = meowo_agent::registry::by_id(&provider).and_then(|p| p.chat_protocol());
-    let delegate = cfg!(windows)
-        && matches!(
-            protocol,
-            Some(ChatProtocol::ClaudeStreamJson | ChatProtocol::CodexAppServer)
-        );
+    let delegate = cfg!(windows) && crate::acp::delegator::for_provider(&provider).is_some();
     DelegationCapabilities {
         delegate,
         coordinator: delegate,
@@ -64,6 +62,7 @@ fn reason(e: StoreError) -> String {
                 s.as_str(),
                 "delegation/context_limit"
                     | "delegation/active"
+                    | "delegation/duplicate"
                     | "delegation/model"
                     | "delegation/provider"
                     | "delegation/profile"
@@ -86,141 +85,34 @@ fn changed(app: &AppHandle, d: &Delegation) {
     );
 }
 
-pub(crate) fn status(sid: i64) -> Result<Option<Delegation>, String> {
-    store()?.delegate_get(sid).map_err(reason)
+/// 这个会话自己在执行的任务。主会话和普通会话没有。
+fn own_task(db: &Store, sid: i64) -> Result<Option<Delegation>, String> {
+    Ok(db
+        .delegate_get(sid)
+        .map_err(reason)?
+        .filter(|d| d.child_id == Some(sid)))
 }
 
-pub(crate) fn dispatch_from(
-    app: &AppHandle,
-    parent: i64,
-    request_id: &str,
-    goal: &str,
-    retry_of: Option<&str>,
-    workspace_write: bool,
-    model_call: bool,
-) -> Result<Delegation, String> {
-    if !cfg!(windows)
-        || crate::acp::codex::is_worker(parent)
-        || !matches!(
-            crate::acp::adapter::of(parent).map(|a| a.kind()),
-            Some(Kind::Claude | Kind::Codex)
-        )
-    {
-        return Err("delegation/unsupported".into());
-    }
-    let lane = delivery::track(parent);
-    let _gate = lane.gate.lock().map_err(|_| "delegation/locked")?;
-    let db = store()?;
-    let header = db.session_header(parent).map_err(reason)?;
-    if header.cc_session_id.trim().is_empty()
-        || !delegation_capabilities(header.provider.clone()).delegate
-    {
-        return Err("delegation/unsupported".into());
-    }
-    let claude = header.provider == meowo_agent::id::CLAUDE.as_str();
-    if !claude && !crate::acp::codex::can_coordinate(parent) {
-        return Err("delegation/unsupported".into());
-    }
-    if (!model_call || !claude) && header.status != meowo_store::SessionStatus::Waiting.as_str() {
-        return Err("delegation/busy".into());
-    }
-    let _claude_guard = claude
-        .then(|| crate::acp::claude::reserve_dispatch(parent, model_call, request_id))
-        .transpose()?;
-    let model = identity::parent_model(&db, parent, &header)?;
-    if let Some(old) = db.delegate_get(parent).map_err(reason)? {
-        if old.child_id == Some(parent) {
-            return Err("delegation/locked".into());
-        }
-        // 同目标同权限的普通派发会命中旧请求去重。重做已停止的工作必须走重派，
-        // 否则历史中已有的子会话会被当成本次刚启动的执行者。
-        if !claude
-            && model_call
-            && old.can_reassign
-            && retry_of.is_none()
-            && old.goal == goal
-            && old.workspace_write == workspace_write
-        {
-            return Err("delegation/conflict".into());
-        }
-        if retry_of.is_some() || identity::active(&old) {
-            identity::same(&old, &header, &model)?;
-        }
-    }
-    let cwd = header
-        .cwd
-        .as_deref()
-        .filter(|s| std::path::Path::new(s).is_dir())
-        .ok_or("delegation/unavailable")?;
-    let profile = header.profile.as_deref();
-    coordinator::check_write(&db, parent, workspace_write, profile)?;
-    // 申请写入时可能等用户很久，临近占位再核验一次本轮的停止确认和取消意图。
-    if !claude && model_call && !crate::acp::codex::valid_handover(parent, request_id) {
-        return Err("delegation/locked".into());
-    }
-    let (d, permit) = db
-        .delegate_reserve_bound(
-            parent,
-            request_id,
-            goal,
-            cwd,
-            profile,
-            retry_of,
-            workspace_write,
-            &header.provider,
-            &model,
-        )
-        .map_err(reason)?;
-    let Some(permit) = permit else { return Ok(d) };
-    let durable = if !claude && !model_call && db.session_turns(parent).unwrap_or(0) == 0 {
-        crate::acp::codex::persist_parent(parent, &header.cc_session_id)
-    } else {
-        Ok(())
-    };
-    // 预留已落库，下一条主会话输入现在只能走协调通道，不必再等待执行者的启动握手。
-    drop(_gate);
-    spawn_reserved(app, &db, d, permit, durable)
+/// 同 [`own_task`]，读不到时当作没有，只用来收紧权限。
+pub(crate) fn worker_task(sid: i64) -> Option<Delegation> {
+    store().and_then(|db| own_task(&db, sid)).ok().flatten()
 }
 
-fn spawn_reserved(
-    app: &AppHandle,
-    db: &Store,
-    d: Delegation,
-    permit: meowo_store::delegation::LaunchPermit,
-    durable: Result<(), String>,
-) -> Result<Delegation, String> {
-    let parent = d.parent_id;
-    changed(app, &d);
-    // start 本身从不投递回合。握手失败或校验失败会关闭进程；若宿主在 start 和
-    // bind 之间退出，数据库只保留启动意图，后续重试没有许可，不会再开一个执行者。
-    let sid = match durable.and_then(|_| launch::start(app, &d)) {
-        Ok(sid) => sid,
-        // 已经取得线程但未能安全登记它时，不能把未知结果改写为「未启动」。
-        Err(error) if error == "delegation/locked" => return Err(error),
-        Err(error) => {
-            let failed = db
-                .delegate_launch_failed(parent, &d.dispatch_id, &error, &permit)
-                .map_err(reason)?;
-            changed(app, &failed);
-            return Err(error);
-        }
-    };
-    let mut started = d.clone();
-    started.child_native_id = db.session_header(sid).ok().map(|h| h.cc_session_id);
-    if !identity::matches_worker(sid, &started) {
-        let _ = crate::acp::stop(sid);
-        return Err("delegation/locked".into());
+/// 会话名下要跟进的任务：执行者是它自己那件，主会话是还没验收的全部。
+fn tasks_of(db: &Store, sid: i64) -> Result<Vec<Delegation>, String> {
+    match own_task(db, sid)? {
+        Some(own) => Ok(vec![own]),
+        None => db.delegate_tasks(sid).map_err(reason),
     }
-    let bound = db
-        .delegate_bind(parent, &d.dispatch_id, sid, &permit)
-        .map_err(reason)
-        .inspect_err(|_| {
-            let _ = crate::acp::stop(sid);
-        })?;
-    delivery::track(sid);
-    changed(app, &bound);
-    wake(app, sid);
-    Ok(bound)
+}
+
+/// 任务名取目标的第一行。编号会随派发增长，只报编号对不上是哪件事。
+pub(crate) fn task_name(goal: &str) -> String {
+    let line = goal.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+    if line.chars().count() <= 60 {
+        return line.into();
+    }
+    line.chars().take(59).chain(['…']).collect()
 }
 
 fn parent_action(kind: DelegationKind) -> bool {
@@ -237,11 +129,14 @@ pub(crate) fn reply(
         return Err("delegation/invalid".into());
     }
     let db = store()?;
+    // 认准操作里写的那次派发。主会话同时有几件任务，不能拿最近的一件代替。
     let d = db
-        .delegate_get(session_id)
-        .map_err(reason)?
-        .ok_or("delegation/invalid")?;
+        .delegate_dispatch(&action.dispatch_id)
+        .map_err(|_| "delegation/conflict")?;
     let parent = d.parent_id;
+    if session_id != parent && d.child_id != Some(session_id) {
+        return Err("delegation/conflict".into());
+    }
     // 子会话视图只允许控制自己的执行者。答复/补充仍由主会话提交，避免把子会话
     // 的原始输出伪装成用户输入；停止、暂停和继续则按该任务的 parent 归属处理。
     if session_id != parent
@@ -260,12 +155,10 @@ pub(crate) fn reply(
         DelegationKind::Accept | DelegationKind::Complete
     ) {
         let latest = db
-            .delegate_get(parent)
-            .map_err(reason)?
-            .ok_or("delegation/invalid")?;
+            .delegate_dispatch(&action.dispatch_id)
+            .map_err(reason)?;
         // 用户验收后可以立即派下一件。旧会话不能在交付后继续写。
-        if latest.dispatch_id != action.dispatch_id
-            || latest.version != action.version
+        if latest.version != action.version
             || latest.child_id != Some(child)
             || !matches!(
                 latest.state,
@@ -343,11 +236,31 @@ pub(crate) async fn delegation_get(
     session_id: i64,
 ) -> Result<Option<Delegation>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(d) = status(session_id)? else {
+        let db = store()?;
+        let Some(d) = db.delegate_get(session_id).map_err(reason)? else {
             return Ok(None);
         };
         launch::reconcile(&app, &d)?;
-        Ok(status(session_id)?.map(delivery::visible))
+        let latest = db.delegate_get(session_id).map_err(reason)?;
+        Ok(latest.map(delivery::visible))
+    })
+    .await
+    .map_err(|_| "delegation/failed")?
+}
+
+/// 主会话还没有验收的全部任务，按编号排列。执行者的会话只返回它自己那件。
+#[tauri::command]
+pub(crate) async fn delegation_tasks(
+    app: AppHandle,
+    session_id: i64,
+) -> Result<Vec<Delegation>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let db = store()?;
+        for d in tasks_of(&db, session_id)? {
+            launch::reconcile(&app, &d)?;
+        }
+        let tasks = tasks_of(&db, session_id)?;
+        Ok(tasks.into_iter().map(delivery::visible).collect())
     })
     .await
     .map_err(|_| "delegation/failed")?
