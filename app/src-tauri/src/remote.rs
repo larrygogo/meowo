@@ -1277,7 +1277,9 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
         }
         "search_chat_transcripts" => {
             let a = args!(SearchChatTranscriptsArgs);
-            reply(crate::chat_search::search_chat_transcripts(state, a.query).await)
+            reply(
+                crate::chat_search::search_chat_transcripts(state, a.query, a.filter).await,
+            )
         }
         "recent_cwds" => {
             let a = args!(RecentCwdsArgs);
@@ -3661,7 +3663,7 @@ Connection: close
             .map(|_| ()),
             // api.ts:526
             "search_chat_transcripts" => {
-                parse::<SearchChatTranscriptsArgs>(br#"{"query":"login"}"#).map(|_| ())
+                parse::<SearchChatTranscriptsArgs>(br#"{"query":"login","filter":"all"}"#).map(|_| ())
             }
             // api.ts:946
             "recent_cwds" => parse::<RecentCwdsArgs>(br#"{"limit":8,"includeHidden":true}"#).map(|_| ()),

@@ -1603,6 +1603,7 @@ export const en: Dict = {
     wsShowSessions: "Show this workspace's sessions",
     wsOptions: "Options",
     wsEmpty: "No workspaces yet. Create one to group several folders; sessions in it can work across all of them.",
+    wsSearchEmpty: "No matching workspaces",
     wsCreate: "New workspace…",
     wsOpenFolder: "Open folder…",
     wsEdit: "Edit workspace…",
@@ -1640,6 +1641,7 @@ export const en: Dict = {
     // First-load failure row (P1-1): never degrade to the empty state — a backend fault
     // must not read as "all sessions gone".
     sidebarLoadFailed: "Could not load sessions",
+    sidebarSessionSearchFailed: "Couldn't search sessions",
     sidebarRetry: "Retry",
     sidebarYouSaid: (text: string) => `You: ${text}`,
     externalContinue: "Continue",

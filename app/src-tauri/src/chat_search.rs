@@ -99,6 +99,7 @@ fn search_file_excerpt(path: &Path, needle: &str) -> Option<String> {
 fn search_transcripts_blocking(
     db_path: &Path,
     query: &str,
+    filter: &str,
 ) -> Result<Vec<TranscriptSearchHit>, String> {
     let needle = query.trim();
     if needle.is_empty() {
@@ -106,15 +107,15 @@ fn search_transcripts_blocking(
     }
     // 与列表同一口径：「显示外部会话」关着时搜不到外部会话（搜到了也点不开列表里的那一行）。
     let store = crate::open_store(db_path)?.hiding_external(crate::session_query::list_hides_external());
-    // 活跃与已归档各取一批(用户找旧对话时它多半已被收纳),合并后按活跃序截断。
+    // 内容搜索跟随侧栏当前页签，结果必须能在当前列表里直接打开。未知值收敛到活跃页，
+    // 避免桥接端传入异常值后意外把归档会话混进来。
+    let filter = if filter == "archived" { "archived" } else { "all" };
     let mut sessions = Vec::new();
-    for filter in ["all", "archived"] {
-        sessions.extend(
-            store
-                .live_sessions(Some(filter), None, None, None, TRANSCRIPT_SEARCH_SESSIONS)
-                .map_err(|e| e.to_string())?,
-        );
-    }
+    sessions.extend(
+        store
+            .live_sessions(Some(filter), None, None, None, TRANSCRIPT_SEARCH_SESSIONS)
+            .map_err(|e| e.to_string())?,
+    );
     sessions.sort_by_key(|row| std::cmp::Reverse(row.session.last_event_at));
     sessions.truncate(TRANSCRIPT_SEARCH_SESSIONS);
     let mut hits = Vec::new();
@@ -154,9 +155,13 @@ fn search_transcripts_blocking(
 pub(crate) async fn search_chat_transcripts(
     state: State<'_, crate::AppState>,
     query: String,
+    filter: Option<String>,
 ) -> Result<Vec<TranscriptSearchHit>, String> {
     let db_path = state.db_path.clone();
-    tauri::async_runtime::spawn_blocking(move || search_transcripts_blocking(&db_path, &query))
+    let filter = filter.unwrap_or_else(|| "all".to_string());
+    tauri::async_runtime::spawn_blocking(move || {
+        search_transcripts_blocking(&db_path, &query, &filter)
+    })
         .await
         .map_err(|e| e.to_string())?
 }

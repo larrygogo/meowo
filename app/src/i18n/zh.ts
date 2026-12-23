@@ -1822,6 +1822,7 @@ export const zh = {
     wsShowSessions: "只看这个工作区的会话",
     wsOptions: "选项",
     wsEmpty: "还没有工作区。新建一个，把几个文件夹放在一起，在它下面开的会话能同时改这些文件夹。",
+    wsSearchEmpty: "没有匹配的工作区",
     // 虚拟工作区（任务 20261205-virtual-workspace）：在 Meowo 里起名字、挂一个或多个文件夹。
     wsCreate: "新建工作区…",
     wsOpenFolder: "打开文件夹…",
@@ -1862,6 +1863,7 @@ export const zh = {
     sidebarLoading: "正在加载会话…",
     // 首载失败的独立错误行（P1-1）：不降级成「暂无会话」，故障不能被读成「会话全没了」。
     sidebarLoadFailed: "加载会话失败",
+    sidebarSessionSearchFailed: "搜索会话失败",
     sidebarRetry: "重试",
     sidebarYouSaid: (text: string) => `你：${text}`,
     externalContinue: "继续",

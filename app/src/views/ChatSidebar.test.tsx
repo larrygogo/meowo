@@ -173,6 +173,19 @@ describe("ChatSidebar", () => {
     expect(screen.queryByRole("button", { name: /个未运行会话/ })).toBeNull();
   });
 
+  it("搜索时自动展开折叠的目录组，保证命中结果可见", async () => {
+    invoke.mockImplementation((command: string) =>
+      Promise.resolve(command === "get_live_sessions_page"
+        ? [session(1, "可搜索的会话")]
+        : undefined));
+    render(<ChatSidebar activeId={0} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
+    await screen.findByRole("button", { name: /meowo/ });
+    fireEvent.click(screen.getByRole("button", { name: /meowo/ }));
+    expect(screen.queryByRole("button", { name: /可搜索的会话/ })).toBeNull();
+    fireEvent.change(screen.getByRole("textbox", { name: "搜索" }), { target: { value: "可搜索" } });
+    expect(await screen.findByRole("button", { name: /可搜索的会话/ })).toBeTruthy();
+  });
+
   it("外部切换当前会话时把它滚回可视区", async () => {
     // jsdom 没有 scrollIntoView，补一个桩记录被滚的元素。
     const scrolled: Element[] = [];
@@ -674,6 +687,7 @@ describe("ChatSidebar", () => {
     // 搜索框在这个页签里过滤工作区。
     fireEvent.change(screen.getByRole("textbox", { name: "搜索" }), { target: { value: "reverse" } });
     expect(wsRow("C:/w/meowo")).toBeNull();
+    expect(screen.getByText("没有匹配的工作区")).toBeTruthy();
     fireEvent.change(screen.getByRole("textbox", { name: "搜索" }), { target: { value: "" } });
     fireEvent.click(wsRow("C:/w/meowo")!);
     expect(invoke).toHaveBeenCalledWith("open_new_session_window", { cwd: "C:/w/meowo", provider: undefined });
