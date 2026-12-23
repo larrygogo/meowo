@@ -31,6 +31,8 @@ use super::peer::{AcpError, Incoming, Peer};
 mod terminals;
 #[path = "codex/view.rs"]
 mod view;
+#[path = "codex/refresh.rs"]
+mod refresh;
 #[path = "codex/coordination.rs"]
 mod coordination;
 #[path = "codex/transfer.rs"]
@@ -107,6 +109,7 @@ impl StderrTail {
 struct CodexSession {
     coordination: Option<crate::delegation::coordinator::Scope>,
     route: Mutex<coordination::Route>,
+    refresh: refresh::Refresh,
     dispatching: AtomicBool,
     // 只有宿主以委派权限开的线程能使用交付工具，恢复时从绑定记录核验。
     worker_policy: Option<Value>,
@@ -489,6 +492,7 @@ fn launch(
     let session = Arc::new(CodexSession {
         coordination: capable.then(|| crate::delegation::coordinator::Scope::codex(pid,cwd,super::session::profile_in_env(env).map(String::from))),
         route: Mutex::default(),
+        refresh: refresh::Refresh::new(opened.path, carries_history),
         dispatching: AtomicBool::new(false),
         worker_policy: policy.filter(|_| delegated),
         peer,
@@ -567,6 +571,8 @@ pub(crate) struct OpenedThread {
     pub(crate) permission: Option<&'static str>,
     /// 原 thread 没存下来，或跨服务商从原历史分叉，需要把原会话行改绑到新 thread。
     pub(crate) superseded: bool,
+    /// 对话记录文件。
+    path: Option<std::path::PathBuf>,
 }
 
 /// 建或接上 thread（同 Orca `openCodexThread`）。`resume`：(原 thread id, 这条会话交换过回合没有)。
@@ -756,6 +762,7 @@ fn parse_opened(opened: &Value, superseded: bool) -> Result<OpenedThread, String
         reads_everything: reads_everything(opened),
         permission: reported_permission(opened),
         superseded,
+        path: opened["thread"]["path"].as_str().map(Into::into),
     })
 }
 
@@ -894,6 +901,9 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapt
     }
     let target = coordination::prepare(&session, session_id, input.is_delegation())?;
     let coordinating = target != session.thread_id;
+    if !coordinating {
+        session.refresh.before_turn(&session);
+    }
     crate::chat::ensure_journal_for(session_id);
     if input.attachments.is_empty() && compact_with_args(&input.text) {
         return Err("/compact 后面不用加内容".into());
@@ -1260,6 +1270,7 @@ fn on_notification(app: &tauri::AppHandle, sid: i64, method: &str, params: &Valu
     if is_foreign_thread(params, &coordination::thread(&session)) {
         return;
     }
+    session.refresh.observe(method, params);
     // 旧回合重复或迟到的停止通知，不能收掉新回合或在交接行后补一条中断。
     if method == "turn/completed" && params["turn"]["id"].as_str().is_some_and(|id| {
         !session.turn_id.lock().is_ok_and(|t| t.as_deref() == Some(id))

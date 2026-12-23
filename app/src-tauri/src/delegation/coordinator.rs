@@ -16,6 +16,7 @@ const INVALID: &str = "delegation/invalid";
 const CONFLICT: &str = "delegation/conflict";
 const AMBIGUOUS: &str = "delegation/ambiguous";
 const UNKNOWN: &str = "delegation/unknown_task";
+const SHARED: &str = "delegation/worktree 同时进行的任务都能改文件，会互相覆盖，这次没有派出。请在每件的 goal 里写明先用 git worktree add 新建独立的 worktree 和分支，只在里面改，然后重新派。只运行命令、不改文件的任务，或用户要求在当前目录改的，在 goal 里写明不用 worktree 和原因。";
 
 pub(crate) fn marked(options: &Choices) -> bool {
     options.contains_key(ROLE)
@@ -40,7 +41,7 @@ pub(crate) fn reject_options(options: Option<&Choices>) -> Result<(), String> {
 /// Codex 带着 dispatch 跑了二十多条会话，一次也没有派过（2026-12-23 本机会话库）。
 /// 但默认要自己做。早先写成「主动交给子会话」，结果单独一件小事也会派出去。
 pub(crate) fn advice(prefix: &str) -> String {
-    format!("默认自己完成用户交代的事。只有一件事时，即使步骤多、要改代码、要跑测试，也自己做。查资料、排查问题和小修改也自己做，拿不准时自己做。只有这三种情况才用 {prefix}dispatch 派子任务：一是用户明确要求派子任务或并行处理，二是有两件以上互不相关的事、同时做确实更快，三是已有任务在进行、用户又提了一件不相关的事。用户说了不要派，就不派。派发时，互不相关的事各派一件，放进同一次 {prefix}dispatch。对已派出任务的补充或纠正，用 {prefix}reply 交给原来那件，不另派。会改同一批文件或有先后依赖的事不要并行派。执行者看不到这段对话，每件的 goal 都要写全目标、约束、可以改的范围和完成证据。要改文件、执行命令或运行测试的任务传 needsWrite=true。并行任务要改代码时，在各自的 goal 里写明独立的 git worktree 和分支，并要求遵守项目自己的 worktree 规则。只读任务可以共用当前目录。")
+    format!("默认自己完成用户交代的事。只有一件事时，即使步骤多、要改代码、要跑测试，也自己做。查资料、排查问题和小修改也自己做，拿不准时自己做。只有这三种情况才用 {prefix}dispatch 派子任务：一是用户明确要求派子任务或并行处理，二是用户交代了两件以上互不相关的事、每件都要多步才能完成（例如各自改代码并跑测试）、同时做更快，三是已有任务在进行、用户又提了一件不相关的事。属于第二种时直接派，不要因为自己能依次做完就不派。查一下或改一处就完的几件小事仍自己做。用户说了不要派，就不派。派发时，互不相关的事各派一件，放进同一次 {prefix}dispatch。对已派出任务的补充或纠正，用 {prefix}reply 交给原来那件，不另派。会改同一批文件或有先后依赖的事不要并行派。执行者看不到这段对话，每件的 goal 都要写全目标、约束、可以改的范围和完成证据。要改文件、执行命令或运行测试的任务传 needsWrite=true。同时有两件以上任务时，每件要改代码的 goal 都必须写明：先用 git worktree add 新建独立的 worktree 和分支，只在里面改，并遵守项目自己的 worktree 规则。改的文件不同也要这样写。只读任务可以共用当前目录。")
 }
 
 fn enabled() -> Result<(), String> {
@@ -186,9 +187,9 @@ impl Scope {
 
 pub(crate) fn tools() -> Value {
     json!([
-        {"name":"dispatch","description":"把互不相关的事交给同模型的独立子任务，立即同时执行。默认自己做，仅在三种情况使用：用户明确要求派子任务或并行处理，有两件以上互不相关的事且同时做更快，已有任务在进行而用户又提了一件不相关的事。只有一件事时自己做。要一起派的放进同一次调用的 tasks。返回每件的编号，启动失败的单独说明原因，其余照常执行。要改文件、执行命令或运行测试的任务传 needsWrite=true，不传则只能查看。派出后只协调，结束本轮等待回报。",
+        {"name":"dispatch","description":"把互不相关的事交给同模型的独立子任务，立即同时执行。默认自己做，仅在三种情况使用：用户明确要求派子任务或并行处理，用户交代了两件以上互不相关且每件都要多步完成的事，已有任务在进行而用户又提了一件不相关的事。只有一件事时自己做。要一起派的放进同一次调用的 tasks，其中每件要改代码的 goal 都要写明先用 git worktree add 新建独立的 worktree 和分支，只在里面改。返回每件的编号，启动失败的单独说明原因，其余照常执行。要改文件、执行命令或运行测试的任务传 needsWrite=true，不传则只能查看。派出后只协调，结束本轮等待回报。",
             "inputSchema":{"type":"object","properties":{"tasks":{"type":"array","minItems":1,"items":{"type":"object","properties":{
-                "goal":{"type":"string","description":"完整的目标、约束、可以改的范围和完成证据。并行改代码的任务写明各自独立的 git worktree 和分支。"},
+                "goal":{"type":"string","description":"完整的目标、约束、可以改的范围和完成证据。同时有两件以上任务时，要改代码的必须写明先用 git worktree add 新建独立的 worktree 和分支，只在里面改，改的文件不同也一样。"},
                 "needsWrite":{"type":"boolean"}},"required":["goal"],"additionalProperties":false}}},"required":["tasks"],"additionalProperties":false}},
         {"name":"reply","description":"处理一件已派出的任务，task 填它的编号。只有一件未结束时可以不填，有多件时必须填。回答问题或补充要求用 answer，退回修改用 revise。用户新增写入要求时，answer、revise 或 resume 可传 needsWrite=true 申请授权。按用户意图暂停 pause、继续 resume、停止 stop、确认终止后重派 reassign。本轮未收到交付时先用 status 获取最新成果和证据。按证据核对，证据有缺口才重新检查，满足要求后用 complete 写明核对依据并汇报，无需用户另点验收。",
             "inputSchema":{"type":"object","properties":{"task":{"type":"integer"},"action":{"enum":["answer","revise","pause","resume","stop","reassign","complete"],"type":"string"},
@@ -400,15 +401,28 @@ fn recent(d: &Delegation, count: usize) -> Value {
         "goal":d.goal, "workspaceWrite":d.workspace_write, "recentNewestFirst":recent})
 }
 
-pub(crate) fn check_dispatch(args: &Value) -> Result<(), String> {
-    match parse("dispatch", args) {
+pub(crate) fn check_dispatch(sid: i64, args: &Value) -> Result<(), String> {
+    let tasks = match parse("dispatch", args) {
         Some(Operation::Dispatch(tasks))
-            if tasks.iter().all(|t| !t.goal.trim().is_empty() && t.goal.chars().count() <= 16384) =>
-        {
-            Ok(())
+            if tasks.iter().all(|t| !t.goal.trim().is_empty() && t.goal.chars().count() <= 16384) => tasks,
+        _ => return Err(INVALID.into()),
+    };
+    let db = store()?;
+    if shares_directory(&tasks, &db.delegate_tasks(sid).map_err(reason)?) {
+        let cwd = db.session_header(sid).map_err(reason)?.cwd.unwrap_or_default();
+        if !meowo_git::git::related_roots(&cwd).is_empty() {
+            return Err(SHARED.into());
         }
-        _ => Err(INVALID.into()),
     }
+    Ok(())
+}
+
+/// 有两件以上能改文件的任务同时进行，新派的却没提 worktree。模型时常漏写，在同一个目录里会互相覆盖。
+/// 只核对有没有交代，不替它决定：不改文件的任务说明不用即可。
+fn shares_directory(tasks: &[Task], open: &[Delegation]) -> bool {
+    let writing = tasks.iter().filter(|t| t.write).count()
+        + open.iter().filter(|d| d.workspace_write && super::identity::active(d)).count();
+    writing > 1 && tasks.iter().any(|t| t.write && !t.goal.to_lowercase().contains("worktree"))
 }
 
 /// 一批任务合用一张审批卡，逐件写明能不能改文件。用户只看到需要写入的那几件会误以为只派了这些。
@@ -561,7 +575,7 @@ pub(crate) fn execute(
             })?
         }
         Operation::Dispatch(orders) => {
-            check_dispatch(call.args)?;
+            check_dispatch(call.sid, call.args)?;
             let fresh = tasks.iter().any(|d| {
                 orders.iter().any(|o| super::identity::needs_fresh_grant(d, o.goal, o.write))
             });
@@ -728,6 +742,25 @@ mod tests {
         assert_eq!(value["tasks"][1]["error"], "delegation/unavailable");
         let error = outcome(&goals[..1], &[duplicate()], &open).unwrap_err();
         assert!(error.starts_with("delegation/duplicate") && error.contains("任务 1"));
+    }
+
+    #[test]
+    fn delegation_parallel_writers_must_say_where_they_work() {
+        let db = Store::open_in_memory().unwrap();
+        let task = |goal, write| Task { goal, write };
+        let plain = [task("改 a", true), task("改 b", true)];
+        assert!(shares_directory(&plain, &[]));
+        assert!(shares_directory(&[task("在 worktree 里改 a", true), task("改 b", true)], &[]));
+        assert!(!shares_directory(&[task("在 worktree 里改 a", true), task("不用 Worktree，只跑测试", true)], &[]));
+        // 单独一件，或其余只能查看，在当前目录改即可。
+        assert!(!shares_directory(&plain[..1], &[]));
+        assert!(!shares_directory(&[task("改 a", true), task("查看 b", false)], &[]));
+        let mut open = tasks(&db, &["进行中"]);
+        assert!(!shares_directory(&plain[..1], &open));
+        open[0].workspace_write = true;
+        assert!(shares_directory(&plain[..1], &open));
+        open[0].state = DelegationState::Accepted;
+        assert!(!shares_directory(&plain[..1], &open));
     }
 
     #[test]

@@ -23,7 +23,7 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "delegation/provider", zh: "当前 Agent 与原任务不符。请在原会话中查看任务", en: "The current agent differs from the one used for this task. Open the original session to review it." },
   { m: "delegation/busy", zh: "主会话仍在处理消息。请等本轮结束后重试", en: "The main session is busy. Wait for this turn to finish and try again." },
   { m: "delegation/active", zh: "委派尚未结束。请等当前任务结束后再试", en: "Delegation is still active. Wait for the task to finish and try again." },
-  { m: "delegation/duplicate", zh: "这件任务已经派出，没有重复启动。请在任务栏查看", en: "This task has already been dispatched, so it was not started again. Check the task bar." },
+  { m: "delegation/duplicate", zh: "这件任务已经派出，没有重复启动。请在子任务面板查看", en: "This task has already been dispatched, so it was not started again. Check the Subtasks panel." },
   { m: "delegation/ambiguous", zh: "有多件任务在进行。请指定任务编号", en: "Several tasks are in progress. Specify a task number." },
   { m: "delegation/unknown_task", zh: "没有找到这个编号的任务。请核对编号后重试", en: "No task has that number. Check the number and try again." },
   { m: "delegation/readonly", zh: "当前会话只读，子会话无法修改文件", en: "This session is read-only. The child session cannot edit files." },
