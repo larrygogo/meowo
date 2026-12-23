@@ -243,10 +243,7 @@ fn legacy_rows_are_readable_but_never_routed_using_a_guessed_model() {
         history,
         [
             fresh,
-            Delegation {
-                can_reassign: false,
-                ..stopped
-            }
+            stopped
         ]
     );
 }

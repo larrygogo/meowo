@@ -123,7 +123,8 @@ impl Store {
         }
         require(task.version == action.version, "stale")?;
         let (next, target) = match (task.state, action.kind) {
-            (State::Running, Kind::Progress) => (State::Running, Some(task.parent_id)),
+            // 进展只落库，随这件任务的下一次提问、失败或交付一起带给主会话，不单独唤醒它。
+            (State::Running, Kind::Progress) => (State::Running, None),
             (State::Running, Kind::Idle) => (State::Idle, Some(task.parent_id)),
             (State::Running, Kind::Question) => (State::Waiting, Some(task.parent_id)),
             (State::Running, Kind::Result) => (State::Submitted, Some(task.parent_id)),

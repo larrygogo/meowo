@@ -1,4 +1,4 @@
-//! 单项委派只在首次派发时建表。旧版启动路径和只读聚合均不需要迁移。
+//! 只在派发时建表和换索引。启动路径和只读聚合均不需要迁移。
 
 mod actions;
 mod inbox;
@@ -52,6 +52,24 @@ impl Store {
             .query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?)
     }
 
+    // 早期版本的两个唯一索引限定每个主会话只有一件任务、一条在途消息。索引不带数据，换掉不影响
+    // 正在跑的任务和历史。建表语句不会改已有的同名索引，所以先认出旧的再删。
+    fn prepare_delegations(&self) -> Result<(), StoreError> {
+        let old: Vec<String> = self
+            .conn
+            .prepare(
+                "SELECT name FROM sqlite_schema WHERE type='index' AND (
+                   (name='delegation_active' AND sql LIKE 'CREATE UNIQUE%')
+                   OR (name='delegation_inflight' AND sql NOT LIKE '%dispatch_id%'))",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for name in old {
+            self.conn.execute_batch(&format!("DROP INDEX {name}"))?;
+        }
+        Ok(self.conn.execute_batch(include_str!("schema.sql"))?)
+    }
+
     // 事务只包本地操作，不持写锁等模型启动或网络回执。
     #[allow(clippy::too_many_arguments)]
     pub fn delegate_reserve_bound(
@@ -81,7 +99,7 @@ impl Store {
             text(id, 256)?;
         }
         let tx = ImmediateTx::begin(&self.conn)?;
-        self.conn.execute_batch(include_str!("schema.sql"))?;
+        self.prepare_delegations()?;
         let header = self.session_header(parent)?;
         require(
             parent > 0 && header.cwd.as_deref() == Some(cwd) && header.superseded_by.is_none(),
@@ -120,68 +138,59 @@ impl Store {
             return Ok((task, None));
         }
 
-        let previous = self
-            .latest(parent)?
-            .map(|id| self.snapshot(&id))
-            .transpose()?;
-        let previous_dispatch = previous.as_ref().map(|old| old.dispatch_id.clone());
-        let (task_id, generation, version) = match previous {
-            // 核实停止后，用户明确更改权限要另建任务。重派仍锁定原任务的模型、账号和权限。
-            Some(old)
-                if old.state != State::Accepted
-                    && !(old.can_reassign
-                        && retry_of.is_none()
-                        && (old.goal != goal || old.workspace_write != workspace_write)) =>
-            {
-                check_identity(&old)?;
-                require(same_input(&old), "conflict")?;
-                let prior: Option<String> = self.conn.query_row(
-                    "SELECT retry_of FROM delegation_dispatches WHERE dispatch_id=?1",
-                    [&old.dispatch_id],
-                    |r| r.get(0),
-                )?;
-                if prior.as_deref() == retry_of {
-                    self.remember_request(parent, request_id, &old.dispatch_id)?;
-                    tx.commit()?;
-                    return Ok((old, None));
-                }
-                require(retry_of == Some(&old.dispatch_id), "stale")?;
-                require(old.can_reassign, "unverified")?;
-                // 已确认未启动的失败没有绑定过子会话，仍允许重试。
-                if old.child_id.is_some() {
-                    self.verify_child(&old)?;
-                }
-                check_context(goal, Some(&old), None)?;
-                self.invalidate(&old.dispatch_id)?;
-                (old.task_id, old.generation + 1, old.version)
+        let (task_id, generation, version) = if let Some(prior) = retry_of {
+            let old = self.newest(&self.snapshot(prior)?.task_id)?;
+            require(old.parent_id == parent, "wrong_session")?;
+            require(old.state != State::Accepted, "stale")?;
+            check_identity(&old)?;
+            require(same_input(&old), "conflict")?;
+            let repeated: bool = self.conn.query_row(
+                "SELECT retry_of IS ?2 FROM delegation_dispatches WHERE dispatch_id=?1",
+                params![old.dispatch_id, prior],
+                |r| r.get(0),
+            )?;
+            if repeated {
+                self.remember_request(parent, request_id, &old.dispatch_id)?;
+                tx.commit()?;
+                return Ok((old, None));
             }
-            prior => {
-                require(retry_of.is_none(), "stale")?;
-                check_context(goal, None, None)?;
-                if let Some(old) = prior.filter(|d| d.can_reassign) {
-                    self.conn.execute(
-                        "UPDATE delegation_runs SET retired_at=?1 WHERE task_id=?2",
-                        params![now_ms(), old.task_id],
-                    )?;
-                }
-                let task_id = self.next_id()?;
-                self.conn.execute(
-                    "INSERT INTO delegation_runs(run_id,protocol,parent_id,task_id,goal,cwd,profile_id,workspace_write)
-                     VALUES(?1,1,?2,?3,?4,?5,?6,?7)",
-                    params![self.next_id()?,parent,task_id,goal,cwd,profile_id,workspace_write],
+            require(old.dispatch_id == prior, "stale")?;
+            require(old.can_reassign, "unverified")?;
+            // 已确认未启动的失败没有绑定过子会话，仍允许重试。
+            if old.child_id.is_some() {
+                self.verify_child(&old)?;
+            }
+            check_context(goal, Some(&old), None)?;
+            self.invalidate(&old.dispatch_id)?;
+            // 只有新代次才作废上一次的回执。同一派发的请求重试已在上面返回。
+            self.clear_late_claims(&old.dispatch_id)?;
+            (old.task_id, old.generation + 1, old.version)
+        } else {
+            check_context(goal, None, None)?;
+            for old in self.open_tasks(parent)?.iter().filter(|d| d.goal == goal) {
+                // 同一件事派两次会让两个执行者互相覆盖。停下的旧任务只有改了权限才算另一件。
+                require(
+                    old.can_reassign && old.workspace_write != workspace_write,
+                    "duplicate",
                 )?;
                 self.conn.execute(
-                    "INSERT INTO delegation_models(task_id,provider,model) VALUES(?1,?2,?3)",
-                    params![task_id, provider, model],
+                    "UPDATE delegation_runs SET retired_at=?1 WHERE task_id=?2",
+                    params![now_ms(), old.task_id],
                 )?;
-                (task_id, 1, 1)
             }
+            let task_id = self.next_id()?;
+            self.conn.execute(
+                "INSERT INTO delegation_runs(run_id,protocol,parent_id,task_id,goal,cwd,profile_id,workspace_write)
+                 VALUES(?1,1,?2,?3,?4,?5,?6,?7)",
+                params![self.next_id()?,parent,task_id,goal,cwd,profile_id,workspace_write],
+            )?;
+            self.conn.execute(
+                "INSERT INTO delegation_models(task_id,provider,model) VALUES(?1,?2,?3)",
+                params![task_id, provider, model],
+            )?;
+            (task_id, 1, 1)
         };
 
-        // 只有新任务或新代次才作废上一次的回执。同一派发的请求重试已在上面返回。
-        if let Some(previous) = previous_dispatch {
-            self.clear_late_claims(&previous)?;
-        }
         let id = self.insert_dispatch(&task_id, generation, retry_of, version, workspace_write)?;
         self.remember_request(parent, request_id, &id)?;
         let task = self.snapshot(&id)?;

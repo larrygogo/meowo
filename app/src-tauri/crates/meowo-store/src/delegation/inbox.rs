@@ -15,11 +15,11 @@ const AVAILABLE:&str="
       AND c.cwd=r.cwd AND c.superseded_by IS NULL AND p.superseded_by IS NULL
       AND ((e.target_id=d.child_id AND d.state='running' AND e.kind IN ('request','answer','resume','revise'))
         OR (e.target_id=r.parent_id AND (
-          (d.state='running' AND e.kind='progress') OR (d.state='idle' AND e.kind='idle')
+          (d.state='idle' AND e.kind='idle')
           OR (d.state='waiting' AND e.kind='question') OR (d.state='submitted' AND e.kind='result')
           OR (d.state='failed' AND e.kind='failure'))))
       AND NOT EXISTS (SELECT 1 FROM delegation_events a
-          WHERE a.target_id=e.target_id AND a.delivery='claimed')
+          WHERE a.target_id=e.target_id AND a.dispatch_id=e.dispatch_id AND a.delivery='claimed')
       AND NOT EXISTS (SELECT 1 FROM prompt_queue q
           WHERE q.session_id=e.target_id AND q.state IN ('held','delivering'))";
 

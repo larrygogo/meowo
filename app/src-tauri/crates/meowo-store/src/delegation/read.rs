@@ -190,7 +190,8 @@ impl Store {
                     d.dispatch_id,d.version,d.generation,r.goal,r.cwd,r.profile_id,{access},
                     d.state, d.terminated_at IS NOT NULL AND r.accepted_at IS NULL AND r.retired_at IS NULL
                       AND NOT EXISTS(SELECT 1 FROM delegation_dispatches n
-                         WHERE n.task_id=d.task_id AND n.generation>d.generation), {columns}
+                         WHERE n.task_id=d.task_id AND n.generation>d.generation), {columns},
+                    (SELECT COUNT(*) FROM delegation_runs o WHERE o.parent_id=r.parent_id AND o.seq<=r.seq)
              FROM delegation_dispatches d JOIN delegation_runs r USING(task_id) {join} {grant_join}
              WHERE d.dispatch_id=?1 AND r.protocol=1"),
             [dispatch],
@@ -211,6 +212,7 @@ impl Store {
                 can_reassign: row.get(13)?,
                 provider: row.get(14)?,
                 model: row.get(15)?,
+                number: row.get(16)?,
                 delivery_blocked: None,
                 events: Vec::new(),
             }),
@@ -233,12 +235,80 @@ impl Store {
         ).optional()?)
     }
 
-    pub(super) fn current(&self, dispatch: &str) -> Result<Delegation, StoreError> {
-        let task = self.snapshot(dispatch)?;
-        require(
-            self.latest(task.parent_id)?.as_deref() == Some(dispatch),
-            "stale",
+    pub(super) fn newest(&self, task: &str) -> Result<Delegation, StoreError> {
+        let id: String = self.conn.query_row(
+            "SELECT dispatch_id FROM delegation_dispatches WHERE task_id=?1
+             ORDER BY generation DESC LIMIT 1",
+            [task],
+            |row| row.get(0),
         )?;
+        self.snapshot(&id)
+    }
+
+    // 只和同一件任务的最新代次比。主会话还有别的任务，不影响这一件的操作。
+    pub(super) fn current(&self, dispatch: &str) -> Result<Delegation, StoreError> {
+        let task = self.newest(&self.snapshot(dispatch)?.task_id)?;
+        require(task.dispatch_id == dispatch, "stale")?;
+        Ok(task)
+    }
+
+    fn newest_of(
+        &self,
+        parent: i64,
+        filter: &str,
+        order: &str,
+    ) -> Result<Vec<Delegation>, StoreError> {
+        let ids = self
+            .conn
+            .prepare(&format!(
+                "SELECT d.dispatch_id FROM delegation_runs r JOIN delegation_dispatches d USING(task_id)
+                 WHERE r.parent_id=?1 {filter} AND NOT EXISTS (
+                   SELECT 1 FROM delegation_dispatches n
+                   WHERE n.task_id=d.task_id AND n.generation>d.generation) ORDER BY r.seq {order}"
+            ))?
+            .query_map([parent], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        ids.iter().map(|id| self.snapshot(id)).collect()
+    }
+
+    pub(super) fn open_tasks(&self, parent: i64) -> Result<Vec<Delegation>, StoreError> {
+        self.newest_of(
+            parent,
+            "AND r.accepted_at IS NULL AND r.retired_at IS NULL",
+            "ASC",
+        )
+    }
+
+    /// 主会话还没有验收的任务，按编号排列，每件取最新代次。停下后仍可重派的也在内。
+    pub fn delegate_tasks(&self, parent: i64) -> Result<Vec<Delegation>, StoreError> {
+        if !self.has_delegations()? {
+            return Ok(Vec::new());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let tasks = self.open_tasks(parent)?;
+        tx.commit()?;
+        Ok(tasks)
+    }
+
+    /// 主会话是否还有未结束的任务。每次工具调用都要问，所以不展开事件。
+    pub fn delegate_active(&self, parent: i64) -> Result<bool, StoreError> {
+        if !self.has_delegations()? {
+            return Ok(false);
+        }
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM delegation_runs r JOIN delegation_dispatches d USING(task_id)
+             WHERE r.parent_id=?1 AND r.accepted_at IS NULL AND r.retired_at IS NULL
+               AND d.terminated_at IS NULL)",
+            [parent],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// 某一次派发的快照。投递和停止都要认准这一次，不能用主会话最近的任务代替。
+    pub fn delegate_dispatch(&self, dispatch: &str) -> Result<Delegation, StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let task = self.snapshot(dispatch)?;
+        tx.commit()?;
         Ok(task)
     }
 
@@ -302,15 +372,7 @@ impl Store {
             return Ok(Vec::new());
         }
         let tx = self.conn.unchecked_transaction()?;
-        let ids = tx.prepare(
-            "SELECT d.dispatch_id FROM delegation_runs r JOIN delegation_dispatches d USING(task_id)
-             WHERE r.parent_id=?1 AND NOT EXISTS (SELECT 1 FROM delegation_dispatches n
-               WHERE n.task_id=d.task_id AND n.generation>d.generation) ORDER BY r.seq DESC",
-        )?.query_map([parent], |row| row.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        let tasks = ids
-            .iter()
-            .map(|id| self.snapshot(id))
-            .collect::<Result<_, _>>()?;
+        let tasks = self.newest_of(parent, "", "DESC")?;
         tx.commit()?;
         Ok(tasks)
     }

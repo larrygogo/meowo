@@ -2,4 +2,8 @@
 import type { DelegationEvent } from "./DelegationEvent";
 import type { DelegationState } from "./DelegationState";
 
-export type Delegation = { runId: string, taskId: string, parentId: number, childId: number | null, childNativeId: string | null, dispatchId: string, version: number, generation: number, goal: string, cwd: string, profileId: string | null, provider: string, model: string | null, workspaceWrite: boolean, state: DelegationState, canReassign: boolean, deliveryBlocked?: string, events: Array<DelegationEvent>, };
+export type Delegation = { runId: string, taskId: string, 
+/**
+ * 主会话内从 1 起的编号，按派发先后排，重派和重启都不变。
+ */
+number: number, parentId: number, childId: number | null, childNativeId: string | null, dispatchId: string, version: number, generation: number, goal: string, cwd: string, profileId: string | null, provider: string, model: string | null, workspaceWrite: boolean, state: DelegationState, canReassign: boolean, deliveryBlocked?: string, events: Array<DelegationEvent>, };
