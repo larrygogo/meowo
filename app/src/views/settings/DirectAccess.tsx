@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
-import { directRelayAddress, setDirectRelay } from "../../api";
+import { copyDirectRelay, directRelayStatus, setDirectRelay, setDirectRelayEnabled, type DirectRelayStatus } from "../../api";
+import { useFlash } from "../../hooks/useFlash";
 import { useT } from "../../i18n";
 import { InfoTip } from "./InfoTip";
+import { Switch } from "./widgets";
 
 const DEFAULT_ORIGIN = "https://p2p.meowo.io";
 
@@ -17,8 +19,6 @@ export function DirectAccess({ origin, onChange }: { origin: string; onChange: (
   const [text, setText] = useState(origin || DEFAULT_ORIGIN);
   const [online, setOnline] = useState(false);
   useEffect(() => {
-    setText(origin || DEFAULT_ORIGIN);
-    setOnline(false);
     if (!origin || typeof BroadcastChannel !== "function") return;
     const channel = new BroadcastChannel("meowo.direct.status");
     channel.onmessage = e => { if (typeof e.data === "boolean") setOnline(e.data); };
@@ -51,39 +51,61 @@ export function DirectAccess({ origin, onChange }: { origin: string; onChange: (
 
 const RELAY_LINK = /^turn:\/\/[A-Za-z0-9]{16,128}@(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+):\d{1,5}\/?$/;
 
-// 连接串含密钥，保存后只显示地址；要换就先移除再粘贴新的。
+// 连接串含密钥，保存后只显示地址；关闭只停用中转，保留配置方便再次开启。
 export function RelayAccess() {
   const { remote: t } = useT();
-  const [address, setAddress] = useState<string | null | undefined>(undefined);
+  const [status, setStatus] = useState<DirectRelayStatus | null | undefined>(undefined);
   const [text, setText] = useState("");
   const [failed, setFailed] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const { shown: copied, flash: flashCopied, fx: copiedFx } = useFlash();
   useEffect(() => {
     let alive = true;
-    directRelayAddress().then(a => { if (alive) setAddress(a); }).catch(() => { if (alive) setAddress(null); });
+    directRelayStatus().then(s => { if (alive) setStatus(s); }).catch(() => { if (alive) setStatus(null); });
     return () => { alive = false; };
   }, []);
   const link = text.trim();
   const invalid = Boolean(link) && !RELAY_LINK.test(link);
+  const refresh = () => directRelayStatus().then(setStatus);
   const save = (next: string) => {
     setFailed(false);
+    setCopyFailed(false);
     setDirectRelay(next)
-      .then(() => directRelayAddress())
-      .then(a => { setAddress(a); setText(""); })
+      .then(refresh)
+      .then(() => setText(""))
       .catch(() => setFailed(true));
   };
-  if (address === undefined) return null;
+  const toggle = () => {
+    if (!status?.address) return;
+    setFailed(false);
+    setCopyFailed(false);
+    setDirectRelayEnabled(!status.enabled)
+      .then(refresh)
+      .catch(() => setFailed(true));
+  };
+  const copyShare = () => {
+    setFailed(false);
+    setCopyFailed(false);
+    void copyDirectRelay().then(flashCopied).catch(() => setCopyFailed(true));
+  };
+  if (status === undefined) return null;
+  const address = status?.address ?? null;
   return <div className="row remote-port-row">
     <div className="row-text">
       <div className="row-label">{t.relayTitle}<InfoTip tip={t.relayDesc} /></div>
-      {address && <div className="row-desc">{t.relayOn(address)}</div>}
+      {address && <div className="row-desc">{status?.enabled ? t.relayOn(address) : t.relayOff(address)}</div>}
     </div>
     <div className={address ? "remote-url-row" : "remote-url-row direct-url"}>
       {!address && <input className="ns-input" type="password" value={text} onChange={e => setText(e.target.value)}
         placeholder={t.relayPlaceholder} spellCheck={false} autoComplete="off" aria-label={t.relayTitle} aria-invalid={invalid} />}
       {address
-        ? <button className="remote-copy" onClick={() => save("")}>{t.relayRemove}</button>
+        ? <>
+          <Switch checked={status?.enabled ?? false} onChange={toggle} label={t.relayTitle} />
+          <button type="button" className={"remote-copy fb-press" + copiedFx} onClick={copyShare}>{copied ? t.relayCopied : t.relayCopy}</button>
+          <button className="remote-copy" onClick={() => save("")}>{t.relayRemove}</button>
+        </>
         : <button className="remote-copy" disabled={!link || invalid} onClick={() => save(link)}>{t.relaySave}</button>}
     </div>
-    {(invalid || failed) && <div role="alert" className="remote-port-err">{invalid ? t.relayInvalid : t.relayFailed}</div>}
+    {(invalid || failed || copyFailed) && <div role="alert" className="remote-port-err">{invalid ? t.relayInvalid : copyFailed ? t.relayCopyFailed : t.relayFailed}</div>}
   </div>;
 }

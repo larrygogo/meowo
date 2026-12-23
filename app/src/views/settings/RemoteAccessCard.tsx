@@ -225,7 +225,8 @@ export function RemoteAccessCard() {
       <section>
         <div className="sec-caption">{t.remote.advanced}</div>
         <div className="row-card remote-access-card">
-          <DirectAccess origin={origin} onChange={next => {
+          {/* 只在服务地址切换时重置草稿和在线状态。挂载后再回填会覆盖刚输入的地址。 */}
+          <DirectAccess key={origin} origin={origin} onChange={next => {
             setSelectedIp(null);
             void patch({ remote_direct_origin: next }).then(refreshSettled);
           }} />

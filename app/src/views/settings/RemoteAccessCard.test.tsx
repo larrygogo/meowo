@@ -35,6 +35,7 @@ describe("RemoteAccessCard", () => {
     render(<RemoteAccessCard />);
     const input = await screen.findByLabelText(zh.remote.directOrigin) as HTMLInputElement;
     fireEvent.change(input, { target: { value: "bad" } });
+    expect(input.value).toBe("bad");
     fireEvent.click(screen.getByRole("button", { name: "恢复默认" }));
     expect(input.value).toBe("https://p2p.meowo.io");
     expect(api.setSettings).not.toHaveBeenCalled();

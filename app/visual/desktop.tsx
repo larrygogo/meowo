@@ -493,7 +493,7 @@ async function boot(): Promise<React.ReactNode> {
         ? { enabled: true, port: 18621, boundPort: 18621, token: "demo-token", lastError: null,
             ips: [{ ip: "192.168.5.20", kind: "lan" }, { ip: "100.64.1.2", kind: "tailscale" }],
             direct: { origin: "https://p2p.meowo.io", key } }
-        : cmd === "direct_relay_address" ? "203.0.113.10:3478" : undefined);
+        : cmd === "direct_relay_status" ? { address: "203.0.113.10:3478", enabled: true } : undefined);
     }
     // ?proxy=custom：通用页的网络代理拍「自定义」，地址输入行只在这一档出现；?proxy=agents 再给 codex 单独设一条，
     // 「各 Agent 单独设置」首次打开即展开。旧场景名 settingswin-network 由分区映射落到通用页。
