@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { edit, revise, fileReply } from './file-task.mjs'
+import { workspaceReply } from './workspace.mjs'
 
 // 只提供两个本机回环模型的 HTTP 响应。工具由产品与真实 CLI 协商，调用和确认也走原生通道。
 export const first = '检查样例表格中的重复项'
@@ -91,6 +92,11 @@ export function model(record,scenario) {
     const emit = item=>{
       if (!res.destroyed) return anthropic?claude(res,body.model,item):codex(res,item)
     }
+    if (scenario.startsWith('workspace-')) {
+      const step = workspaceReply({body,tools,tool,text,cwd,scenario})
+      log({...info,...step})
+      return emit(step.reply)
+    }
     const worker = tools.includes(anthropic?'mcp__lead__meowo_ask':'meowo_ask')
     if (!anthropic && !worker && !tools.some(t=>t.startsWith('meowo_')) && !tools.includes('exec_command')) {
       log({...info,role:'auxiliary'})
@@ -171,7 +177,7 @@ export function model(record,scenario) {
     log({...info,role:'worker',msg,output,item})
     const names = tools.map(name=>name.replace(/^mcp__lead__/,''))
     assert.deepEqual(names.filter(t=>t.startsWith('meowo_')),['meowo_ask','meowo_progress','meowo_submit'])
-    if (anthropic) assert.ok(names.every(t=>t.startsWith('meowo_') || ['read','write','list'].includes(t)))
+    if (anthropic) assert.ok(names.every(t=>t.startsWith('meowo_') || ['Read','Glob','Grep','Edit','Write','Bash','PowerShell'].includes(t)))
     if (goal!==edit && !msg.previousDecisions?.includes(edit) && output) assert.match(output,/已记录|recorded/)
     if (goal===again || goal===nextTask) await delayed.get(output?'tool':'worker')
     return emit(item)

@@ -284,6 +284,23 @@ pub(super) fn request_stop(app: &AppHandle, d: &Delegation) {
     });
 }
 
+/// 停止要等执行进程真正退出。等到结果再答复，主会话才知道能不能接着自己做。
+/// 退出确认最多 3 秒（见 finish_writer），等不到就如实返回「正在停止」。
+pub(super) fn await_stopped(db: &Store, d: Delegation) -> Delegation {
+    let mut latest = d;
+    for _ in 0..100 {
+        if latest.state != State::Stopping {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        match db.delegate_get(latest.parent_id) {
+            Ok(Some(now)) if now.dispatch_id == latest.dispatch_id => latest = now,
+            _ => break,
+        }
+    }
+    latest
+}
+
 pub(super) fn reconcile(app: &AppHandle, d: &Delegation) -> Result<(), String> {
     let Some(sid) = d.child_id else { return Ok(()) };
     let db = store()?;

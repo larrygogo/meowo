@@ -9,9 +9,10 @@ import { model, first, again, limited, ask, answer, revision, coordinate, format
 
 import { recovery,recoveryCases } from './recovery.mjs'
 import { fileTask, edit, sample } from './file-task.mjs'
+import { workspaceTask } from './workspace.mjs'
 
 const [root,output,...selected] = process.argv.slice(2)
-const cases = ['ordinary','auto-claude','auto-codex','explicit-claude','explicit-codex','file','file-claude','upgrade-claude','upgrade-codex','denied-claude','read-only','interrupt',...recoveryCases]
+const cases = ['ordinary','auto-claude','auto-codex','explicit-claude','explicit-codex','file','file-claude','upgrade-claude','upgrade-codex','denied-claude','workspace-full-claude','workspace-ask-claude','read-only','interrupt',...recoveryCases]
 for (const scenario of selected.length?selected:cases) {
   assert.ok(cases.includes(scenario),scenario)
   console.log('scenario',scenario)
@@ -103,7 +104,8 @@ async function run(scenario) {
         if (provider==='claude') {
           // 授权前的代次即便目标相同也必须始终只读。
           const write = upgrade?worker.msg.version>=4:d.workspaceWrite
-          assert.equal(worker.tools.includes('mcp__lead__write'),write)
+          assert.equal(worker.tools.includes('Write'),write)
+          assert.equal(worker.tools.some(t=>['Bash','PowerShell'].includes(t)),write)
         }
       }
       assert.equal(child.profile,d.profileId)
@@ -126,8 +128,9 @@ async function run(scenario) {
       if (!await seen('.delegation-panel')) await click('','.delegation-trigger')
     }
     const permission = async (approve)=>{
-      await poll(()=>page.eval(()=>document.querySelector('.chat-approval-overlay.is-active')?.innerText
-        .includes('允许子会话修改当前目录的文件')),'approval card')
+      const wording = '允许子会话修改'+(provider==='claude'?'工作区':'当前目录')+'的文件'
+      await poll(()=>page.eval(t=>document.querySelector('.chat-approval-overlay.is-active')?.innerText
+        .includes(t),wording),'approval card')
       log({step:'workspace approval',buttons:await page.dump()})
       await show(approve?'allow-once':'deny')
       assert.equal(sessions().length,upgrade?2:1)
@@ -465,6 +468,9 @@ async function run(scenario) {
         begin,ipc,state,click,type,show,send,actor,wait,ready,log,block,rows,page,start,dock,
         sessions,reboot,db,assertRejected,cwd,provider,checkHandover
       })
+      if (scenario.startsWith('workspace-')) {
+        return await workspaceTask({scenario,home,cwd,ipc,page,poll,wait,sessions,state,send,click,show,log,rows})
+      }
       const sid = await begin()
       if (scenario==='interrupt') {
         const release = block('parent')

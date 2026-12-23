@@ -14,6 +14,15 @@ pub(crate) fn coordinating(sid: i64) -> Result<bool, String> {
     Ok(status(sid)?.is_some_and(|d| d.parent_id == sid && active(&d)))
 }
 
+/// 这次派发是否已由宿主确认停下。换了新的派发、还在停止中都不算。
+pub(crate) fn confirmed_stopped(sid: i64, dispatch: &str) -> bool {
+    status(sid).is_ok_and(|d| {
+        d.is_some_and(|d| {
+            d.parent_id == sid && d.dispatch_id == dispatch && d.state == DelegationState::Stopped
+        })
+    })
+}
+
 pub(super) fn needs_fresh_grant(old: &Delegation, goal: &str, write: bool) -> bool {
     old.can_reassign && old.goal == goal && !old.workspace_write && write
 }

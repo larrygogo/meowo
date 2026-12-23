@@ -50,6 +50,25 @@ pub(super) fn supported(init: &Value) -> bool {
         && meowo_agent::lead_install::parse_version(Some(version)).is_some_and(|v| v >= (0, 179, 0))
 }
 
+/// 新线程的主动派活说明。这个字段会顶掉用户 config.toml 里的 developer_instructions，所以接在
+/// 它后面一起发；读不到用户配置就不加，宁可少一段说明也不丢用户的要求。
+pub(super) fn advice(peer: &Peer, cwd: &str) -> Option<String> {
+    let config = peer
+        .request("config/read", json!({"cwd":cwd}), Some(RPC_TIMEOUT))
+        .ok()?;
+    merged_advice(&config)
+}
+
+fn merged_advice(config: &Value) -> Option<String> {
+    let advice = coordinator::advice("meowo_");
+    match config.get("config")?.get("developer_instructions") {
+        None | Some(Value::Null) => Some(advice),
+        Some(Value::String(own)) if own.trim().is_empty() => Some(advice),
+        Some(Value::String(own)) => Some(format!("{own}\n\n{advice}")),
+        Some(_) => None,
+    }
+}
+
 fn isolated_params(cwd: &str, model: &str) -> Value {
     json!({
         "cwd":cwd, "model":model, "allowProviderModelFallback":false,
@@ -376,6 +395,16 @@ pub(crate) fn approve_write(sid: i64, id: &str, goal: &str) -> Result<bool, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dispatch_advice_keeps_the_users_own_instructions() {
+        let advice = merged_advice(&json!({"config":{"developer_instructions":null}})).unwrap();
+        assert!(advice.contains("meowo_dispatch") && !advice.contains("mcp__lead__"));
+        let both = merged_advice(&json!({"config":{"developer_instructions":"只用英文写注释"}})).unwrap();
+        assert!(both.starts_with("只用英文写注释") && both.ends_with(&advice));
+        assert!(merged_advice(&json!({})).is_none());
+        assert!(merged_advice(&json!({"config":{"developer_instructions":7}})).is_none());
+    }
 
     #[test]
     fn delegation_native_no_builtin_or_execution_tool_when_coordinating() {
