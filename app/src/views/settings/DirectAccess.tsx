@@ -19,8 +19,6 @@ export function DirectAccess({ origin, onChange }: { origin: string; onChange: (
   const [text, setText] = useState(origin || DEFAULT_ORIGIN);
   const [online, setOnline] = useState(false);
   useEffect(() => {
-    setText(origin || DEFAULT_ORIGIN);
-    setOnline(false);
     if (!origin || typeof BroadcastChannel !== "function") return;
     const channel = new BroadcastChannel("meowo.direct.status");
     channel.onmessage = e => { if (typeof e.data === "boolean") setOnline(e.data); };

@@ -12,7 +12,7 @@ vi.mock("../../api", async (original) => ({ ...(await original<typeof import("..
 import { RelayAccess } from "./DirectAccess";
 import { zh } from "../../i18n/zh";
 
-const ADDRESS = "124.220.33.132:3478";
+const ADDRESS = "203.0.113.7:3478";
 
 afterEach(cleanup);
 
