@@ -159,3 +159,23 @@ fn task_progress_and_manual_close() {
     );
     assert!(select(&db, "P", "W", "").unwrap().is_empty());
 }
+
+#[test]
+fn approve_edited_duplicate_keeps_active_memory_and_replay_guard() {
+    let db = database();
+    db.execute("INSERT INTO memory_auto VALUES('manual-review',1)", []).unwrap();
+    insert(&db, "P", 1, "使用 Bun", false, true).unwrap();
+    insert(&db, "Q", 1, "使用 Bun", false, true).unwrap();
+    let active = entries(&db, Some("P")).unwrap()[0].id;
+    db.execute("UPDATE memory_review SET checked=0 WHERE id=?", [active]).unwrap();
+    let candidate = "这个项目统一用 Bun 安装";
+    insert(&db, "P", 2, candidate, true, false).unwrap();
+    let pending = entries(&db, None).unwrap().into_iter().find(|e| e.pending).unwrap();
+    approve(&db, pending.id, "使用 Bun").unwrap();
+    insert(&db, "P", 2, candidate, true, false).unwrap();
+    assert_eq!(entries(&db, None).unwrap().len(), 2);
+    assert_eq!(ranked(&db, "P", "Bun").unwrap()[0].id, active);
+    assert_eq!(entries(&db, Some("Q")).unwrap().len(), 1);
+    let pending: i64 = db.query_row("SELECT count(*) FROM pending_memory", [], |r| r.get(0)).unwrap();
+    assert_eq!(pending, 0);
+}
