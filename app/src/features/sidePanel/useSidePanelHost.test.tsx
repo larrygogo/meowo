@@ -80,6 +80,7 @@ const base: Deps = {
   compact: false,
   onMention: () => {},
   onInsertPrompt: () => {},
+  tasks: null,
 };
 
 const press = (code: string, mods: { shift?: boolean; ctrl?: boolean } = {}) =>

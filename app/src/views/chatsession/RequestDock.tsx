@@ -40,10 +40,12 @@ type Props = {
   dirs: readonly string[];
   onError: (message: string) => void;
   onState?: (state: RequestDockState) => void;
+  /** 从别的会话里代看时，卡片写明属于谁。不接数字键和 Esc，那些归正在看的主会话，这里只认按钮。 */
+  owner?: string;
 };
 
 export const RequestDock = forwardRef<RequestDockHandle, Props>(function RequestDock(
-  { sessionId, journal, returnFocusTo, active, dirs, onError, onState },
+  { sessionId, journal, returnFocusTo, active, dirs, onError, onState, owner },
   ref,
 ) {
   const t = useT();
@@ -100,7 +102,7 @@ export const RequestDock = forwardRef<RequestDockHandle, Props>(function Request
     setEscArmed(false);
     void decide("deny");
   };
-  const pendingModel = active && approvalModel?.live && approvalModel.state === "pending" ? approvalModel : null;
+  const pendingModel = active && !owner && approvalModel?.live && approvalModel.state === "pending" ? approvalModel : null;
   useImperativeHandle(ref, () => ({
     escFromComposer: () => {
       if (!pendingModel?.actions.deny || resolving) return false;
@@ -175,6 +177,7 @@ export const RequestDock = forwardRef<RequestDockHandle, Props>(function Request
       <ApprovalRequestCard
         key={approvalModel.requestId}
         model={approvalModel}
+        owner={owner}
         countdown={approvalCountdown}
         resolving={resolving}
         error={broker.errorFor(approvalModel.requestId)}
@@ -188,7 +191,7 @@ export const RequestDock = forwardRef<RequestDockHandle, Props>(function Request
       <ApprovalCard
         returnFocusTo={returnFocusTo}
         className="chat-screen-approval"
-        title={cardTitle("question", t)}
+        title={owner ? t.delegation.ownedCard(owner, cardTitle("question", t)) : cardTitle("question", t)}
         badge={cardBadge("question", "pending", t)}
         actions={<button type="button" className="btn-primary" disabled={!answerMap} aria-disabled={resolving || undefined} onClick={() => void submit()}>{t.chat.submitAnswer}</button>}
       >

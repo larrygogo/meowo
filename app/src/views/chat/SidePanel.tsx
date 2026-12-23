@@ -3,6 +3,7 @@ import type { BrowserPaneInfo, ShellTerminalInfo } from "../../api";
 import { useT } from "../../i18n";
 import { BrowserPane } from "./BrowserPane";
 import { LeadPanelTab, type LeadTaskState } from "./LeadPanel";
+import { TasksPanel } from "../../features/delegation/TasksPanel";
 import { ItemProgressPanel } from "../../features/items/ItemProgressPanel";
 import { PathMenu, type PathMenuItem } from "./pathMenu";
 import type { ScmReveal } from "./SourceControl";
@@ -90,6 +91,7 @@ export const SidePanel = memo(function SidePanel(props: Props) {
     // Lead 只在这个会话确实有任务时列：没任务的会话开出来只有一句「没有任务」。
     if (model.lead?.task && !open.has("lead")) items.push({ key: "lead", label: t.chat.leadEntry, icon: ICONS.lead, onSelect: actions.openLead });
     if (model.itemData && !open.has("item")) items.push({ key: "item", label: t.items.tabLabel, icon: ICONS.item, onSelect: actions.openItem });
+    if (model.tasks && !open.has("tasks")) items.push({ key: "tasks", label: t.delegation.title, icon: ICONS.tasks, onSelect: actions.openTasks });
     return items;
   };
   const tabMenu = (tab: PanelTab, x: number, y: number) => {
@@ -123,8 +125,10 @@ export const SidePanel = memo(function SidePanel(props: Props) {
           closeLabel={t.chat.tabClose}
           agentBusy={(tab) => tab.type === "browser" && tab.paneId !== null && !!panes.get(tab.paneId)?.agentActive}
           agentLabel={t.chat.browserAgentActive}
-          waiting={(tab) => tab.type === "browser" && tab.paneId !== null && !!panes.get(tab.paneId)?.permission}
-          waitingLabel={t.chat.browserPermissionWaiting}
+          waiting={(tab) => {
+            if (tab.type === "tasks") return model.tasks && model.tasks.groups.pending.length > 0 ? t.delegation.pendingTip : null;
+            return tab.type === "browser" && tab.paneId !== null && panes.get(tab.paneId)?.permission ? t.chat.browserPermissionWaiting : null;
+          }}
           onOverflow={setOverflowing}
         />
         <span className="chat-diff-spacer" data-tauri-drag-region />
@@ -242,6 +246,10 @@ export const SidePanel = memo(function SidePanel(props: Props) {
           actions={model.itemData.actions}
         />
       )}
+      {active?.type === "tasks" && !collapsed && (
+        <TasksPanel key={model.sessionId} tasks={model.tasks ?? null} selected={active.task ?? null}
+          onSelect={actions.selectTask} onInsertPrompt={model.onInsertPrompt} />
+      )}
       {active?.type === "files" && (
         <FilesTab
           key={model.sessionId}
@@ -271,7 +279,7 @@ export function tabsCompact(headWidth: number, tabs: number, ui: number): boolea
   return headWidth < (tabs * 96 + 150) * ui;
 }
 
-function TabBar({ state, actions, title, onContextMenu, closeLabel, agentBusy, agentLabel, waiting, waitingLabel, onOverflow }: {
+function TabBar({ state, actions, title, onContextMenu, closeLabel, agentBusy, agentLabel, waiting, onOverflow }: {
   state: PanelState;
   actions: PanelActions;
   title: (tab: PanelTab) => string;
@@ -280,9 +288,8 @@ function TabBar({ state, actions, title, onContextMenu, closeLabel, agentBusy, a
   /** 这个页签此刻是不是 agent 在操作（浏览器页签上亮一个点）。 */
   agentBusy: (tab: PanelTab) => boolean;
   agentLabel: string;
-  /** 页签里的网页在等用户答复权限请求。 */
-  waiting: (tab: PanelTab) => boolean;
-  waitingLabel: string;
+  /** 页签里有东西在等用户处理（网页的权限请求、子任务）：返回说明，没有为 null。 */
+  waiting: (tab: PanelTab) => string | null;
   /** 页签放不下（需要横向滚动）时通知外面，好显示「全部页签」按钮。 */
   onOverflow: (overflowing: boolean) => void;
 }) {
@@ -405,6 +412,7 @@ function TabBar({ state, actions, title, onContextMenu, closeLabel, agentBusy, a
       {state.tabs.map((tab, index) => {
         const isActive = tab.key === state.active;
         const name = title(tab);
+        const waitingLabel = waiting(tab);
         return (
           <button
             key={tab.key}
@@ -428,7 +436,7 @@ function TabBar({ state, actions, title, onContextMenu, closeLabel, agentBusy, a
           >
             {ICONS[tab.type]}
             <span className="side-panel-tab-name">{name}</span>
-            {waiting(tab)
+            {waitingLabel
               ? <span className="side-panel-tab-waiting" title={waitingLabel} aria-label={waitingLabel} />
               : agentBusy(tab) && <span className="side-panel-tab-agent" title={agentLabel} aria-label={agentLabel} />}
             {/* 关闭叉在页签按钮里面：按钮的子元素对读屏是「纯展示」，嵌套的 role=button 本来就

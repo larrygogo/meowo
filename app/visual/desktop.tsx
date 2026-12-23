@@ -17,6 +17,7 @@ import { chatMock } from "../src/demo/chatData";
 import { panelMock } from "../src/demo/panelData";
 import { checkpointSceneMock } from "./checkpointScene";
 import { reviewSceneMock } from "./reviewScene";
+import { taskSceneMock } from "./taskScene";
 import { makeSession } from "../src/demo/data";
 import { savePanel } from "../src/views/chat/panelTabs";
 import { SETTINGS_SECTION_KEY } from "../src/settingsNav";
@@ -150,6 +151,17 @@ async function boot(): Promise<React.ReactNode> {
     setExtraMock((cmd, args) => tms(cmd, args) ?? scmMock(cmd) ?? chat(cmd));
     installMocks("chat");
     bootAppearance({ scale: true });
+    const { ChatWindow } = await import("../src/views/ChatWindow");
+    return <div className="demo-chat-frame" style={{ position: "fixed", inset: 0, overflow: "hidden" }}><ChatWindow /></div>;
+  }
+  if (scene === "tasks") {
+    window.history.replaceState({}, "", `${location.pathname}?${q.toString()}&sessionId=${CHAT_SESSION_ID}`);
+    const chat = chatMock(lang);
+    const tasks = taskSceneMock(lang, q, chat);
+    setExtraMock((cmd, args) => tasks(cmd, args) ?? scmMock(cmd) ?? chat(cmd));
+    installMocks("chat");
+    bootAppearance({ scale: true });
+    await (await import("../src/platform")).detectHostOs();
     const { ChatWindow } = await import("../src/views/ChatWindow");
     return <div className="demo-chat-frame" style={{ position: "fixed", inset: 0, overflow: "hidden" }}><ChatWindow /></div>;
   }

@@ -340,8 +340,9 @@ export type ChatItem = GeneratedChatItem;
 export type ChatHistory = ChatHistoryDto;
 
 // 仅桌面可调用：宿主按真实会话检查目录、账号和操作权限。手机桥不暴露委派命令。
-export function getDelegation(sessionId: number): Promise<Delegation | null> {
-  return invoke("delegation_get", { sessionId });
+/** 主会话还没验收的全部子任务，按编号排列。执行者的会话只返回它自己那件。 */
+export function delegationTasks(sessionId: number): Promise<Delegation[]> {
+  return invoke("delegation_tasks", { sessionId });
 }
 export function delegationHistory(sessionId: number): Promise<Delegation[]> {
   return invoke("delegation_history", { sessionId });

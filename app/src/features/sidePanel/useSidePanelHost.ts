@@ -13,6 +13,8 @@ import { setPreviewSession } from "../../views/chat/phonePreview";
 import { absolutePath, externalFileTarget, previewPath, type RevealFile } from "../../views/chat/panelReveal";
 import { previewAsImage } from "../../views/chat/filePreview";
 import { useChangesHost } from "../changes/useChangesHost";
+import type { TasksLink } from "../delegation/DelegationDock";
+import type { SessionTasks } from "../delegation/useSessionTasks";
 import { useSessionLead } from "../lead/useSessionLead";
 import { useSessionFileRoots, useSessionPanelModel, type SessionItemPanelData } from "./model";
 import { useSessionInfoToggle } from "./useSessionInfoToggle";
@@ -47,6 +49,8 @@ export type SidePanelHostDeps = {
   onInsertPrompt: (text: string) => void;
   /** 当前会话归属的事项数据（进展页签用）；null = 普通会话。 */
   itemData?: SessionItemPanelData | null;
+  /** 会话的子任务；null = 没有。 */
+  tasks: SessionTasks | null;
 };
 
 export type SidePanelHostState = ReturnType<typeof useSidePanelHost>;
@@ -60,7 +64,7 @@ export type PanelTitleBarProps = {
   onTogglePanel: () => void;
   onToggleItem: () => void;
   panelAgentBusy: boolean;
-  panelWaiting: boolean;
+  panelWaiting: "browser" | "tasks" | null;
   info: { open: boolean; onToggle: () => void } | null;
 };
 
@@ -73,7 +77,7 @@ export type PanelTitleBarProps = {
 export function useSidePanelHost(deps: SidePanelHostDeps) {
   const {
     sessionId, cwd, liveCwd, sessionEnded, dirGone, setSendError, journalSteps, journalList, items,
-    chatShown, ccSessionId, settingsOpen, pageCovered, compact, onMention, onInsertPrompt, itemData = null,
+    chatShown, ccSessionId, settingsOpen, pageCovered, compact, onMention, onInsertPrompt, itemData = null, tasks,
   } = deps;
   // 右侧面板：改动、文件、终端、浏览器同一排页签，按会话各存一份（照 Kimi Code，
   // 模型见 chat/panelTabs.ts，状态与动作见 chat/usePanel.ts）。
@@ -241,7 +245,14 @@ export function useSidePanelHost(deps: SidePanelHostDeps) {
     onInsertPrompt: remoteUi() ? null : onInsertPrompt,
     lead: remoteUi() ? null : lead.leadState,
     itemData,
+    tasks,
   });
+  const tasksShown = shownPanelState.visible && panel.active?.type === "tasks";
+  const { toggleTasks } = panelActions;
+  const tasksLink = useMemo<TasksLink>(
+    () => ({ shown: tasksShown, onToggle: liveCwd ? toggleTasks : null }),
+    [tasksShown, liveCwd, toggleTasks],
+  );
 
   // 手机面板切页（RemotePanel 的 onTabChange）。RemotePanel 是 memo 的，这里给内联函数的话每次击键都是
   // 新引用，memo 失效、整棵文件树跟着重新比对；panelActions 本身由 usePanel 的 useMemo 稳住。
@@ -270,7 +281,8 @@ export function useSidePanelHost(deps: SidePanelHostDeps) {
       else panelActions.openItem();
     },
     panelAgentBusy: !panelState.visible && panel.agentBusy,
-    panelWaiting: !panelState.visible && panel.permissionWaiting,
+    // 收起时，里面有东西在等用户：网页的权限请求优先，其次是子任务。
+    panelWaiting: panelState.visible ? null : panel.permissionWaiting ? "browser" : tasks && tasks.groups.pending.length > 0 ? "tasks" : null,
     info: !remoteUi() && liveCwd && !panelState.visible ? { open: info.open, onToggle: info.toggleInfo } : null,
   };
   // 命令面板里的面板类命令：与快捷键监听调同一组动作。认得的返回 true。
@@ -305,6 +317,7 @@ export function useSidePanelHost(deps: SidePanelHostDeps) {
     prCwd: changes.prCwd,
     reviewComments,
     lead,
+    tasksLink,
     revealChange,
     revealFile,
     remoteImage: remoteImage?.sessionId === sessionId && !pageCovered ? remoteImage : null,
