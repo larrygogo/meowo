@@ -346,7 +346,7 @@ fn offer_choices_tool() -> Value {
 fn send_file_tool() -> Value {
     tool(
         SEND_FILE,
-        "复制一个本地文件快照，并在对话里显示文件卡。文本格式会自动附上一段受限内容预览。电脑端可以打开、定位或另存，手机端可以下载。只接受单个本地文件，不接受文件夹和网址，单个不超过 512MB。调用结果不会返回完整文件内容。",
+        "用户要你发送、提供或下载本机文件时，必须调用这个工具。交付物包括安装包、报告、导出的表格或 PDF、日志压缩包和生成的配置文件。工具会复制一份文件快照，并在对话里显示文件卡，电脑端可以打开、定位或另存，手机端可以下载。不要生成 sandbox: 下载链接，不要只用复制命令（如 Copy-Item 或 cp），也不要在回复里贴路径让用户自己找。文本格式会自动附上一段受限内容预览。只接受单个本地文件，不接受文件夹和网址，单个不超过 512MB。调用结果不会返回完整文件内容。",
         json!({
             "path": { "type": "string", "description": "文件的本地路径（绝对路径，或相对当前工作目录）" },
             "caption": { "type": "string", "description": "可选。随文件卡显示给用户的一句说明，比如这是什么、怎么用" }
@@ -742,6 +742,10 @@ mod tests {
     fn send_file_description_documents_inline_text_preview() {
         let tool = send_file_tool();
         let description = tool["description"].as_str().unwrap();
+        assert!(description.contains("发送、提供或下载本机文件时，必须调用这个工具"));
+        assert!(description.contains("安装包"));
+        assert!(description.contains("不要生成 sandbox: 下载链接"));
+        assert!(description.contains("Copy-Item 或 cp"));
         assert!(description.contains("文本格式会自动附上一段受限内容预览"));
         assert!(description.contains("手机端可以下载"));
     }
