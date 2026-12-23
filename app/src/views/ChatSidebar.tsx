@@ -1011,15 +1011,26 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
   }, [agentFilter, ordered, reachedEnd, sessions]);
   const childrenByParent = useMemo(() => {
     const rows = new Map<number, LiveSession[]>();
+    const states = new Map(delegationLinks.map((link) => [link.sessionId, link.state]));
+    // 子会话结束后不再占位，旧记录从主会话任务栏的「历史」进入。失败的要用户看到，
+    // 留到同一主会话再次派发为止（索引按创建时间倒序，第一条就是最新一次）。
+    // 正打开或等审批的照常显示。
+    const shown = (item: LiveSession, latest: boolean) => {
+      const id = item.session.id;
+      if (id === activeId || approvalAwaitingIds.has(id)) return true;
+      if (item.archived && !archivedView) return false;
+      const state = states.get(id);
+      return state !== "stopped" && state !== "accepted" && (state !== "failed" || latest);
+    };
     const byId = new Map((sessions ?? []).map((item) => [item.session.id, item]));
     for (const [parentId, childIds] of hierarchy.byParent) {
       const children = childIds
         .map((childId) => byId.get(childId))
-        .filter((item): item is LiveSession => !!item);
+        .filter((item): item is LiveSession => !!item && shown(item, item.session.id === childIds[0]));
       if (children.length > 0) rows.set(parentId, [...new Map(children.map((item) => [item.session.id, item])).values()]);
     }
     return rows;
-  }, [hierarchy.byParent, sessions]);
+  }, [hierarchy.byParent, sessions, delegationLinks, activeId, approvalAwaitingIds, archivedView]);
   const visibleDeepHits = useMemo(
     () => deepHits?.filter((hit) => !hierarchy.childParent.has(hit.sessionId)) ?? null,
     [deepHits, hierarchy.childParent],
