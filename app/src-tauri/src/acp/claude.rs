@@ -30,7 +30,6 @@ use serde_json::{json, Value};
 use super::unapplied::Setting;
 
 mod coordinator;
-mod files;
 mod guard;
 mod worker;
 
@@ -435,7 +434,7 @@ fn spawn(
 ) -> Result<i64, String> {
     let exe = argv.first().ok_or("找不到启动命令")?;
     let claude_id = claude_id.to_string();
-    let worker = worker::Worker::from_options(cwd, selections)?;
+    let worker = worker::Worker::from_options(selections)?;
     let restricted = worker.is_some() || crate::delegation::coordinator::marked(selections);
     let mut args = if restricted {
         let args = coordinator::args(&argv[1..], &claude_id, worker.as_ref());
@@ -477,9 +476,12 @@ fn spawn(
         ));
     }
     // 虚拟工作区的实体目录（任务 20261205-virtual-workspace）：与托管终端同一套 --add-dir 与环境变量。
+    // 执行者也要：它的 cwd 是工作区的说明目录，不登记项目目录就读不到仓库。
     let mut grant_env = Vec::new();
-    if !restricted {
+    if !restricted || worker.is_some() {
         args.extend(crate::lead_runtime::workspace_grant("claude", env, Some(cwd), &mut grant_env));
+    }
+    if !restricted {
         let memory = crate::memory_scope::launch_args("claude", env, Some(cwd), &args);
         args.extend(memory);
         if cfg!(windows) { guard::append(&mut args); }
@@ -497,6 +499,8 @@ fn spawn(
     }
     if restricted {
         cmd.env("ENABLE_TOOL_SEARCH", "false");
+        // 执行者的回合结束就要交代结果，不能留命令在后台继续改文件。
+        cmd.env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1");
     }
     // 托管终端的通道不给它：没有终端可认领，状态由这里直接写。
     cmd.env_remove(meowo_reporter::hook_http::ENV_PORT)
@@ -558,6 +562,7 @@ fn spawn(
     if let Some((_, token)) = &mcp_token {
         broker.rebind_chat_token(token, sid);
     }
+    let expected_mode = worker.as_ref().map_or("dontAsk", |w| worker::mode(w.write));
     let coordinator = if let Some(worker) = worker {
         Some(coordinator::Channel::new(None, Some(worker), true))
     } else if restricted || cfg!(windows) {
@@ -626,7 +631,7 @@ fn spawn(
     }
     match session.control(initialize, Some(SETUP_TIMEOUT)) {
         Ok(response) => {
-            if restricted && response["current_permission_mode"] != "dontAsk" {
+            if restricted && response["current_permission_mode"] != expected_mode {
                 let _ = stop(sid);
                 return Err("delegation/unsupported".into());
             }
@@ -740,10 +745,11 @@ fn on_message(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>, ms
         if msg["type"] == "control_request" {
             let request = &msg["request"];
             if !channel.restricted && request["subtype"] == "hook_callback" {
-                guard::hook(session, channel, &msg);
+                guard::hook(sid, session, channel, &msg);
                 return;
             }
-            if channel.blocks_execution() || request["subtype"] == "mcp_message" {
+            let worker_asks = channel.worker.is_some() && request["subtype"] == "can_use_tool";
+            if (channel.blocks_execution() && !worker_asks) || request["subtype"] == "mcp_message" {
                 coordinator::handle(sid, session, channel, &msg);
                 return;
             }
@@ -1310,6 +1316,9 @@ fn ask_permission(
     request: &Value,
     mode_at_request: Option<&str>,
 ) -> Value {
+    if let Some((channel, worker)) = session.coordinator.as_ref().and_then(|c| Some((c, c.worker.as_ref()?))) {
+        return worker::permit(session, worker, channel, sid, control_id, request);
+    }
     if full_access_answers(session.full_access.load(Ordering::SeqCst), mode_at_request, request) {
         return permission_response(&ApprovalDecision::Allow, &request["input"]);
     }

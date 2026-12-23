@@ -21,7 +21,7 @@ if ($LASTEXITCODE -eq 0) { node scripts/lead-p1/desktop.mjs $probe $env:TEMP }
 
 ~~~powershell
 node scripts/lead-p1/desktop.mjs $probe $env:TEMP auto-claude auto-codex explicit-claude explicit-codex
-node scripts/lead-p1/desktop.mjs $probe $env:TEMP file-claude file upgrade-claude upgrade-codex denied-claude read-only
+node scripts/lead-p1/desktop.mjs $probe $env:TEMP file-claude file upgrade-claude upgrade-codex denied-claude read-only workspace-full-claude workspace-ask-claude
 node scripts/lead-p1/desktop.mjs $probe $env:TEMP ordinary interrupt role role-codex queue reassign clear profile legacy draft limits restart unbound
 node scripts/lead-p1/desktop.mjs $probe $env:TEMP progress-codex progress-claude result-codex result-claude
 ~~~
@@ -53,8 +53,9 @@ node scripts/lead-p1/acp-refuse.mjs $probe $env:TEMP missing
 测试使用真实 Tauri AppHandle、产品 ChatWindow、会话适配器、SQLite、Claude Code 和 Codex CLI。HTTP 模型响应由本机脚本按场景合成，工具调用仍由真实 CLI 交给宿主执行。不能从结果推断线上模型会怎样判断任务难度。WebView2 的开发者协议经独立子进程管道收发，鼠标和文字输入通过浏览器分发。不会打开浏览器调试端口或操作其他窗口。
 
 - auto-claude、auto-codex 在普通会话讨论表格，再用自然语言要求核查日期。主会话决定派发、转达问题、接收补充、退回修改、核对第二版。用户直接提出下一件事，完成后继续普通对话。检查实际工具集、同一原生主会话、聊天记录和两件任务的独立历史。explicit-claude、explicit-codex 从新建页选择具体模型再次执行。主、子会话真实 HTTP 请求中的模型、账号和存档必须一致。
-- file-claude、file 进入普通会话后切换模型，通过聊天要求修改测试目录的 sample.csv。Claude 默认权限须在常规审批卡点「允许一次」，Codex 沿用已有工作区写入和按需审批。子会话通过受限文件工具或真实 exec_command 读、改、读回，再按对话中的新要求增加次数列。驱动独立读取磁盘，校验两版文件的全部行、随机批次、SHA-256 和发送给主会话的证据。
+- file-claude、file 进入普通会话后切换模型，通过聊天要求修改测试目录的 sample.csv。Claude 默认权限须在常规审批卡点「允许一次」，Codex 沿用已有工作区写入和按需审批。子会话通过限定目录的 Read、Write 或真实 exec_command 读、改、读回，再按对话中的新要求增加次数列。驱动独立读取磁盘，校验两版文件的全部行、随机批次、SHA-256 和发送给主会话的证据。
 - upgrade-claude、upgrade-codex 在只读任务已提交时补充修改文件的要求。先拒绝审批，确认原任务、版本和文件都没变。再次提出要求并批准，检查原执行者确已停止，新一代保留原目标、补充、成果和模型，再实际改写样本。denied-claude 与 read-only 分别验证首次申请被拒、明确只读不能启动写任务。
+- workspace-full-claude、workspace-ask-claude 从多目录工作区发起，项目仓库不在会话目录内。子会话须读到仓库文件并执行真实命令。完全访问的主会话不再逐条询问，请求批准的主会话须在子会话点「允许一次」。子会话提问后主会话停掉它，同一轮里直接写文件，检查确认停止后立即恢复执行。
 - ordinary 从普通对话发起，另外覆盖可选的进度区答复、两次交付、手动验收、查看历史、返回主会话、插话优先、暂停恢复、直接在子会话补充、确认停止、从主会话要求重做、离线回报和补充。未交付回执按子会话、主会话、版本、类型和实际内容匹配。
 - Codex 的自动派发、重新安排和只读交接失败按对应的用户消息、回合 ID、日志与主对话分隔线核对。interrupt 在真实推理请求发出后按主会话的「中断」，检查真实中断仍保留。
 - role、role-codex 在任务执行时尝试让主会话直接写入专用目录，检查工具调用被拒且标记文件未创建。重开后仍须拒绝，受限会话还能读进度。

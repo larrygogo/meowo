@@ -20,7 +20,7 @@ use tauri::{AppHandle, Emitter};
 pub(crate) use delivery::{
     closed, completed, profile_changed, reopened, track, track_receipt, turn_done, user_input, wake,
 };
-pub(crate) use identity::{check_session_change, coordinating, pinned};
+pub(crate) use identity::{check_session_change, confirmed_stopped, coordinating, pinned};
 pub(crate) use launch::{before_reopen, reject_replacement, reject_worker, worker_policy};
 pub(crate) use worker::{can_deliver, tool_call, turn_started};
 
