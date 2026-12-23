@@ -908,7 +908,7 @@ export function ChatWindow() {
   // 识别窗口到点自灭、模式维度与权限维度、可切换的引擎、清不可达档、记住进计划之前那档：features/modelMode/useModelModeData。
   // 三个 effect 在这里按原来的先后注册。
   const modeData = useModelModeData({
-    sessionId, history, chatUi, provider, agentsForOptions, currentAgentDescriptor, permissionOption,
+    sessionId, chatPage, history, chatUi, provider, agentsForOptions, currentAgentDescriptor, permissionOption,
     menuWatchUntil: menus.menuWatchUntil, setUnreachableModes: menus.setUnreachableModes, beforePlanRef: menus.beforePlanRef,
   });
   const { switchTargets, menuWatching, modeControls, permissionDimension } = modeData;

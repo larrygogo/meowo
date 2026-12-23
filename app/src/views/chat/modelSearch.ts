@@ -93,6 +93,6 @@ export function useModelNavigation(rows: readonly { id: string }[], currentId: s
       onChange: (event: ChangeEvent<HTMLInputElement>) => change(event.target.value),
     },
     rowProps: (id: string) => ({ id: rowId(id), "data-highlighted": id === highlighted || undefined }),
-    clear: () => { change(""); input.current?.focus(); },
+    clear: (focus = true) => { change(""); if (focus) input.current?.focus(); },
   };
 }

@@ -252,6 +252,9 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "agent_models",
     "agent_model_catalog",
     "model_sources",
+    // 只在原对话里切换，复用桌面对来源、空闲状态和目标账号的复核。密钥和复制会话仍留在本机。
+    "switch_session_source",
+    "switch_session_engine",
     // 会话设置（任务 20261114-tui-model-switch）：读 CLI 配置的默认值、列自定义 agent、切模型/模式。
     // 切换的值只认插件清单里的 id，宿主不把用户输入拼进 argv；运行中/有审批时前端不调。
     "agent_launch_defaults",
@@ -1923,6 +1926,18 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
             let a = args!(AgentModelCatalogArgs);
             reply(crate::model_sources::model_sources(a.provider, a.session_id, a.cwd).await)
         }
+        "switch_session_source" => {
+            let a = args!(SwitchSessionSourceArgs);
+            reply(crate::terminal::source::switch_session_source(
+                app.clone(), a.session_id, a.provider, a.from, a.source, a.model,
+            ).await)
+        }
+        "switch_session_engine" => {
+            let a = args!(SwitchSessionEngineArgs);
+            reply(crate::terminal::engine::switch_session_engine(
+                app.clone(), a.session_id, a.from, a.provider, a.source, a.model,
+            ).await)
+        }
         "record_session_settings" => {
             let a = args!(RecordSessionSettingsArgs);
             reply(crate::session_settings::record_session_settings(app.clone(), state, a.session_id, a.model, a.modes).await)
@@ -3032,6 +3047,9 @@ Connection: close
             "list_profiles",
             "set_active_profile",
             "apply_active_profile_to_sessions",
+            "model_sources",
+            "switch_session_source",
+            "switch_session_engine",
         ] {
             assert!(BRIDGED_COMMANDS.contains(&cmd), "{cmd} 应在白名单");
         }
@@ -3800,6 +3818,15 @@ Connection: close
                     .and_then(|_| parse::<AgentModelCatalogArgs>(br#"{"provider":"opencode","sessionId":null,"cwd":"C:/repo"}"#))
                     .map(|_| ())
             }
+            "switch_session_source" => parse::<SwitchSessionSourceArgs>(
+                br#"{"sessionId":5,"provider":"kimi","from":{"id":null,"relay":false},"source":{"id":"work","relay":true},"model":"k3"}"#,
+            ).map(|_| ()),
+            "switch_session_engine" => parse::<SwitchSessionEngineArgs>(
+                br#"{"sessionId":5,"from":"kimi","provider":"codex","source":{"id":"work","relay":true},"model":"gpt"}"#,
+            )
+            .and_then(|_| parse::<SwitchSessionEngineArgs>(br#"{"sessionId":5,"from":"kimi","provider":"codex","source":null,"model":null}"#))
+            .and_then(|_| parse::<SwitchSessionEngineArgs>(br#"{"sessionId":5,"from":"kimi","provider":"codex"}"#))
+            .map(|_| ()),
             "session_live_settings" => parse::<SessionArg>(br#"{"sessionId":42}"#).map(|_| ()),
             "record_session_settings" => parse::<RecordSessionSettingsArgs>(br#"{"sessionId":42,"model":"kimi-code/k3","modes":{"permission":"manual"}}"#).map(|_| ()),
             "queue_session_settings" => parse::<QueueSessionSettingsArgs>(br#"{"sessionId":42,"request":{"modes":{"work":"plan"},"label":"x"}}"#).map(|_| ()),

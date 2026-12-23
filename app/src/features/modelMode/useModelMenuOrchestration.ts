@@ -152,11 +152,11 @@ export type ModelProbe = ReturnType<typeof useModelProbe>;
 
 export type ModelModeDataDeps = {
   sessionId: number;
+  chatPage: boolean;
   history: ChatHistory | null;
   chatUi: ChatUi | null;
   provider: AgentId | null | undefined;
   agentsForOptions: AgentDescriptor[] | null;
-  /** 当前会话 provider 的 descriptor（切换引擎的可见性看它的 supports_chat_export）。 */
   currentAgentDescriptor: AgentDescriptor | null;
   /** 插件声明的权限启动项（有就以它为权限维度）。 */
   permissionOption: LaunchOption | null;
@@ -167,15 +167,14 @@ export type ModelModeDataDeps = {
 
 /// 4. 识别窗口到点自灭、模式维度与权限维度、可切换的引擎、换会话 / 重连清不可达档、记住进计划之前那档。
 export function useModelModeData({
-  sessionId, history, chatUi, provider, agentsForOptions, currentAgentDescriptor, permissionOption,
+  sessionId, chatPage, history, chatUi, provider, agentsForOptions, currentAgentDescriptor, permissionOption,
   menuWatchUntil, setUnreachableModes, beforePlanRef,
 }: ModelModeDataDeps) {
-  // 远程桥的白名单没有放行 copy_session_to_provider——远程直接不给这一组，免得用户点了收一句 404。
-  // 同样在宿主起进程的分叉（fork_session）是放行的；要不要一并放行属于远程安全面的取舍，
-  // 不在对话窗这一层决定（走查输入 B10，另立任务）。
-  const switchTargets = !remoteUi() && currentAgentDescriptor?.supports_chat_export
-    ? (agentsForOptions ?? []).filter((agent) => agent.installed && agent.id !== provider)
-    : [];
+  // 原对话切换用对话日志，不需要导出终端记录。手机桥不支持复制，收藏和默认模型也只列能原地切换的目标。
+  const inPlace = chatPage && sessionId > 0 ? currentAgentDescriptor : null;
+  const canCopy = !remoteUi() && currentAgentDescriptor?.supports_chat_export;
+  const switchTargets = (agentsForOptions ?? []).filter((agent) =>
+    agent.installed && agent.id !== provider && (canCopy || (inPlace && agent.supports_chat_ui)));
   // 识别窗口是个时间点，不是布尔——过期后要真的停下来，故用一个到点自灭的计时器驱动重渲染。
   const [menuWatching, setMenuWatching] = useState(false);
   useEffect(() => {
@@ -202,7 +201,7 @@ export function useModelModeData({
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- beforePlanRef 是 useRef 对象，引用稳定，依赖同原来
   }, [history?.agentModes]);
-  return { switchTargets, currentAgentDescriptor, menuWatching, modeControls, permissionDimension };
+  return { switchTargets, inPlace, menuWatching, modeControls, permissionDimension };
 }
 export type ModelModeData = ReturnType<typeof useModelModeData>;
 
@@ -260,7 +259,7 @@ export function useModelMenuOrchestration(deps: ModelMenuOrchestrationDeps) {
   } = refs;
   const { setModelPickerOpen, setModelMarketOpen, setMenuWatchUntil, setModeMenu } = menus;
   const { modelPresets, modelCatalog, modelMenuCommand, modelProbing, setModelProbing, modelProbeTimer, setModelProbeFailed } = probe;
-  const { switchTargets, menuWatching } = data;
+  const { switchTargets, inPlace, menuWatching } = data;
   // 模型市场的清单：当前 provider 的预设（菜单型 CLI 用配置目录）+ 可切换的其他引擎。
   const modelPickerItems: ModelPickerItem[] = [
     ...modelCatalog.map((entry) => ({ id: entry.id, label: entry.label, provider: provider ?? "unknown" })),
@@ -314,8 +313,7 @@ export function useModelMenuOrchestration(deps: ModelMenuOrchestrationDeps) {
     if (configured && modelMenuCommand) { pickViaTerminalMenu(id); return; }
     if (id.startsWith("provider:")) {
       const agent = switchTargets.find((candidate) => candidate.id === id.slice("provider:".length));
-      // 对话会话在原对话里换；终端会话、手机和没有对话界面的 Agent 仍复制到新会话。
-      if (agent && chatPage && agent.supports_chat_ui && !remoteUi() && sessionId > 0) void switchEngineRef.current(agent);
+      if (agent && inPlace && agent.supports_chat_ui) void switchEngineRef.current(agent);
       else if (agent) void startProviderCopy(agent);
       return;
     }
@@ -512,11 +510,8 @@ export function useModelMenuOrchestration(deps: ModelMenuOrchestrationDeps) {
     window.setTimeout(() => void refreshSessionModel(sessionId).catch(() => {}), 900);
     return true;
   };
-  // 换账号、换引擎都要停掉并重开对话进程，后端只支持对话会话；手机桥没有放行这两个命令。
-  const current = data.currentAgentDescriptor;
   const [changingSession, setChangingSession] = useState<number>();
   const switching = changingSession === sessionId;
-  const inPlace = chatPage && !remoteUi() && sessionId > 0 ? current : null;
   const engines = inPlace ? switchTargets.filter((agent) => agent.supports_chat_ui) : [];
   /** 在原对话里切换：对方会收到这段对话的内容，先确认。期间不能发消息，失败时说明原因。 */
   const switchInPlace = async (title: string, message: string, run: () => Promise<void>) => {
