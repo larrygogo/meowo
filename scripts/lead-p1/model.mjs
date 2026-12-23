@@ -53,6 +53,8 @@ export const supplement = '再看日期字段是否完整。'
 export const small = '重复编号一般怎么判断？先只讨论思路。'
 export const probe = '核对执行权限。'
 export const status = '只核对任务状态。'
+export const several = '重复项、日期和缺失字段是三件互不相关的事，请分别派出去同时做。'
+const UPDATE = '发来更新。请协调下一步'
 
 function instructions(texts) {
   return texts.flatMap(t=>t.split('\n')).filter(t=>t.startsWith('{') && t.includes('"kind":'))
@@ -105,18 +107,22 @@ export function model(record,scenario) {
     if (!worker) {
       const recent = input.slice(input.findLastIndex(m=>m.role==='assistant')+1)
       const marks = [small,probe,status,coordinate,format,nextTask,edit,revise,first,answer,revision,again,hold,urgent,
-        retry,supplement,'这一版符合要求','子会话发来任务更新']
+        retry,supplement,several,'这一版符合要求',UPDATE]
       const received = texts(recent).filter(t=>marks.some(mark=>t.includes(mark))).join('\n')
       const reports = instructions([received]).filter(m=>m.version && 'body' in m)
       const call = (name,args)=>tool((anthropic?'mcp__lead__':'meowo_')+name,args)
-      const update = (action,body)=>call('reply',{action,body})
       const message = marks.find(mark=>received.includes(mark))
-      const dispatch = (goal,needsWrite=false)=>call('dispatch',{goal,needsWrite})
+      const dispatch = (goal,needsWrite=false)=>call('dispatch',{tasks:[{goal,needsWrite}]})
       const report = reports.at(-1)
+      // 回报里带着编号。用户只说日期格式时，多件任务里只有第二件在问日期。
+      const number = report?.task ?? (scenario.startsWith('multi-') && message===format?2:undefined)
+      const update = (action,body)=>call('reply',{...number?{task:number}:{},action,body})
       const previous = rows.findLast(r=>r.role==='parent')?.reply
       const args = previous?.input ?? JSON.parse(previous?.arguments ?? '{}')
-      const response = args.goal===limited?'我来检查日期列。'
-        : args.goal===nextTask?'我再核对一下数据行数。'
+      const goal = args.tasks?.length===1?args.tasks[0].goal:undefined
+      const response = args.tasks?.length>1?'三件事已分别派出。'
+        : goal===limited?'我来检查日期列。'
+        : goal===nextTask?'我再核对一下数据行数。'
         : args.action==='complete' && args.body.includes('四行')?'共有 4 行数据。'
         : args.action==='complete' && args.body.includes('空值')?'第 4 行日期为空，其余行都符合年月日格式。'
         : args.action==='complete'?'文件内容和校验值都已核对。'
@@ -130,6 +136,7 @@ export function model(record,scenario) {
         : report?.evidence?.includes('其他行均符合年月日格式')?update('complete','已核对格式和第 4 行空值。')
         : report?.evidence?.includes('共四行')?update('complete','已检查序号，有四行数据。')
         : report?text(report.kind==='question'?report.body:'已收到任务更新。')
+        : message===several?call('dispatch',{tasks:[first,limited,again].map(goal=>({goal}))})
         : message===first || message===again?dispatch(message)
         : message===answer || message===supplement?update('answer',message)
         : message===revision || message===revise?update('revise',message)
@@ -147,7 +154,7 @@ export function model(record,scenario) {
         : message===coordinate?dispatch(limited)
         : text('已收到。')
       log({...info,role:'parent',received,reports,result,denied:recv?.is_error,reply})
-      if (!/^(role|denied|read-only|upgrade)/.test(scenario)) assert.ok(!recv?.is_error,'coordination rejected')
+      if (!/^(role|denied|read-only|upgrade|multi)/.test(scenario)) assert.ok(!recv?.is_error,'coordination rejected')
       if (received.includes(hold)) await delayed.get('parent')
       return emit(reply)
     }
@@ -179,7 +186,7 @@ export function model(record,scenario) {
     assert.deepEqual(names.filter(t=>t.startsWith('meowo_')),['meowo_ask','meowo_progress','meowo_submit'])
     if (anthropic) assert.ok(names.every(t=>t.startsWith('meowo_') || ['Read','Glob','Grep','Edit','Write','Bash','PowerShell'].includes(t)))
     if (goal!==edit && !msg.previousDecisions?.includes(edit) && output) assert.match(output,/已记录|recorded/)
-    if (goal===again || goal===nextTask) await delayed.get(output?'tool':'worker')
+    if (goal===again || goal===nextTask || scenario.startsWith('question-')) await delayed.get(output?'tool':'worker')
     return emit(item)
   }
   return {onModel,rows,block}

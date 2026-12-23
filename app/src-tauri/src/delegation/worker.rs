@@ -29,11 +29,10 @@ pub(crate) fn can_deliver(sid: i64, native: &str) -> bool {
     let Some(r) = pending.as_ref().filter(|r| r.turn.is_none()) else {
         return false;
     };
-    let Ok(Some(d)) = status(sid) else {
+    let Some(d) = worker_task(sid) else {
         return false;
     };
-    d.child_id == Some(sid)
-        && d.child_native_id.as_deref() == Some(native)
+    d.child_native_id.as_deref() == Some(native)
         && d.dispatch_id == r.event.dispatch_id
         && d.version == r.event.version
         && d.state == DelegationState::Running
@@ -46,11 +45,10 @@ pub(crate) fn verify(sid: i64, native: &str, turn: &str, write: bool) -> bool {
     let Some(receipt) = lane.receipt.lock().ok().and_then(|r| r.clone()) else {
         return false;
     };
-    let Ok(Some(d)) = status(sid) else {
+    let Some(d) = worker_task(sid) else {
         return false;
     };
-    d.child_id == Some(sid)
-        && d.child_native_id.as_deref() == Some(native)
+    d.child_native_id.as_deref() == Some(native)
         && receipt.turn.as_deref() == Some(turn)
         && receipt.event.target_id == Some(sid)
         && d.dispatch_id == receipt.event.dispatch_id

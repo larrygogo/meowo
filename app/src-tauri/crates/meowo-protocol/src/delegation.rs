@@ -1,4 +1,4 @@
-//! 桌面单项委派。身份由宿主从调用通道取得，操作输入不允许夹带发送者或接收者。
+//! 桌面委派。身份由宿主从调用通道取得，操作输入不允许夹带发送者或接收者。
 
 use serde::{Deserialize, Serialize};
 
@@ -132,6 +132,8 @@ pub struct DelegationEvent {
 pub struct Delegation {
     pub run_id: String,
     pub task_id: String,
+    /// 主会话内从 1 起的编号，按派发先后排，重派和重启都不变。
+    pub number: u32,
     #[cfg_attr(test, ts(type = "number"))]
     pub parent_id: i64,
     #[cfg_attr(test, ts(type = "number | null"))]

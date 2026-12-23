@@ -14,14 +14,14 @@ type T = ReturnType<typeof useT>;
 const infoIcon = (size: IconSize) => <Icon glyph={icList} size={size} />;
 
 /** 侧边面板对标题栏的贡献：会话信息栏开关、事项进展开关、面板开关。 */
-export function usePanelTitleItems({ info = null, cwd, panelOpen, onTogglePanel, panelAgentBusy = false, panelWaiting = false, itemProgress = null }: {
+export function usePanelTitleItems({ info = null, cwd, panelOpen, onTogglePanel, panelAgentBusy = false, panelWaiting = null, itemProgress = null }: {
   /** 会话信息栏开关（面板收起时才有，同 Kimi Code 的「显示 / 隐藏会话信息」）。 */
   info?: { open: boolean; onToggle: () => void } | null;
   cwd: string | null;
   panelOpen: boolean;
   onTogglePanel: () => void;
   panelAgentBusy?: boolean;
-  panelWaiting?: boolean;
+  panelWaiting?: "browser" | "tasks" | null;
   /** 当前会话归属事项时的「进展」入口（普通问答无计划/台账时保持轻静）。 */
   itemProgress?: { open: boolean; badge?: string | null; onToggle: () => void } | null;
 }): ToolbarItem[] {
@@ -92,10 +92,12 @@ export function panelToggleTitleItem({ cwd, panelOpen, onTogglePanel, panelAgent
   onTogglePanel: () => void;
   /** 面板收起着，但 agent 正在操作这个会话的面板浏览器：开关上亮一个点（同 Kimi Code）。 */
   panelAgentBusy: boolean;
-  /** 面板收起时，里面的网页在等用户答复权限请求。 */
-  panelWaiting: boolean;
+  /** 面板收起时，里面的网页在等用户答复权限请求，或有子任务待处理。 */
+  panelWaiting: "browser" | "tasks" | null;
   t: T;
 }): ToolbarItem {
+  const waiting = panelWaiting === "browser" ? t.chat.browserPermissionWaiting : panelWaiting === "tasks" ? t.delegation.pendingTip : null;
+  const label = waiting ? `${waiting} · ${t.chat.togglePanel}` : panelAgentBusy ? `${t.chat.browserAgentBusyTip} · ${t.chat.togglePanel}` : t.chat.togglePanel;
   return {
     id: "panel",
     group: "4_view",
@@ -106,8 +108,8 @@ export function panelToggleTitleItem({ cwd, panelOpen, onTogglePanel, panelAgent
       <button
         type="button"
         className={"chat-todo-btn chat-panel-toggle" + (panelOpen ? " is-active" : "")}
-        data-tip={tipWithKeys(panelWaiting ? `${t.chat.browserPermissionWaiting} · ${t.chat.togglePanel}` : panelAgentBusy ? `${t.chat.browserAgentBusyTip} · ${t.chat.togglePanel}` : t.chat.togglePanel, "Ctrl+Shift+B")}
-        aria-label={panelWaiting ? `${t.chat.browserPermissionWaiting} · ${t.chat.togglePanel}` : panelAgentBusy ? `${t.chat.browserAgentBusyTip} · ${t.chat.togglePanel}` : t.chat.togglePanel}
+        data-tip={tipWithKeys(label, "Ctrl+Shift+B")}
+        aria-label={label}
         aria-pressed={panelOpen}
         onClick={onTogglePanel}
       >

@@ -17,6 +17,7 @@ pub mod ws_client;
 pub mod acp_dialect;
 pub mod acp_journal;
 pub mod adapter;
+pub(crate) mod delegator;
 pub mod claude_journal;
 pub mod codex_journal;
 pub mod timeline;

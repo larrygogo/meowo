@@ -29,12 +29,15 @@ use super::peer::{AcpError, Incoming, Peer};
 
 #[path = "codex/terminals.rs"]
 mod terminals;
+#[path = "codex/view.rs"]
+mod view;
+#[path = "codex/refresh.rs"]
+mod refresh;
 #[path = "codex/coordination.rs"]
 mod coordination;
 #[path = "codex/transfer.rs"]
 mod transfer;
-pub(crate) use transfer::persist_parent;
-pub(crate) use coordination::{approve_write, can_coordinate, valid_handover, valid_upgrade};
+pub(crate) use coordination::{approve_write, reserve_dispatch, valid_handover, valid_upgrade};
 
 /// 握手、建 thread 的等待上限：app-server 冷启动要连 MCP，实测数秒。
 const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
@@ -106,6 +109,7 @@ impl StderrTail {
 struct CodexSession {
     coordination: Option<crate::delegation::coordinator::Scope>,
     route: Mutex<coordination::Route>,
+    refresh: refresh::Refresh,
     dispatching: AtomicBool,
     // 只有宿主以委派权限开的线程能使用交付工具，恢复时从绑定记录核验。
     worker_policy: Option<Value>,
@@ -113,6 +117,8 @@ struct CodexSession {
     /// thread 用的模型与思考档，每回合的 `collaborationMode.settings` 要带上（同 Orca 的 reportedOptions）。
     model: Option<String>,
     effort: Option<String>,
+    /// 没有自定义读取限制。宿主替协调线程读文件时，范围不能超过这个会话原来的权限。
+    reads_everything: bool,
     /// thread 打开时的沙箱（应答里的 `sandbox`）：每回合换回「可写工作区」档时原样带回它，不自己拼。
     sandbox: Option<Value>,
     /// thread 打开时 Codex 报的权限档（[`OpenedThread::permission`]）。
@@ -277,8 +283,7 @@ pub(crate) fn reopen(
         return Err("这条对话已经在运行".into());
     }
     let delegated_policy = crate::delegation::worker_policy(sid)?;
-    let pinned = crate::delegation::status(sid)?.filter(|d| d.parent_id == sid && !d.can_reassign
-        && !matches!(d.state, meowo_protocol::delegation::DelegationState::Accepted | meowo_protocol::delegation::DelegationState::Stopped));
+    let pinned = crate::delegation::active_task(&crate::open_store(&crate::db_path())?, sid)?;
     let exchanged = delegated_policy.is_some() || !super::handoff_context::unused(sid) && crate::open_store(&crate::db_path())
         .ok()
         .map(|store| {
@@ -487,6 +492,7 @@ fn launch(
     let session = Arc::new(CodexSession {
         coordination: capable.then(|| crate::delegation::coordinator::Scope::codex(pid,cwd,super::session::profile_in_env(env).map(String::from))),
         route: Mutex::default(),
+        refresh: refresh::Refresh::new(opened.path, carries_history),
         dispatching: AtomicBool::new(false),
         worker_policy: policy.filter(|_| delegated),
         peer,
@@ -496,6 +502,7 @@ fn launch(
         model: opened.model,
         effort: opened.effort,
         sandbox: opened.sandbox,
+        reads_everything: opened.reads_everything,
         permission: opened.permission,
         turn_id: Mutex::default(),
         reply: Mutex::default(),
@@ -558,11 +565,14 @@ pub(crate) struct OpenedThread {
     pub(crate) effort: Option<String>,
     /// thread 的沙箱策略（应答里的 `sandbox`，对象形式）。
     pub(crate) sandbox: Option<Value>,
+    pub(crate) reads_everything: bool,
     /// 应答里的审批策略 + 沙箱合成的权限档 id（同 TUI `/permissions` 四档；对不上任何一档为 None），
     /// 底栏「没选过」时显示它（取自 Orca codex 的上报权限档，MIT）。
     pub(crate) permission: Option<&'static str>,
     /// 原 thread 没存下来，或跨服务商从原历史分叉，需要把原会话行改绑到新 thread。
     pub(crate) superseded: bool,
+    /// 对话记录文件。
+    path: Option<std::path::PathBuf>,
 }
 
 /// 建或接上 thread（同 Orca `openCodexThread`）。`resume`：(原 thread id, 这条会话交换过回合没有)。
@@ -749,9 +759,18 @@ fn parse_opened(opened: &Value, superseded: bool) -> Result<OpenedThread, String
             .or_else(|| opened["thread"]["reasoningEffort"].as_str())
             .map(str::to_string),
         sandbox: opened.get("sandbox").filter(|v| v.is_object()).cloned(),
+        reads_everything: reads_everything(opened),
         permission: reported_permission(opened),
         superseded,
+        path: opened["thread"]["path"].as_str().map(Into::into),
     })
+}
+
+/// Codex 自带的权限档都能读整个磁盘，只有用户自定义的档会限制读取。认不出时按有限制处理。
+fn reads_everything(opened: &Value) -> bool {
+    let named = &opened["activePermissionProfile"]["id"];
+    opened["sandbox"]["type"].is_string()
+        && (named.is_null() || named.as_str().is_some_and(|id| id.starts_with(':')))
 }
 
 /// 应答的 `approvalPolicy`、`sandbox`（对象取 type，也认字符串）、`approvalsReviewer` → 权限档 id。
@@ -882,6 +901,9 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapt
     }
     let target = coordination::prepare(&session, session_id, input.is_delegation())?;
     let coordinating = target != session.thread_id;
+    if !coordinating {
+        session.refresh.before_turn(&session);
+    }
     crate::chat::ensure_journal_for(session_id);
     if input.attachments.is_empty() && compact_with_args(&input.text) {
         return Err("/compact 后面不用加内容".into());
@@ -1248,6 +1270,7 @@ fn on_notification(app: &tauri::AppHandle, sid: i64, method: &str, params: &Valu
     if is_foreign_thread(params, &coordination::thread(&session)) {
         return;
     }
+    session.refresh.observe(method, params);
     // 旧回合重复或迟到的停止通知，不能收掉新回合或在交接行后补一条中断。
     if method == "turn/completed" && params["turn"]["id"].as_str().is_some_and(|id| {
         !session.turn_id.lock().is_ok_and(|t| t.as_deref() == Some(id))
@@ -2881,6 +2904,16 @@ mod tests {
 #[cfg(test)]
 mod delegated_threads {
     use super::*;
+
+    #[test]
+    fn delegation_view_is_withheld_when_reads_are_restricted() {
+        let open = json!({"sandbox":{"type":"readOnly"}});
+        assert!(reads_everything(&open));
+        let profile = |id: &str| json!({"sandbox":{"type":"readOnly"},"activePermissionProfile":{"id":id}});
+        assert!(reads_everything(&profile(":workspace")));
+        assert!(!reads_everything(&profile("team")));
+        assert!(!reads_everything(&json!({})));
+    }
 
     #[test]
     fn delegation_rejects_elevated_policy_and_cross_account_fork() {

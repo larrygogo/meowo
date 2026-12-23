@@ -87,7 +87,7 @@ import { ChatSessionContext } from "./chat/remoteImageGate";
 import { WelcomePanel, type WelcomeInfo } from "./chat/WelcomePanel";
 import { parseCliRetry, parseCliStatus } from "./chat/cliStatus";
 const SettingsPage = lazy(() => import("./About").then((m) => ({ default: m.SettingsPage })));
-import { isMac } from "../platform";
+import { isMac, isWindows } from "../platform";
 import { remoteUi, SELECT_SESSION_EVENT } from "../remoteMode";
 import { legacyTerminalChatPage } from "./legacyTerminalPage";
 import { cliTerminalOnly } from "./cliSurface";
@@ -105,6 +105,7 @@ import { useSessionView } from "../features/terminalView/useSessionView";
 import { useMainPages } from "./chat/useMainPages";
 import { ConversationView } from "../features/conversation/ConversationView";
 import { DelegationEditors } from "../features/delegation/DelegationEditors";
+import { useSessionTasks } from "../features/delegation/useSessionTasks";
 import { ChatSidebarToggle, ChatWindowShell } from "../features/chatShell/ChatWindowShell";
 import { resolveChatPanes, useChatShellLayout, useRemoteSessionHistory } from "../features/chatShell/useChatShell";
 import { addMenuComposeItem } from "../features/composer/composeBarItems";
@@ -1140,7 +1141,15 @@ export function ChatWindow() {
 
   // 右侧面板整块（页签状态、宽度、信息栏、快捷键、reveal、Lead、「更改」数据、面板模型）见 features/sidePanel。
   // 标题栏、命令面板、ReviewBar、停靠区、对话会话页读它的结果，<SidePanelHost> 渲染面板本身。
+  // 子任务只在 Windows 的对话会话里有（宿主同一条件）。概况和面板共用这一份。
+  const tasks = useSessionTasks({
+    sessionId,
+    enabled: chatPage && isWindows() && !remoteUi() && sessionId > 0 && history?.sessionId === sessionId && !!provider,
+    agents: agentsForOptions,
+    onSelectSession: selectSession,
+  });
   const panelHost = useSidePanelHost({
+    tasks,
     sessionId,
     cwd,
     liveCwd,
@@ -1538,6 +1547,7 @@ export function ChatWindow() {
   </ChatWindowDialogs>;
 
   return (
+    <DelegationEditors>
     <ChatSessionContext.Provider value={sessionId !== 0 ? sessionId : null}>
     <ChatWindowShell
       layout={chatShell}
@@ -1713,7 +1723,6 @@ export function ChatWindow() {
           </button>
         </div>
       )}
-      <DelegationEditors>
       <ConversationView
         chatPage={chatPage}
         chatPageProps={{
@@ -1729,10 +1738,10 @@ export function ChatWindow() {
           searchOpen,
           onCloseSearch: () => setSearchOpen(false),
           lead: leadState, leadTab,
+          tasks, tasksLink: panelHost.tasksLink,
           dirGone: dirGone && history ? <footer className="chat-compose is-dir-gone">{supersededGate ?? dirGoneGate}</footer> : null,
           superseded: dirGone ? null : supersededGate,
           onReset: (id) => resetTo(id),
-          onSelectSession: selectSession,
           scrollPositions: chatSessionScrollPositionsRef,
           onFork: forkCurrent,
           onForkToTerminal: history?.coordinator ? undefined : () => void forkToTerminal(),
@@ -1824,7 +1833,6 @@ export function ChatWindow() {
         terminalApproval={{ present: !!approval, timedOut: approvalTimedOut, countdown: approvalCountdown }}
         copyNotice={copyNotice}
       />
-      </DelegationEditors>
       {/* Kimi ChatDock：workbar pill + 向上弹出的面板 + composer，整体作为底部 dock。 */}
       {!chatPage && chatShown && sessionId !== 0 && (
         <div className="chat-dock">
@@ -1968,5 +1976,6 @@ export function ChatWindow() {
       )}
     </ChatWindowShell>
     </ChatSessionContext.Provider>
+    </DelegationEditors>
   );
 }

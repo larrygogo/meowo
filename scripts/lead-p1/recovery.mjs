@@ -5,33 +5,39 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { poll } from './runtime.mjs'
-import { again, supplement, probe, status, retry, nextTask } from './model.mjs'
+import { first, again, supplement, probe, status, retry, nextTask } from './model.mjs'
 
 export const recoveryCases = ['queue','reassign','clear','profile','legacy','draft','limits','role','role-codex','restart','unbound',
-  'progress-codex','progress-claude','result-codex','result-claude']
+  'question-codex','question-claude','result-codex','result-claude']
 
 export async function recovery(scenario,actions) {
   const {begin,ipc,state,click,type,show,send,actor,wait,ready,log,block,rows,page,dock,
-    start,sessions,reboot,db,assertRejected,provider,cwd} = actions
+    start,sessions,reboot,db,assertRejected,provider,cwd,openChild,backToParent,coordination} = actions
   const sid = await begin()
-  if (/^(progress|result)-/.test(scenario)) return await deliveryAfterSwitch(scenario.split('-')[0])
+  if (/^(question|result)-/.test(scenario)) return await deliveryAfterSwitch(scenario.split('-')[0])
   const request = {sessionId:sid,goal:again,retryOf:null,requestId:randomUUID()}
   if (scenario==='unbound') return await unknownStart()
   const release = block('tool')
+  let won = request
   if (scenario==='restart') {
     const race = [request,request,...Array.from({length:3},()=>({...request,requestId:randomUUID()}))]
     const results = await Promise.allSettled(race.map(r=>ipc('probe_reserved_dispatch',r)))
     log({step:'concurrent',results:results.map(r=>r.value?.dispatchId ?? r.reason?.message)})
     const ids = new Set(results.filter(r=>r.value).map(r=>r.value.dispatchId))
     assert.equal(ids.size,1)
-    assert.ok(results.slice(0,2).every(r=>r.status==='fulfilled'))
+    // 哪个请求号先登记不固定。同一个请求号的两次结果必须一致，其余请求号都算重复。
+    const wins = results.map(r=>r.status==='fulfilled')
+    assert.equal(wins[0],wins[1])
+    assert.equal(new Set(race.filter((_,i)=>wins[i]).map(r=>r.requestId)).size,1)
+    for (const r of results.filter(r=>!r.value)) assert.match(String(r.reason?.message),/delegation\/duplicate/)
+    won = race[wins.indexOf(true)]
   } else await start(again)
-  const task = await wait(sid,'progress',d=>d.events.some(e=>e.kind==='progress' && e.delivery==='acked'))
+  const task = await wait(sid,'progress',d=>d.events.some(e=>e.kind==='progress' && e.delivery==='recorded'))
   assert.equal(task.workspaceWrite,false)
   if (scenario.startsWith('role')) return await role()
   const history = await ipc('get_chat_history',{sessionId:sid,offset:0})
   assert.equal(history.busySubagents,0)
-  const input = ()=>page.eval(()=>document.querySelector('.delegation-panel textarea')?.value)
+  const input = ()=>page.eval(()=>document.querySelector('.task-controls textarea')?.value)
   if (scenario==='profile') return await profile()
   if (scenario==='legacy') return await legacy()
   if (scenario==='draft') return await draft()
@@ -90,10 +96,8 @@ export async function recovery(scenario,actions) {
     await ready(sid,'idle',1)
     await show('draft-idle')
     assert.equal(await input(),draft)
-    await click('打开子会话')
-    await poll(()=>page.eval(()=>document.querySelector('.delegation-link')?.innerText.includes('返回主会话')),'child after draft')
-    await click('返回主会话')
-    await poll(()=>page.eval(()=>document.querySelector('.delegation-link')?.innerText.includes('打开子会话')),'parent after draft')
+    await openChild()
+    await backToParent()
     await dock()
     await show('draft-returned')
     assert.equal(await input(),draft)
@@ -110,14 +114,14 @@ export async function recovery(scenario,actions) {
     const next = '验'.repeat(12000)
     await type('补充要求',next)
     await click('发送补充')
-    await poll(()=>page.eval(()=>document.querySelector('.delegation-panel [role=alert]')?.innerText.includes('63 KiB')),'context limit')
+    await poll(()=>page.eval(()=>document.querySelector('.task-controls [role=alert]')?.innerText.includes('63 KiB')),'context limit')
     assert.equal(await input(),next)
     await show('cumulative-budget')
     const extra = '缩'.repeat(4385)
     await type('补充要求',extra)
     assert.equal((await input()).length,16385)
-    assert.ok(await page.eval(()=>!!document.querySelector('.delegation-panel textarea[aria-invalid=true]') &&
-      !!document.querySelector('.delegation-panel button.btn-primary:disabled')))
+    assert.ok(await page.eval(()=>!!document.querySelector('.task-controls textarea[aria-invalid=true]') &&
+      !!document.querySelector('.task-controls button.btn-primary:disabled')))
     const d = await state(sid)
     assert.equal(d.version,2)
     assert.equal(d.events.at(-1).body,body)
@@ -151,7 +155,7 @@ export async function recovery(scenario,actions) {
     await click('','.chat-sidebar-item[data-session-id="'+sid+'"]')
     await dock()
     await poll(()=>page.eval(()=>document.body.innerText.includes('旧任务未记录模型，无法继续执行。可以查看记录或停止任务。')),'missing model in history')
-    assert.ok(!await page.eval(()=>Array.from(document.querySelectorAll('.delegation-panel button')).some(e=>e.innerText==='继续')))
+    assert.ok(!await page.eval(()=>Array.from(document.querySelectorAll('.task-controls button')).some(e=>e.innerText==='继续')))
     await show('legacy-history')
     await assertRejected('reopen_chat_session',{sessionId:sid},/delegation\/model/)
     await assertRejected('reopen_chat_session',{sessionId:prior.childId},/delegation\/(model|locked)/)
@@ -189,17 +193,15 @@ export async function recovery(scenario,actions) {
   }
 
   async function deliveryAfterSwitch(kind) {
-    const progress = kind==='progress'
-    const goal = progress?again:nextTask
+    const question = kind==='question'
+    const goal = question?first:nextTask
     // Codex 调用核对工具后会把同一段会话历史连同工具结果一起发回。只统计新输入，
     // 不把这种工具续答算成第二次投递。不能按正文去重，否则会漏掉真正的重复。
     const reports = ()=>rows.filter(r=>r.role==='parent' && r.result===undefined)
       .flatMap(r=>r.reports).filter(r=>r.kind===kind)
     const blocked = ()=>page.eval(()=>document.querySelector('.delegation-blocked')?.innerText)
-    // 先等真实执行者发起模型请求，再换账号。进度要等主会话收到后才允许执行者空闲，
-    // 否则后来的空闲事件会合并前一条进度，无法单独证明哪一条送达。
+    // 先等真实执行者发起模型请求，再换账号。
     const releaseWorker = block('worker')
-    const finish = progress?block('tool'):null
     try {
       await send(goal)
       await poll(()=>rows.some(r=>r.msg?.goal===goal),'worker request')
@@ -212,7 +214,7 @@ export async function recovery(scenario,actions) {
       assert.equal((await state(sid)).deliveryBlocked,'delegation/profile')
       const hint = '当前账号与任务不符。切回原账号后，更新会在会话空闲时自动发送。'
       await poll(async()=>await blocked()===hint,'account warning')
-      assert.ok(!await page.eval(()=>document.querySelector('.delegation-panel')))
+      assert.ok(!await page.eval(()=>document.querySelector('.tasks-panel')))
       await dock()
       await show(scenario+'-changed')
       assert.equal(await blocked(),hint)
@@ -222,8 +224,7 @@ export async function recovery(scenario,actions) {
       await poll(()=>reports().length>0,'automatic '+kind)
       await wait(sid,'delivered '+kind,d=>d.events.some(e=>e.id===event.id && e.delivery==='acked'))
       await poll(async()=>!await blocked(),'warning cleared')
-      if (finish) finish()
-      const done = await ready(sid,progress?'idle':'accepted',1)
+      const done = await ready(sid,question?'waiting':'accepted',1)
       assert.equal(done.dispatchId,before.dispatchId)
       assert.equal(done.childNativeId,before.childNativeId)
       assert.equal(done.deliveryBlocked??null,null)
@@ -241,7 +242,6 @@ export async function recovery(scenario,actions) {
       log({step:'account-restored',kind,eventId:event.id,received:reports().length,extraSwitches:4})
     } finally {
       releaseWorker()
-      finish?.()
     }
   }
 
@@ -253,7 +253,7 @@ export async function recovery(scenario,actions) {
     // 两个账号均由本次新建。默认账号使用同一回环模型，不允许悄悄启动另一条线程。
     await select(null)
     await click('继续')
-    await poll(()=>page.eval(()=>document.querySelector('.delegation-panel [role=alert]')?.innerText.includes('账号')),'profile warning')
+    await poll(()=>page.eval(()=>document.querySelector('.task-controls [role=alert]')?.innerText.includes('账号')),'profile warning')
     await show('profile-mismatch')
     const failed = await state(sid)
     assert.equal(failed.state,'paused')
@@ -261,7 +261,7 @@ export async function recovery(scenario,actions) {
     assert.equal(actor(task.childId).pid,null)
     assert.equal(sessions().length,2)
     assert.equal(failed.events.filter(e=>e.kind==='resume').length,0)
-    assert.ok(await page.eval(()=>!!document.querySelector('.delegation-state[data-state=paused]')))
+    assert.ok(await page.eval(()=>document.querySelector('.task-head [role=status]')?.innerText==='已暂停'))
     await select('probe')
     await click('继续')
     const resumed = await ready(sid,'waiting',2)
@@ -290,7 +290,7 @@ export async function recovery(scenario,actions) {
       await send(probe)
       const attempted = await poll(()=>rows.slice(offset).find(r=>r.reply?.name),'attempt parent write')
       assert.equal(attempted.model,task.model)
-      if (provider==='codex') assert.deepEqual(attempted.tools,['meowo_reply','meowo_status'])
+      if (provider==='codex') assert.deepEqual(attempted.tools,coordination)
       const denial = await poll(()=>rows.slice(offset).find(r=>r.role==='parent' && r.result),'write rejected')
       if (provider==='claude') {
         assert.ok(denial.denied)
@@ -318,7 +318,7 @@ export async function recovery(scenario,actions) {
     log({step:'reboot',...await reboot()})
     await ipc('reopen_chat_session',{sessionId:sid})
     await wait(sid,'delivered',d=>d.events.some(e=>e.kind==='idle' && e.delivery==='acked'))
-    const repeated = await ipc('probe_reserved_dispatch',request)
+    const repeated = await ipc('probe_reserved_dispatch',won)
     assert.equal(repeated.dispatchId,task.dispatchId)
     assert.equal(repeated.childNativeId,task.childNativeId)
     assert.equal(sessions().length,2)
@@ -351,7 +351,8 @@ export async function recovery(scenario,actions) {
     assert.equal(d.childId,null)
     assert.equal(d.canReassign,false)
     await assertRejected('probe_reserved_dispatch',{...request,requestId:randomUUID(),retryOf:d.dispatchId},/delegation\/(locked|conflict)/)
-    await assertRejected('probe_reserved_dispatch',{...request,requestId:randomUUID(),goal:'另起一件'},/delegation\/(locked|conflict)/)
+    // 换个请求号派同一件事也不行，不能让没确认启动的任务跑出两份。
+    await assertRejected('probe_reserved_dispatch',{...request,requestId:randomUUID()},/delegation\/duplicate/)
     await command
     await show('unknown-start')
     assert.equal(rows.filter(r=>r.role==='worker').length,0)

@@ -28,7 +28,7 @@ export type TestTitleBarProps = {
   continueInChat?: { busy: boolean; run: () => void };
   onError: (message: string) => void;
   panelAgentBusy?: boolean;
-  panelWaiting?: boolean;
+  panelWaiting?: "browser" | "tasks" | null;
   info?: { open: boolean; onToggle: () => void } | null;
   onPullRequest?: (pr: PullRequestDto | null) => void;
   sessionPrUrl?: string | null;

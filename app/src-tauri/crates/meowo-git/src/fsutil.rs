@@ -251,6 +251,8 @@ mod entry;
 mod editor;
 pub use editor::{open_workspace_text, read_workspace_page, save_workspace_pages};
 pub use entry::{save_workspace_text, workspace_entry};
+#[cfg(windows)]
+pub mod confined;
 mod search;
 pub use search::{file_mention_candidates, search_project_files};
 #[cfg(test)]

@@ -42,14 +42,14 @@ pub(super) fn policy(write: bool) -> Result<Value, String> {
 }
 
 pub(crate) fn worker_policy(sid: i64) -> Result<Option<Value>, String> {
-    let Some(d) = status(sid)?.filter(|d| d.child_id == Some(sid)) else {
+    let Some(d) = own_task(&store()?, sid)? else {
         return Ok(None);
     };
     ensure_profile(&d)?;
     pinned_policy(&d).map(Some)
 }
 
-fn pinned_policy(d: &Delegation) -> Result<Value, String> {
+pub(crate) fn pinned_policy(d: &Delegation) -> Result<Value, String> {
     let mut policy = policy(d.workspace_write)?;
     policy["model"] = Value::String(d.model.clone().ok_or("delegation/model")?);
     Ok(policy)
@@ -88,29 +88,22 @@ pub(super) fn start(app: &AppHandle, d: &Delegation) -> Result<i64, String> {
     let db = store()?;
     ensure_profile(d)?;
     identity::validate(&db, d)?;
-    let sid = if d.provider == meowo_agent::id::CODEX.as_str() {
-        crate::acp::codex::start(
-            app.clone(),
-            broker,
-            &argv,
-            &d.cwd,
-            &env,
-            Some(pinned_policy(d)?),
-            None,
+    let host = crate::acp::delegator::for_provider(&d.provider).ok_or("delegation/unsupported")?;
+    let sid = host
+        .start_worker(
+            &crate::acp::adapter::Launch {
+                app: app.clone(),
+                broker,
+                provider: &d.provider,
+                options: agent.launch_options(),
+                argv: &argv,
+                cwd: &d.cwd,
+                env: &env,
+                selections: &choices,
+                adopt: None,
+            },
+            d,
         )
-    } else if d.provider == meowo_agent::id::CLAUDE.as_str() {
-        crate::acp::start(
-            app.clone(),
-            broker,
-            &d.provider,
-            &argv,
-            &d.cwd,
-            &env,
-            &choices,
-        )
-    } else {
-        return Err("delegation/unsupported".into());
-    }
     .map_err(|err| match err.split_whitespace().next().unwrap_or("") {
         "delegation/sandbox" => "delegation/sandbox",
         "delegation/model" => "delegation/model",
@@ -127,11 +120,7 @@ pub(super) fn start(app: &AppHandle, d: &Delegation) -> Result<i64, String> {
 }
 
 pub(crate) fn reject_worker(db: &Store, sid: i64) -> Result<(), String> {
-    if db
-        .delegate_get(sid)
-        .map_err(reason)?
-        .is_some_and(|d| d.child_id == Some(sid))
-    {
+    if own_task(db, sid)?.is_some() {
         return Err("delegation/locked".into());
     }
     Ok(())
@@ -161,11 +150,7 @@ pub(crate) fn before_reopen(
     sid: i64,
     intent: Option<&Delegation>,
 ) -> Result<Option<std::fs::File>, String> {
-    let Some(d) = db
-        .delegate_get(sid)
-        .map_err(reason)?
-        .filter(|d| d.child_id == Some(sid))
-    else {
+    let Some(d) = own_task(db, sid)? else {
         return if intent.is_none() {
             Ok(None)
         } else {
@@ -181,15 +166,12 @@ pub(crate) fn before_reopen(
     }
     let guard = resume_lock(&crate::db_path(), sid)?;
     let expected = intent.unwrap_or(&d);
-    let current = db
-        .delegate_get(d.parent_id)
-        .map_err(reason)?
-        .ok_or("delegation/conflict")?;
+    // 拿到锁之后重读一次，等锁期间任务可能已被停止或退回。
+    let current = db.delegate_dispatch(&d.dispatch_id).map_err(reason)?;
     if expected.dispatch_id != current.dispatch_id
         || expected.version != current.version
         || expected.state != current.state
         || current.child_id != Some(sid)
-        || d.dispatch_id != current.dispatch_id
         || d.child_native_id != current.child_native_id
     {
         return Err("delegation/conflict".into());
@@ -269,13 +251,10 @@ pub(super) fn request_stop(app: &AppHandle, d: &Delegation) {
         let lane = delivery::track(sid);
         let Ok(_guard) = lane.gate.lock() else { return };
         let Ok(db) = store() else { return };
-        let Ok(Some(now)) = db.delegate_get(sid) else {
+        let Ok(now) = db.delegate_dispatch(&before.dispatch_id) else {
             return;
         };
-        if now.dispatch_id != before.dispatch_id
-            || now.version != before.version
-            || now.state != before.state
-        {
+        if now.version != before.version || now.state != before.state {
             return;
         }
         if finish_writer(&db, &now).is_ok() {
@@ -293,9 +272,9 @@ pub(super) fn await_stopped(db: &Store, d: Delegation) -> Delegation {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
-        match db.delegate_get(latest.parent_id) {
-            Ok(Some(now)) if now.dispatch_id == latest.dispatch_id => latest = now,
-            _ => break,
+        match db.delegate_dispatch(&latest.dispatch_id) {
+            Ok(now) => latest = now,
+            Err(_) => break,
         }
     }
     latest

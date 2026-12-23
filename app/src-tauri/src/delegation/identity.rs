@@ -10,17 +10,15 @@ pub(super) fn active(d: &Delegation) -> bool {
         )
 }
 
+/// 主会话还有任何一件没结束的任务，就只能协调。
 pub(crate) fn coordinating(sid: i64) -> Result<bool, String> {
-    Ok(status(sid)?.is_some_and(|d| d.parent_id == sid && active(&d)))
+    store()?.delegate_active(sid).map_err(reason)
 }
 
-/// 这次派发是否已由宿主确认停下。换了新的派发、还在停止中都不算。
-pub(crate) fn confirmed_stopped(sid: i64, dispatch: &str) -> bool {
-    status(sid).is_ok_and(|d| {
-        d.is_some_and(|d| {
-            d.parent_id == sid && d.dispatch_id == dispatch && d.state == DelegationState::Stopped
-        })
-    })
+/// 主会话任意一件没结束的任务。并行的任务派发时已核对过，模型和账号都相同。
+pub(crate) fn active_task(db: &Store, sid: i64) -> Result<Option<Delegation>, String> {
+    let tasks = db.delegate_tasks(sid).map_err(reason)?;
+    Ok(tasks.into_iter().find(active))
 }
 
 pub(super) fn needs_fresh_grant(old: &Delegation, goal: &str, write: bool) -> bool {
@@ -28,13 +26,11 @@ pub(super) fn needs_fresh_grant(old: &Delegation, goal: &str, write: bool) -> bo
 }
 
 pub(crate) fn check_session_change(db: &Store, sid: i64) -> Result<(), String> {
-    if let Some(d) = db.delegate_get(sid).map_err(reason)? {
-        if d.child_id == Some(sid) {
-            return Err("delegation/locked".into());
-        }
-        if active(&d) {
-            return Err("delegation/active".into());
-        }
+    if own_task(db, sid)?.is_some() {
+        return Err("delegation/locked".into());
+    }
+    if db.delegate_active(sid).map_err(reason)? {
+        return Err("delegation/active".into());
     }
     Ok(())
 }
@@ -50,19 +46,9 @@ pub(super) fn account(provider: &str, profile: Option<&str>) -> Result<(), Strin
 
 pub(super) fn parent_model(db: &Store, sid: i64, h: &SessionHeader) -> Result<String, String> {
     account(&h.provider, h.profile.as_deref())?;
-    let model = match crate::acp::adapter::of(sid).map(|a| a.kind()) {
-        Some(Kind::Claude) if h.provider == meowo_agent::id::CLAUDE.as_str() => {
-            crate::acp::claude::effective_model(sid)
-        }
-        Some(Kind::Codex) if h.provider == meowo_agent::id::CODEX.as_str() => {
-            crate::acp::codex::effective_model(
-                sid,
-                &h.cc_session_id,
-                &coordinator::selections(db, sid)?,
-            )
-        }
-        _ => return Err("delegation/provider".into()),
-    };
+    let host = crate::acp::delegator::of(sid).ok_or("delegation/provider")?;
+    let choices = coordinator::selections(db, sid)?;
+    let model = host.model(sid, &h.cc_session_id, &choices);
     model
         .filter(|id| !id.trim().is_empty() && !id.starts_with('-'))
         .ok_or_else(|| "delegation/model".into())
@@ -96,11 +82,8 @@ pub(super) fn validate(db: &Store, d: &Delegation) -> Result<(), String> {
 }
 
 pub(crate) fn pinned(db: &Store, sid: i64) -> Result<Option<Delegation>, String> {
-    let Some(d) = db
-        .delegate_get(sid)
-        .map_err(reason)?
-        .filter(|d| d.child_id == Some(sid) || active(d))
-    else {
+    let own = own_task(db, sid)?;
+    let Some(d) = own.map_or_else(|| active_task(db, sid), |d| Ok(Some(d)))? else {
         return Ok(None);
     };
     validate(db, &d)?;
@@ -111,14 +94,6 @@ pub(super) fn matches_worker(sid: i64, d: &Delegation) -> bool {
     let Some(model) = d.model.as_deref() else {
         return false;
     };
-    let native = d.child_native_id.as_deref();
-    match crate::acp::adapter::of(sid).map(|a| a.kind()) {
-        Some(Kind::Claude) if d.provider == meowo_agent::id::CLAUDE.as_str() => {
-            crate::acp::claude::worker_matches(sid, native, Some(model))
-        }
-        Some(Kind::Codex) if d.provider == meowo_agent::id::CODEX.as_str() => {
-            crate::acp::codex::worker_matches(sid, native, model)
-        }
-        _ => false,
-    }
+    crate::acp::delegator::for_provider(&d.provider)
+        .is_some_and(|host| host.worker_matches(sid, d.child_native_id.as_deref(), model))
 }

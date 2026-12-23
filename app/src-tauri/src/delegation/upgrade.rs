@@ -22,23 +22,14 @@ pub(super) fn after_approval(
     let parent_guard = parent_lane.gate.lock().map_err(|_| "delegation/locked")?;
     let child_guard = child_lane.gate.lock().map_err(|_| "delegation/locked")?;
     let db = store()?;
-    let authorized = || {
-        if d.provider == meowo_agent::id::CLAUDE.as_str() {
-            crate::acp::claude::valid_upgrade(parent, call_id)
-        } else {
-            crate::acp::codex::valid_upgrade(parent, call_id)
-        }
-    };
+    let host = crate::acp::delegator::of(parent).ok_or("delegation/unsupported")?;
+    let authorized = || host.may_upgrade(parent, call_id);
     if !authorized() {
         return Err("delegation/locked".into());
     }
     preflight(d, body)?;
-    let current = db
-        .delegate_get(parent)
-        .map_err(reason)?
-        .ok_or("delegation/conflict")?;
+    let current = db.delegate_dispatch(&d.dispatch_id).map_err(reason)?;
     if current.state != d.state
-        || current.dispatch_id != d.dispatch_id
         || current.version != d.version
         || current.child_id != Some(child)
     {
@@ -69,7 +60,7 @@ pub(super) fn after_approval(
     drop(child_guard);
     drop(parent_guard);
     match permit {
-        Some(p) => spawn_reserved(app, &db, new, p, Ok(())),
+        Some(p) => dispatch::spawn_reserved(app, &db, new, p),
         None => Ok(new),
     }
 }

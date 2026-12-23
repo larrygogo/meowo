@@ -10,9 +10,12 @@ import { model, first, again, limited, ask, answer, revision, coordinate, format
 import { recovery,recoveryCases } from './recovery.mjs'
 import { fileTask, edit, sample } from './file-task.mjs'
 import { workspaceTask } from './workspace.mjs'
+import { multiTask } from './multi-task.mjs'
 
+// Codex 协调线程里的全部工具。
+const coordination = ['dispatch','list','read','reply','search','status'].map(name=>'meowo_'+name)
 const [root,output,...selected] = process.argv.slice(2)
-const cases = ['ordinary','auto-claude','auto-codex','explicit-claude','explicit-codex','file','file-claude','upgrade-claude','upgrade-codex','denied-claude','workspace-full-claude','workspace-ask-claude','read-only','interrupt',...recoveryCases]
+const cases = ['ordinary','auto-claude','auto-codex','explicit-claude','explicit-codex','file','file-claude','upgrade-claude','upgrade-codex','denied-claude','workspace-full-claude','workspace-ask-claude','read-only','interrupt','multi-claude','multi-codex',...recoveryCases]
 for (const scenario of selected.length?selected:cases) {
   assert.ok(cases.includes(scenario),scenario)
   console.log('scenario',scenario)
@@ -68,15 +71,20 @@ async function run(scenario) {
       await sleep(220)
       await shot(name)
       const visible = await page.eval(()=>document.body.innerText)
-      assert.doesNotMatch(visible,/你是这件任务的执行者|子会话发来任务更新|previousDecisions|delegation\/(?:no_submission|readonly|denied)|lead · (?:dispatch|reply|status)| · (?:false|true)\b|Command \w+ not found/)
+      assert.doesNotMatch(visible,/你是这件任务的执行者|子会话发来任务更新|发来更新。请协调|previousDecisions|delegation\/(?:no_submission|readonly|denied)|lead · (?:dispatch|reply|status)| · (?:false|true)\b|Command \w+ not found/)
     }
     const wait = (id,step,expect)=>poll(async ()=>{
       const task = await state(id)
       return task && expect(task) && task
     },step,22000)
+    // 主会话只有一行概况。子会话里显示的是它自己那件任务的状态。
+    const overview = kind=>poll(()=>page.eval(([kind,text])=>{
+      const own = document.querySelector('.delegation-dock[data-delegation-view=child] .delegation-state')
+      return own ? own.dataset.state===kind : document.querySelector('.delegation-overview')?.innerText.includes(text)
+    },[kind,kind==='running'?'运行中':['waiting','failed'].includes(kind)?'待处理':['accepted','stopped'].includes(kind)?'都已结束':'未结束']),kind+' UI')
     const ready = async (sid,kind,version)=>{
       if (['paused','stopped'].includes(kind)) {
-        await poll(()=>seen('.delegation-state[data-state="'+kind+'"]'),kind+' confirmation')
+        await overview(kind)
       }
       const d = await wait(sid,kind+' v'+version,d=>d.state===kind && d.version===version
         && d.events.every(e=>e.delivery!=='pending' && e.delivery!=='claimed')
@@ -111,11 +119,10 @@ async function run(scenario) {
       assert.equal(child.profile,d.profileId)
       assert.equal(child.cwd,cwd)
       assert.equal(JSON.parse(child.launch_args).approval,d.workspaceWrite?'ask':'readOnly')
-      await poll(()=>seen('.delegation-state[data-state="'+kind+'"]'),kind+' UI')
+      await overview(kind)
       return d
     }
     const send = async text=>{
-      if (await seen('.delegation-panel')) await click('','.delegation-trigger')
       await poll(()=>page.eval(()=>!document.querySelector('.chat-approval-overlay.is-active') &&
         !document.body.innerText.includes('先处理上方的审批再发送')),'available composer')
       await type('发送消息给 Agent',text)
@@ -125,10 +132,34 @@ async function run(scenario) {
     }
     const dock = async ()=>{
       await poll(()=>seen('.delegation-trigger'),'dock')
-      if (!await seen('.delegation-panel')) await click('','.delegation-trigger')
+      if (!await seen('.tasks-panel')) await click('','.delegation-trigger')
+      await poll(()=>seen('.tasks-panel'),'tasks panel')
+      // 子会话里只有自己那件，直接就是详情。
+      if (await seen('.task-detail') && !await seen('.task-back')) return
+      const sid = await page.eval(()=>Number(document.querySelector('.chat-sidebar-item.is-active')?.dataset.sessionId)) || sessions()[0].id
+      const tasks = await ipc('delegation_history',{sessionId:sid})
+      await openTask(tasks.reduce((a,b)=>a.number>b.number?a:b))
+    }
+    // 从列表点进一件任务。已经在看它就不动。
+    const openTask = async task=>{
+      if (await page.eval(n=>document.querySelector('.task-head .task-number')?.innerText==='#'+n,task.number)) return
+      if (await seen('.task-back')) await click('','.task-back')
+      const row = '[data-task="'+task.taskId+'"]'
+      await poll(()=>seen('.task-list'),'task list')
+      if (!await seen(row) && await seen('.task-history[aria-expanded=false]')) await click('','.task-history')
+      await click('',row)
+      await poll(()=>page.eval(n=>document.querySelector('.task-head .task-number')?.innerText==='#'+n,task.number),'task detail')
+    }
+    const openChild = async ()=>{
+      await click('在主区域打开完整会话')
+      await poll(()=>seen('.delegation-link'),'child')
+    }
+    const backToParent = async ()=>{
+      await click('返回主会话')
+      await poll(async()=>await seen('.delegation-trigger') && !await seen('.delegation-link'),'parent')
     }
     const permission = async (approve)=>{
-      const wording = '允许子会话修改'+(provider==='claude'?'工作区':'当前目录')+'的文件'
+      const wording = '允许子任务修改'+(provider==='claude'?'工作区':'当前目录')+'的文件'
       await poll(()=>page.eval(t=>document.querySelector('.chat-approval-overlay.is-active')?.innerText
         .includes(t),wording),'approval card')
       log({step:'workspace approval',buttons:await page.dump()})
@@ -270,15 +301,13 @@ async function run(scenario) {
       assert.equal(firstTask.workspaceWrite,false)
       assert.equal(firstTask.events.at(-1).body,ask)
       await show('03-question')
-      await click('打开子会话')
-      await poll(()=>page.eval(()=>document.querySelector('.delegation-link')?.innerText.includes('返回主会话')),'child')
+      await openChild()
       await dock()
-      assert.ok(!await seen('.delegation-panel textarea'))
+      assert.ok(!await seen('.tasks-panel textarea'))
       await assertRejected('delegation_act',{sessionId:firstTask.childId,action:{kind:'answer',id:randomUUID(),
         dispatchId:firstTask.dispatchId,version:1,body:'不能冒充主会话',evidence:null}},/delegation\/(conflict|locked|invalid|unsupported|wrong_session)/)
       await show('04-child')
-      await click('返回主会话')
-      await poll(()=>page.eval(()=>document.querySelector('.delegation-link')?.innerText.includes('打开子会话')),'parent')
+      await backToParent()
       await dock()
       await type('答复',answer)
       await click('发送答复')
@@ -306,16 +335,16 @@ async function run(scenario) {
       await poll(()=>rows.some(r=>r.msg?.goal===again),'second worker')
       const active = await ready(sid,'running',1)
       assert.equal(active.workspaceWrite,false)
-      await click('委派历史')
-      await click('','.delegation-panel details summary')
-      await poll(()=>seen('.delegation-panel details .delegation-evidence'),'history')
+      const [old] = (await ipc('delegation_history',{sessionId:sid})).filter(t=>t.goal===first)
+      await openTask(old)
+      await click('记录')
+      await poll(()=>seen('.task-record .delegation-evidence'),'history')
       await show('08-history')
-      await click('','.delegation-panel details button')
-      await poll(()=>page.eval(goal=>document.querySelector('.delegation-name')?.innerText===goal
-        && document.querySelector('.delegation-link')?.innerText.includes('返回主会话'),first),'previous child')
+      await openChild()
+      assert.equal(await page.eval(()=>document.querySelector('.delegation-name')?.innerText),first)
       await show('08-history-child')
-      await click('返回主会话')
-      await poll(()=>page.eval(goal=>document.querySelector('.delegation-name')?.innerText===goal,again),'current task')
+      await backToParent()
+      await openTask(active)
       await send(hold)
       await poll(()=>rows.some(r=>r.received?.includes(hold)),'parent busy')
       await send(urgent)
@@ -323,12 +352,15 @@ async function run(scenario) {
       await poll(()=>page.eval(text=>document.body.innerText.includes(text),urgent),'visible user input')
       log({step:'user-interjection',queue:await ipc('prompt_queue_list',{sessionId:sid})})
       releaseWorker()
-      await wait(sid,'progress pending',d=>d.events.some(e=>e.kind==='progress' && e.delivery==='pending'))
-      await show('09-pending')
+      // 进展只落库，不唤醒主会话。面板里能直接看到。
+      await wait(sid,'progress recorded',d=>d.events.some(e=>e.kind==='progress' && e.delivery==='recorded'))
+      await click('记录')
+      await poll(()=>page.eval(()=>document.querySelector('.task-record')?.innerText.includes('正在核对缺失字段')),'visible progress')
+      await show('09-progress')
       releaseParent()
-      await poll(()=>rows.some(r=>r.received?.includes('正在核对缺失字段')),'progress received')
-      const urgentAt = rows.findIndex(r=>r.received?.includes(urgent))
-      assert.ok(urgentAt>0 && urgentAt<rows.findIndex(r=>r.received?.includes('正在核对缺失字段')))
+      await poll(()=>rows.some(r=>r.received?.includes(urgent)),'user interjection handled')
+      await poll(()=>actor(sid).status==='waiting','parent idle')
+      assert.ok(!rows.some(r=>r.received?.includes('正在核对缺失字段')))
       await ready(sid,'running',1)
       await dock()
       await show('10-priority')
@@ -344,8 +376,10 @@ async function run(scenario) {
       assert.equal(resumed.childId,paused.childId)
       assert.ok(actor(resumed.childId).pid)
       await show('12-resumed')
-      await click('打开子会话')
-      await poll(()=>page.eval(()=>document.querySelector('.delegation-link')?.innerText.includes('返回主会话')),'resumed child')
+      // 之前的进展随这次提问一起带给主会话。
+      const carried = rows.filter(r=>r.role==='parent').flatMap(r=>r.reports).find(r=>r.kind==='question' && r.goal===again)
+      assert.deepEqual(carried.progress,['正在核对缺失字段。'])
+      await openChild()
       await send(direct)
       const changed = await ready(sid,'waiting',3)
       assert.equal(changed.childId,resumed.childId)
@@ -356,8 +390,7 @@ async function run(scenario) {
       assert.deepEqual(userText,[direct])
       assert.deepEqual(bubbles,[direct])
       await show('12-child-input')
-      await click('返回主会话')
-      await poll(()=>page.eval(()=>document.querySelector('.delegation-link')?.innerText.includes('打开子会话')),'parent after user input')
+      await backToParent()
       await dock()
       await click('停止')
       await click('确认停止')
@@ -367,7 +400,7 @@ async function run(scenario) {
       await show('13-stopped')
       const releaseNext = block('tool')
       await send(retry)
-      const next = await wait(sid,'reassigned',d=>d.generation===2 && d.events.filter(e=>e.kind==='progress' && e.delivery==='acked').length===2)
+      const next = await wait(sid,'reassigned',d=>d.generation===2 && d.events.filter(e=>e.kind==='progress' && e.delivery==='recorded').length===2)
       assert.notEqual(next.childNativeId,stopped.childNativeId)
       assert.equal(next.taskId,stopped.taskId)
       assert.equal(next.workspaceWrite,false)
@@ -427,7 +460,7 @@ async function run(scenario) {
       const calls = rows.filter(r=>r.role==='parent' && r.reply?.name)
       const prefix = provider==='claude'?'mcp__lead__':'meowo_'
       assert.deepEqual(calls.map(r=>r.reply.name),['dispatch','reply','reply','reply'].map(n=>prefix+n))
-      if (provider==='codex') for (const r of calls.slice(1)) assert.deepEqual(r.tools,['meowo_reply','meowo_status'])
+      if (provider==='codex') for (const r of calls.slice(1)) assert.deepEqual(r.tools,coordination)
       assert.ok(rows.some(r=>r.received?.includes('采用年月日格式')))
       const original = actor(sid)
       if (scenario.startsWith('explicit-')) {
@@ -465,11 +498,11 @@ async function run(scenario) {
 
     try {
       if (recoveryCases.includes(scenario)) return await recovery(scenario,{
-        begin,ipc,state,click,type,show,send,actor,wait,ready,log,block,rows,page,start,dock,
+        begin,ipc,state,click,type,show,send,actor,wait,ready,log,block,rows,page,start,dock,openChild,backToParent,coordination,
         sessions,reboot,db,assertRejected,cwd,provider,checkHandover
       })
       if (scenario.startsWith('workspace-')) {
-        return await workspaceTask({scenario,home,cwd,ipc,page,poll,wait,sessions,state,send,click,show,log,rows})
+        return await workspaceTask({scenario,home,cwd,ipc,page,poll,wait,sessions,state,send,click,show,log,rows,seen,openTask})
       }
       const sid = await begin()
       if (scenario==='interrupt') {
@@ -485,6 +518,9 @@ async function run(scenario) {
         return
       }
       if (automatic) return await coordinator(sid)
+      if (scenario.startsWith('multi-')) {
+        return await multiTask({sid,provider,cwd,ipc,page,poll,send,click,type,show,log,rows,block,seen,sessions,actor,openTask,coordination,out})
+      }
       if (upgrade) return await upgradeAccess(sid)
       if (scenario.startsWith('file')) return await fileTask({provider,cwd,sid,start,send,ready,show,log,rows})
       if (scenario==='denied-claude' || scenario==='read-only') {

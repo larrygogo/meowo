@@ -1,3 +1,4 @@
+import type { SessionTasks } from "../delegation/useSessionTasks";
 import { useMemo } from "react";
 import type { GitDiffSummaryDto, ItemDto, LiveSession, RepoChangesDto } from "../../api";
 import type { ItemProgressPanelActions } from "../items/ItemProgressPanel";
@@ -50,19 +51,21 @@ export type SessionPanelModel = {
   lead: LeadTaskState | null;
   /** 当前会话归属的事项数据（进展页签用）；null = 普通对话，未关联事项。 */
   itemData?: SessionItemPanelData | null;
+  /** 会话的子任务（与输入框上方的概况共用一份）；null = 没有。 */
+  tasks?: SessionTasks | null;
 };
 
 export function useSessionPanelModel(model: SessionPanelModel): SessionPanelModel {
   const {
     sessionId, cwd, summary, repos, selectedRoot, onSelectRoot, onChanged, comments, onAddComment, onRemoveComment,
-    touchedPaths, turnTouchedPaths, browserSuggestions, onMention, onInsertPrompt, lead, itemData,
+    touchedPaths, turnTouchedPaths, browserSuggestions, onMention, onInsertPrompt, lead, itemData, tasks,
   } = model;
   return useMemo(() => ({
     sessionId, cwd, summary, repos, selectedRoot, onSelectRoot, onChanged, comments, onAddComment, onRemoveComment,
-    touchedPaths, turnTouchedPaths, browserSuggestions, onMention, onInsertPrompt, lead, itemData,
+    touchedPaths, turnTouchedPaths, browserSuggestions, onMention, onInsertPrompt, lead, itemData, tasks,
   }), [
     sessionId, cwd, summary, repos, selectedRoot, onSelectRoot, onChanged, comments, onAddComment, onRemoveComment,
-    touchedPaths, turnTouchedPaths, browserSuggestions, onMention, onInsertPrompt, lead, itemData,
+    touchedPaths, turnTouchedPaths, browserSuggestions, onMention, onInsertPrompt, lead, itemData, tasks,
   ]);
 }
 

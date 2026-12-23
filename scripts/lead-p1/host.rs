@@ -104,7 +104,7 @@ async fn probe_reserved_dispatch(
     retry_of: Option<String>,
 ) -> Result<meowo_protocol::delegation::Delegation, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        delegation::dispatch_from(&app, session_id, &request_id, &goal, retry_of.as_deref(), false, false)
+        delegation::dispatch::probe_dispatch(&app, session_id, &request_id, &goal, retry_of.as_deref())
     })
     .await
     .map_err(|_| "delegation/failed".to_owned())?

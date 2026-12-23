@@ -16,7 +16,7 @@ import { ApprovalScopeTags } from "./ApprovalScopeTags";
 import { useDigitKeysLive } from "./BrokerApprovalCard";
 import { cardBadge, cardTitle, type ApprovalCardModel, type ApprovalChoice } from "./requestCard";
 
-export function ApprovalRequestCard({ model, countdown, resolving, error, escArmed, dirs, returnFocusTo, onDecide, onCollapse, fold }: {
+export function ApprovalRequestCard({ model, countdown, resolving, error, escArmed, dirs, returnFocusTo, onDecide, onCollapse, fold, owner }: {
   model: ApprovalCardModel;
   /** 剩余时间（hook 审批 300 秒后交回终端）；没有时限的请求（对话界面的卡）传 null。 */
   countdown: string | null;
@@ -31,6 +31,8 @@ export function ApprovalRequestCard({ model, countdown, resolving, error, escArm
   onCollapse?: () => void;
   /// 暂时收起（只藏不卸）：调用方只在卡上没有「仅收起」时给（broker 审批）。
   fold?: ApprovalFold;
+  /** 代看别的会话时写明这张卡属于谁。快捷键归主会话，卡上不标。 */
+  owner?: string;
 }) {
   const t = useT();
   const [reasonOpen, setReasonOpen] = useState(false);
@@ -40,7 +42,8 @@ export function ApprovalRequestCard({ model, countdown, resolving, error, escArm
   // 过期、外部终端里跑的会话：卡片照常显示内容，按钮不再可用。
   const answerable = model.live && model.state === "pending";
   // 远程没有键盘快捷键可言，kbd 徽章只在桌面挂。
-  const kbd = !remoteUi() && answerable;
+  const kbd = !remoteUi() && answerable && !owner;
+  const title = cardTitle(model.plan ? "plan" : "approval", t);
   // 数字徽标只在按下去真生效时显示（Esc 徽标在空输入框里也生效，照常常驻）。
   const digits = useDigitKeysLive(kbd);
   // 不可作答、结算在途：按钮用 aria-disabled 而不是 disabled（走查 C-3，p1-broker-fail）。disabled
@@ -59,7 +62,7 @@ export function ApprovalRequestCard({ model, countdown, resolving, error, escArm
       fold={fold}
       // 截图脚本与测试用这个类名找屏幕通道的卡；没有对应样式，两条通道长相相同。
       className={model.channel === "terminal" ? "chat-screen-approval" : undefined}
-      title={cardTitle(model.plan ? "plan" : "approval", t)}
+      title={owner ? t.delegation.ownedCard(owner, title) : title}
       badge={cardBadge(model.plan ? "plan" : "approval", model.state, t, model.deadline ? countdown : null)}
       // 左侧组放「不作本次决定」的动作：零副作用的仅收起、范围比这一次大的持久放行、
       // 认不出作用的其他选项（照终端原文列出，不带数字键，不放进右侧的允许与拒绝里）。

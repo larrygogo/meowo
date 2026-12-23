@@ -36,7 +36,7 @@ function instrument(lib) {
     'acp::send_acp_prompt acp::cancel_acp_turn acp::stop_acp_session terminal::reopen_chat_session',
     'journal::chat_journal_snapshot journal::chat_journal_since watch::mark_session_read',
     'terminal::continue_in_terminal terminal::fork_chat_session terminal::clear_chat_context session_settings::apply_session_settings model_sources::model_sources terminal::source::switch_session_source terminal::engine::switch_session_engine profile::api::create_api_profile',
-    'delegation::delegation_capabilities delegation::delegation_get delegation::delegation_history delegation::delegation_session_links',
+    'delegation::delegation_capabilities delegation::delegation_get delegation::delegation_tasks awaiting_interaction_sessions respond_runtime_request delegation::delegation_history delegation::delegation_session_links',
     'resolve_pending_approval delegation::delegation_act lead_task_snapshot',
     'get_settings set_settings host_os list_agents list_all_agents agent_chat_ui profile::list_profiles profile::set_active_profile',
     'lead_provider_installations workspace::shared_rules_load lead_workflow_installed team_workflow_state get_effective_proxy',
@@ -91,6 +91,7 @@ export async function build(previous) {
     const source = join(src, file)
     if (key.endsWith('.rs') || key.endsWith('.sql')) product.update(key).update(readFileSync(source))
     if (key === 'src/lib.rs') return put(file, instrument(read(source)))
+    if (key === 'src/delegation/dispatch.rs') return put(file, read(source) + read(local('probe-dispatch.rs')))
     if (key === 'src/confirm.rs') {
       // 确认框是独立的原生小窗，弹出来会抢用户的焦点。改为把文案记进宿主日志并当作同意。
       const confirm = read(source)

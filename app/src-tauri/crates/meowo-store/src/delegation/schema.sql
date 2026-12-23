@@ -1,4 +1,4 @@
--- 只有首次派发才需要这些表。单项版中 run 和 task 一对一，协议版本随 run 固定。
+-- 只有首次派发才需要这些表。run 和 task 一对一，一个主会话可以同时有多个，协议版本随 run 固定。
 CREATE TABLE IF NOT EXISTS delegation_runs (
   seq INTEGER PRIMARY KEY,
   run_id TEXT NOT NULL UNIQUE,
@@ -12,7 +12,8 @@ CREATE TABLE IF NOT EXISTS delegation_runs (
   accepted_at INTEGER,
   retired_at INTEGER
 ) STRICT;
-CREATE UNIQUE INDEX IF NOT EXISTS delegation_active ON delegation_runs(parent_id)
+-- 名字不能换也不能去掉：旧版每次派发都重跑「不存在就建唯一索引」，找不到同名索引会因并行任务建不成而报错。
+CREATE INDEX IF NOT EXISTS delegation_active ON delegation_runs(parent_id)
   WHERE accepted_at IS NULL AND retired_at IS NULL;
 CREATE INDEX IF NOT EXISTS delegation_history ON delegation_runs(parent_id, seq);
 
@@ -70,5 +71,6 @@ CREATE TABLE IF NOT EXISTS delegation_events (
   CHECK((delivery = 'claimed') = (claim_id IS NOT NULL)),
   UNIQUE(dispatch_id,id)
 ) STRICT;
-CREATE UNIQUE INDEX IF NOT EXISTS delegation_inflight ON delegation_events(target_id) WHERE delivery='claimed';
+-- 在途位置按任务分开。一件任务的回执下落不明时，不能连带挡住其他任务的回报。
+CREATE UNIQUE INDEX IF NOT EXISTS delegation_inflight ON delegation_events(target_id,dispatch_id) WHERE delivery='claimed';
 CREATE INDEX IF NOT EXISTS delegation_pending ON delegation_events(target_id,seq) WHERE delivery='pending';

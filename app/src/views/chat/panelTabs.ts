@@ -20,7 +20,9 @@ export type PanelTab =
   /** Lead 任务（停靠区 Lead 面板的完整版）：内容按会话 cwd 现读，页签本身只记「开着」。 */
   | { key: string; type: "lead" }
   /** 事项进展页签（当前方案、进展台账与关联子会话）：只在该会话属于某条事项时可用。 */
-  | { key: string; type: "item" };
+  | { key: string; type: "item" }
+  /** 主会话派出的子任务。task 是正在看的那件，没有就是列表。 */
+  | { key: string; type: "tasks"; task?: string };
 
 export type PanelTabType = PanelTab["type"];
 
@@ -42,7 +44,7 @@ export type PanelReveal = FileRevealOptions & { tab: "diff" | "files"; path: str
 export const EMPTY_PANEL: PanelState = { tabs: [], active: null, visible: false, expanded: false };
 
 /** 同时只开一个的页签类型：再打开就是切过去。Lead / 事项进展一个会话只有一个，开两份只会重复。 */
-export const SINGLETON_TYPES: readonly PanelTabType[] = ["diff", "files", "lead", "item"];
+export const SINGLETON_TYPES: readonly PanelTabType[] = ["diff", "files", "lead", "item", "tasks"];
 
 let seq = 0;
 export function newTabKey(type: PanelTabType): string {
@@ -55,7 +57,7 @@ export function activeTab(state: PanelState): PanelTab | null {
 }
 
 /** 打开改动 / 文件 / Lead / 事项进展：已经开着就切过去，没开就加在最右边。面板随之显示（收起时先展开）。 */
-export function openSingleton(state: PanelState, type: "diff" | "files" | "lead" | "item"): PanelState {
+export function openSingleton(state: PanelState, type: "diff" | "files" | "lead" | "item" | "tasks"): PanelState {
   const existing = state.tabs.find((tab) => tab.type === type);
   if (existing) return { ...state, active: existing.key, visible: true };
   const tab: PanelTab = { key: newTabKey(type), type };
@@ -73,6 +75,12 @@ export function revealIn(state: PanelState, tab: "diff" | "files", path: string,
 /** 页签处理完定位请求。只清自己处理的那一个：处理期间又来了新的点击，不能被一起清掉。 */
 export function consumeReveal(state: PanelState, nonce: number): PanelState {
   return state.reveal?.nonce === nonce ? { ...state, reveal: null } : state;
+}
+
+/** 子任务页签里换一件看，null 回到列表。 */
+export function selectTask(state: PanelState, task: string | null): PanelState {
+  const tab = state.tabs.find((item) => item.type === "tasks");
+  return tab ? updateTab(state, tab.key, () => ({ key: tab.key, type: "tasks", ...(task ? { task } : {}) })) : state;
 }
 
 /** 新开一个终端 / 浏览器页签，加在最右边并切过去。 */
@@ -173,6 +181,8 @@ function isTab(value: unknown): value is PanelTab {
     case "lead":
     case "item":
       return true;
+    case "tasks":
+      return tab.task === undefined || typeof tab.task === "string";
     case "term":
       return typeof tab.cwd === "string";
     case "browser":

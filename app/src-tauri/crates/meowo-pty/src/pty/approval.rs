@@ -14,6 +14,8 @@ fn is_plain_approval(request: &ApprovalRequest) -> bool {
 pub(super) struct PendingApproval {
     pub(super) request: ApprovalRequest,
     pub(super) response: mpsc::Sender<ApprovalDecision>,
+    /// 对话宿主挂的请求。它没有终端可以交还，`Pass` 会被当成拒绝，所以没人看着时继续等。
+    pub(super) hosted: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -718,6 +720,7 @@ impl PtyBroker {
         &self,
         request: &ApprovalRequest,
         response: mpsc::Sender<ApprovalDecision>,
+        hosted: bool,
         db_path: &std::path::Path,
     ) -> Result<(), String> {
         let mut approvals = self.attach.approvals.lock().map_err(|_| LOCK_POISONED)?;
@@ -726,6 +729,7 @@ impl PtyBroker {
             PendingApproval {
                 request: request.clone(),
                 response,
+                hosted,
             },
         );
         if let Ok(store) = crate::open_store(db_path) {
@@ -759,7 +763,7 @@ impl PtyBroker {
         }
         let (tx, rx) = mpsc::channel();
         if self
-            .insert_pending_approval(request, tx, &crate::db_path())
+            .insert_pending_approval(request, tx, true, &crate::db_path())
             .is_err()
         {
             if question {
@@ -1155,9 +1159,10 @@ impl PtyBroker {
             .approvals
             .lock()
             .map(|mut approvals| {
+                // 从主会话的侧边面板看子任务时，返回列表就会注销。审批要留给用户回来处理。
                 let ids = approvals
                     .iter()
-                    .filter(|(_, item)| item.request.session_id == session_id)
+                    .filter(|(_, item)| item.request.session_id == session_id && !item.hosted)
                     .map(|(id, _)| id.clone())
                     .collect::<Vec<_>>();
                 ids.into_iter()
@@ -1222,7 +1227,7 @@ impl PtyBroker {
             }
             // 与普通审批同款「先入表再等窗口」：晚注册的窗口靠轮询也能找回请求。
             let (tx, rx) = mpsc::channel();
-            self.insert_pending_approval(&request, tx, &crate::db_path())?;
+            self.insert_pending_approval(&request, tx, false, &crate::db_path())?;
             let hold = self.ensure_approval_window(request.session_id);
             if matches!(hold, ApprovalHold::Reject) {
                 if let Ok(mut approvals) = self.attach.approvals.lock() {
@@ -1355,7 +1360,7 @@ impl PtyBroker {
         // 请求在表里，晚注册的窗口靠 getPendingApproval 轮询就能找回它；反过来（等到了
         // 才入表）则超时瞬间请求人间蒸发，用户面对一扇刚弹出的空窗口。
         let (tx, rx) = mpsc::channel();
-        self.insert_pending_approval(&request, tx, &crate::db_path())?;
+        self.insert_pending_approval(&request, tx, false, &crate::db_path())?;
         let hold = self.ensure_approval_window(request.session_id);
         if matches!(hold, ApprovalHold::Reject) {
             // 窗口没起来：撤回请求，把决定权交还 agent 自己的审批界面。

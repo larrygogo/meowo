@@ -37,12 +37,12 @@ describe("标题栏贡献", () => {
     const [archive, end] = finishTitleItems({ archive: { busy: false, onClick: () => {} }, end: { busy: false, onClick: () => {} }, t });
     expect(archive.collapse).toBe(titleCollapse("archive"));
     expect(end.collapse).toBeNull();
-    expect(panelToggleTitleItem({ cwd: "C:\\repo", panelOpen: false, onTogglePanel: () => {}, panelAgentBusy: false, panelWaiting: false, t }).collapse).toBeNull();
+    expect(panelToggleTitleItem({ cwd: "C:\\repo", panelOpen: false, onTogglePanel: () => {}, panelAgentBusy: false, panelWaiting: null, t }).collapse).toBeNull();
   });
 
   it("各贡献的 group / order 排出的栏上顺序与改前一致", () => {
     const items = arrangeSlot([
-      panelToggleTitleItem({ cwd: "C:\\repo", panelOpen: false, onTogglePanel: () => {}, panelAgentBusy: false, panelWaiting: false, t }),
+      panelToggleTitleItem({ cwd: "C:\\repo", panelOpen: false, onTogglePanel: () => {}, panelAgentBusy: false, panelWaiting: null, t }),
       sessionInfoTitleItem({ info: { open: false, onToggle: () => {} }, t }),
       terminalTitleItem({ terminalOn: false, onToggleTerminal: () => {}, t }),
       ...finishTitleItems({ archive: { busy: false, onClick: () => {} }, end: { busy: false, onClick: () => {} }, t }),

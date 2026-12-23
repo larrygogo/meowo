@@ -2,6 +2,8 @@ use meowo_store::Store;
 
 #[path = "delegation/identity.rs"]
 mod identity;
+#[path = "delegation/parallel.rs"]
+mod parallel;
 
 #[test]
 fn reservation_creates_a_single_launch_permit() {
@@ -504,7 +506,7 @@ fn same_directory_and_same_event_id_do_not_confer_authority() {
             .is_err());
         let current = db.delegate_get(parent).unwrap().unwrap();
         assert_eq!(current.events.last(), Some(e));
-        assert_eq!(db.delegate_request(parent, "start").unwrap(), Some(current));
+        assert_eq!(db.delegate_requests(parent, "start").unwrap(), [current]);
     }
     for (parent, e) in claims {
         db.delegate_settle(
@@ -641,7 +643,7 @@ fn late_receipt_after_revision_never_acknowledges_unclaimed_or_undelivered_event
         .unwrap();
     let task = db.delegate_get(p).unwrap().unwrap();
     assert_eq!(task.state, State::Running);
-    assert_eq!(task.events[1].delivery, Delivery::Stale);
+    assert_eq!(task.events[1].delivery, Delivery::Recorded);
     assert_eq!(task.events[2].delivery, Delivery::Acked);
     deliver(&db, c, Kind::Revise);
 }
@@ -689,16 +691,21 @@ fn late_receipt_cannot_cross_a_new_generation_or_task_even_with_the_same_event_i
             .unwrap();
         let fresh = db.delegate_claim(p).unwrap().unwrap();
         assert_eq!(fresh.dispatch_id, new.dispatch_id);
-        let history = db.delegate_history(p).unwrap();
-        drop(db);
-        let db = file.open();
-        for outcome in [Outcome::Delivered, Outcome::NotDelivered, Outcome::Unknown] {
-            assert!(db.delegate_settle(p, "q", &receipt, outcome).is_err());
-            assert_eq!(db.delegate_history(p).unwrap(), history);
-        }
+        let current = db.delegate_get(p).unwrap().unwrap();
         let old = db.delegate_get(c).unwrap().unwrap();
         assert_eq!(old.events[1].delivery, Delivery::Stale);
-        assert_eq!(db.delegate_request(p, "start").unwrap(), Some(old));
+        drop(db);
+        let db = file.open();
+        for outcome in [Outcome::Unknown, Outcome::Delivered, Outcome::NotDelivered] {
+            // 新代次作废旧回执。另派一件不影响旧任务，它迟到的送达回执只记在自己名下。
+            let own = !retry && outcome == Outcome::Delivered;
+            assert_eq!(db.delegate_settle(p, "q", &receipt, outcome).is_ok(), own);
+            assert_eq!(db.delegate_get(p).unwrap().unwrap(), current);
+        }
+        let old = db.delegate_get(c).unwrap().unwrap();
+        let settled = if retry { Delivery::Stale } else { Delivery::Acked };
+        assert_eq!(old.events[1].delivery, settled);
+        assert_eq!(db.delegate_requests(p, "start").unwrap(), [old]);
         db.delegate_settle(
             p,
             "q",
@@ -708,7 +715,7 @@ fn late_receipt_cannot_cross_a_new_generation_or_task_even_with_the_same_event_i
         .unwrap();
         let current = db.delegate_get(p).unwrap().unwrap();
         assert_eq!(current.events.last().unwrap().delivery, Delivery::Acked);
-        assert_eq!(db.delegate_request(p, "next").unwrap(), Some(current));
+        assert_eq!(db.delegate_requests(p, "next").unwrap(), [current]);
         assert!(db.delegate_claim(p).unwrap().is_none());
     }
 }
@@ -931,7 +938,7 @@ fn action_wire_rejects_identity_or_target_injection() {
 }
 
 #[test]
-fn new_goal_requires_a_verified_stop_or_a_verified_launch_failure() {
+fn a_goal_that_is_still_open_cannot_be_dispatched_twice() {
     let db = Store::open_in_memory().unwrap();
     let (parent, child, task) = start(&db);
     let start_new = |request, goal| {
@@ -947,15 +954,17 @@ fn new_goal_requires_a_verified_stop_or_a_verified_launch_failure() {
             "fixture-model",
         )
     };
+    let duplicate = |request| start_new(request, "goal").err().unwrap().to_string();
+    assert_eq!(duplicate("again"), "delegation/duplicate");
     let stopping = db
         .delegate_act(parent, &action(&task, "stop", Kind::Stop))
         .unwrap();
-    assert!(start_new("second", "new goal").is_err());
-    db.delegate_terminated(parent, &task.dispatch_id, child, stopping.version)
-        .unwrap();
+    // 停止还没有确认，换成可写权限也不能再派同一件。
+    assert_eq!(duplicate("again"), "delegation/duplicate");
     let (next, permit) = start_new("second", "new goal").unwrap();
     assert_ne!(task.task_id, next.task_id);
-    assert!(start_new("third", "another goal").is_err());
+    db.delegate_terminated(parent, &task.dispatch_id, child, stopping.version)
+        .unwrap();
     db.delegate_launch_failed(parent, &next.dispatch_id, "launch failed", &permit.unwrap())
         .unwrap();
     let (third, permit) = start_new("third", "another goal").unwrap();

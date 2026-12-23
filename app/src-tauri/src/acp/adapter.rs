@@ -249,6 +249,10 @@ pub(crate) trait ChatAdapter: Sync {
     fn fixed_modes(&self, _agent: &'static dyn AgentPlugin) -> Vec<String> {
         Vec::new()
     }
+    /// 这家能不能带子任务。默认不能。
+    fn delegator(&self) -> Option<&'static dyn super::delegator::Delegator> {
+        None
+    }
     /// CLI 自己报回的当前模式值（维度 = 启动选项 id）。
     fn reported_modes(&self, _sid: i64) -> Vec<(String, String)> {
         Vec::new()
@@ -267,6 +271,9 @@ impl ChatAdapter for ClaudeAdapter {
     }
     fn reported_modes(&self, sid: i64) -> Vec<(String, String)> {
         super::claude::reported_modes(sid)
+    }
+    fn delegator(&self) -> Option<&'static dyn super::delegator::Delegator> {
+        Some(&super::delegator::Claude)
     }
     fn capabilities(&self) -> Capabilities {
         Capabilities {
@@ -381,6 +388,9 @@ impl ChatAdapter for CodexAdapter {
     }
     fn reported_modes(&self, sid: i64) -> Vec<(String, String)> {
         super::codex::reported_modes(sid)
+    }
+    fn delegator(&self) -> Option<&'static dyn super::delegator::Delegator> {
+        Some(&super::delegator::Codex)
     }
 }
 

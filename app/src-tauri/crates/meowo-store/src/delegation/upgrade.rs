@@ -51,7 +51,7 @@ impl Store {
     ) -> Result<(Delegation, Option<LaunchPermit>), StoreError> {
         text(request_id, 256)?;
         let tx = ImmediateTx::begin(&self.conn)?;
-        self.conn.execute_batch(include_str!("schema.sql"))?;
+        self.prepare_delegations()?;
         let repeated: Option<(String, bool)> = self
             .conn
             .query_row(
