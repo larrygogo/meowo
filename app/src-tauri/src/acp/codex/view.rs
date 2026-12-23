@@ -47,6 +47,7 @@ pub(super) fn unmanaged(reply: Option<&Value>) -> bool {
     reply.and_then(|r| r.get("requirements")).is_some_and(Value::is_null)
 }
 
+#[cfg(windows)]
 fn text<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
     match &args[key] {
         Value::Null => Ok(""),
@@ -66,6 +67,7 @@ fn count(args: &Value, key: &str, default: usize) -> Result<usize, String> {
     }
 }
 
+#[cfg(windows)]
 pub(super) fn run(cwd: &str, name: &str, args: &Value) -> Result<Value, String> {
     let path = text(args, "path")?;
     let known: &[&str] = match name {
@@ -76,8 +78,7 @@ pub(super) fn run(cwd: &str, name: &str, args: &Value) -> Result<Value, String> 
     if !args.as_object().is_some_and(|f| f.keys().all(|k| known.contains(&k.as_str()))) {
         return Err(INVALID.into());
     }
-    #[cfg(windows)]
-    return match name {
+    match name {
         "read" => {
             let (offset, limit) = (count(args, "offset", 1)?, count(args, "limit", LINES)?.min(LINES));
             let (text, mut cut) = confined::read(cwd, path)?;
@@ -101,9 +102,12 @@ pub(super) fn run(cwd: &str, name: &str, args: &Value) -> Result<Value, String> 
             Ok(json!({"names":found.names,"lines":lines,"truncated":found.truncated}))
         }
         _ => Err(INVALID.into()),
-    };
-    // 协调线程只在 Windows 上提供。
-    #[cfg(not(windows))]
+    }
+}
+
+/// 协调线程只在 Windows 上提供。
+#[cfg(not(windows))]
+pub(super) fn run(_cwd: &str, _name: &str, _args: &Value) -> Result<Value, String> {
     Err(INVALID.into())
 }
 
