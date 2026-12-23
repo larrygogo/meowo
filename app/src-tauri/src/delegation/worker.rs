@@ -39,16 +39,6 @@ pub(crate) fn can_deliver(sid: i64, native: &str) -> bool {
         && d.state == DelegationState::Running
 }
 
-// 文件写入与修改要求、暂停、停止共用同一把门锁，取得锁后必须再次核验回合。
-pub(crate) fn with_lane<R>(
-    sid: i64,
-    work: impl FnOnce() -> Result<R, String>,
-) -> Result<R, String> {
-    let lane = delivery::tracked(sid).ok_or("delegation/locked")?;
-    let _guard = lane.gate.lock().map_err(|_| "delegation/locked")?;
-    work()
-}
-
 pub(crate) fn verify(sid: i64, native: &str, turn: &str, write: bool) -> bool {
     let Some(lane) = delivery::tracked(sid) else {
         return false;

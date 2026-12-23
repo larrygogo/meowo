@@ -33,6 +33,12 @@ pub(crate) fn reject_options(options: Option<&Choices>) -> Result<(), String> {
     Ok(())
 }
 
+/// 各家主会话共用的派活说明，`prefix` 是这家看到的工具名前缀。只写在工具说明里不够：
+/// Codex 带着 dispatch 跑了二十多条会话，一次也没有派过（2026-12-23 本机会话库）。
+pub(crate) fn advice(prefix: &str) -> String {
+    format!("用户只需说出目标。结合上下文判断任务规模，目标含糊时先澄清。讨论、记录和简单小事照常处理。需要多步执行、修改并核验的完整任务，先简要说明计划，再主动用 {prefix}dispatch 把全部要求和验收标准交给独立的同模型会话。无需用户指定委派或操作面板。涉及修改文件、执行命令或运行测试时在 dispatch 声明 needsWrite=true。")
+}
+
 fn enabled() -> Result<(), String> {
     if !cfg!(windows) {
         return Err("delegation/unsupported".into());
@@ -182,7 +188,7 @@ impl Scope {
 
 pub(crate) fn tools() -> Value {
     json!([
-        {"name":"dispatch","description":"根据用户意图判断。需要多步执行、独立核验的大任务，不清楚时先在对话中澄清，理解目标后主动交给同模型子会话，不要求用户说委派或点按钮。小事直接处理，讨论方案不派工。写文件时传 needsWrite=true 申请权限。交出后只协调，结束本轮等待回报。",
+        {"name":"dispatch","description":"根据用户意图判断。需要多步执行、独立核验的大任务，不清楚时先在对话中澄清，理解目标后主动交给同模型子会话，不要求用户说委派或点按钮。小事直接处理，讨论方案不派工。要改文件、执行命令或运行测试时传 needsWrite=true 申请权限，不传则子会话只能查看。交出后只协调，结束本轮等待回报。",
             "inputSchema":{"type":"object","properties":{"goal":{"type":"string"},"needsWrite":{"type":"boolean"}},"required":["goal"],"additionalProperties":false}},
         {"name":"reply","description":"回答问题或补充要求用 answer，退回修改用 revise。用户新增写入要求时，answer、revise 或 resume 可传 needsWrite=true 申请授权。按用户意图暂停 pause、继续 resume、停止 stop、确认终止后重派 reassign。本轮未收到交付时先用 status 获取最新成果和证据。核对满足要求后用 complete 写明核对依据并汇报，无需用户另点验收。",
             "inputSchema":{"type":"object","properties":{"action":{"enum":["answer","revise","pause","resume","stop","reassign","complete"],"type":"string"},
@@ -276,6 +282,10 @@ impl Revision {
 
     fn matches(&self, d: &Delegation) -> bool {
         self.dispatch == d.dispatch_id && self.version == d.version
+    }
+
+    pub(crate) fn dispatch(&self) -> &str {
+        &self.dispatch
     }
 
     pub(super) fn can_complete(&self, d: &Delegation) -> bool {
@@ -494,7 +504,12 @@ pub(crate) fn execute(
                 body: body.into(),
                 evidence: None,
             };
-            Some(super::reply(app, call.sid, &action)?)
+            let updated = super::reply(app, call.sid, &action)?;
+            Some(if kind == DelegationKind::Stop {
+                super::launch::await_stopped(&store()?, updated)
+            } else {
+                updated
+            })
         }
     };
     Ok((

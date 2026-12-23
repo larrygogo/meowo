@@ -418,6 +418,7 @@ fn launch(
     if parent_model.is_some() && !capable {
         return Err(fail(&mut child, "delegation/unsupported".into()));
     }
+    let advice = capable.then(|| coordination::advice(&peer, cwd)).flatten();
     let request = |method: &str, mut params: Value| {
         if let Some(model) = parent_model.filter(|_|matches!(method, "thread/start" | "thread/resume")) {
             params["model"]=json!(model);
@@ -428,6 +429,7 @@ fn launch(
         }
         if capable && method=="thread/start" {
             params["dynamicTools"]=coordination::tools(false);
+            if let Some(text) = &advice { params["developerInstructions"]=json!(text); }
         }
         peer.request(method, params, Some(SETUP_TIMEOUT))
     };

@@ -40,40 +40,40 @@ function claudeReply({msg,body,tool,text,cwd}) {
   const outputs = body.messages.slice(first+1).flatMap(m=>m.content)
     .filter(c=>c.type==='tool_result').map(c=>{
       assert.ok(!c.is_error)
-      return JSON.parse(typeof c.content==='string'?c.content:c.content[0].text)
+      return typeof c.content==='string'?c.content:c.content[0].text
     })
   const pass = msg.kind==='request'?0:1
   assert.ok(pass===0 && msg.kind==='request' || pass===1 && msg.kind==='revise' && msg.instruction===revise)
-  const read = ()=>tool('mcp__lead__read',{path:'sample.csv'})
+  // 读取范围每次不同，避免 CLI 对重复读取只回「内容未变」。
+  const read = ()=>tool('Read',{file_path:join(cwd,'sample.csv'),limit:100+body.messages.length})
+  const lines = output=>output.split(/\r?\n/).flatMap(l=>l.match(/^\s*\d+\t(.+)$/)?.[1] ?? [])
+  const digest = rows=>createHash('sha256').update(rows.join('\n')+'\n').digest('hex').toUpperCase()
   if (outputs.length===0) return read()
   if (outputs.length===1) {
     // 只从 CLI 工具的实际读回结果取值。独立磁盘摘要用于阻断错误样本。
-    const {content} = outputs[0]
-    assert.equal(createHash('sha256').update(content).digest('hex').toUpperCase(),sample(cwd).sha256)
-    const [title,...lines] = parse(content)
-    const changed = lines.map(line=>{
+    const [title,...rows] = lines(outputs[0])
+    assert.equal(digest([title,...rows]),sample(cwd).sha256)
+    const changed = rows.map(line=>{
       const [id,date,batch] = line.split(',')
-      const matches = lines.map(r=>r.split(',')).filter(r=>r[0]===id)
+      const matches = rows.map(r=>r.split(',')).filter(r=>r[0]===id)
       return pass ? line+','+matches.length : [id,date||matches.find(r=>r[1])[1],batch].join(',')
     })
-    return tool('mcp__lead__write',{path:'sample.csv',content:[pass?title+',次数':title,...changed,''].join('\n')})
+    return tool('Write',{file_path:join(cwd,'sample.csv'),content:[pass?title+',次数':title,...changed,''].join('\n')})
   }
   if (outputs.length===2) {
-    assert.equal(outputs[1].path,'sample.csv')
-    assert.ok(outputs[1].bytes>0)
     return read()
   }
   if (outputs.length===3) {
-    const {content} = outputs[2]
-    assert.notEqual(content,outputs[0].content)
-    const hash = createHash('sha256').update(content).digest('hex').toUpperCase()
+    const rows = lines(outputs[2])
+    assert.notDeepEqual(rows,lines(outputs[0]))
+    const hash = digest(rows)
     return tool('mcp__lead__meowo_submit',{
       summary:pass?'已增加次数列。':'已补齐空白日期。',
-      evidence:content+'SHA256 '+hash
+      evidence:[...rows,'SHA256 '+hash].join('\n')
     })
   }
   assert.equal(outputs.length,4)
-  assert.equal(outputs[3].recorded,true)
+  assert.equal(JSON.parse(outputs[3]).recorded,true)
   return text('已交回文件与校验结果。')
 }
 
@@ -149,7 +149,7 @@ export async function fileTask({provider,cwd,sid,start,send,ready,show,log,rows}
     assert.equal(result.delivery,'acked')
     assert.deepEqual(parse(result.evidence),[...actual.lines,'SHA256 '+actual.sha256])
     const calls = rows.filter(r=>r.msg?.goal===edit && r.msg.version===i+1).map(r=>r.item?.name).slice(0,3)
-    assert.deepEqual(calls,provider==='claude'?['mcp__lead__read','mcp__lead__write','mcp__lead__read']:Array(3).fill('exec_command'))
+    assert.deepEqual(calls,provider==='claude'?['Read','Write','Read']:Array(3).fill('exec_command'))
     assert.ok(rows.some(r=>r.received?.includes(actual.sha256)))
     await show('file-v'+(i+1))
   }
