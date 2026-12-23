@@ -72,7 +72,7 @@ bridged_args!(GetSessionAdminPageArgs {
     page_size: usize
 });
 
-bridged_args!(SearchChatTranscriptsArgs { query: String });
+bridged_args!(SearchChatTranscriptsArgs { query: String, filter: Option<String> });
 
 // 正文 Markdown 图片（chat_images.rs resolve_chat_image）：src 是 Markdown 里的原样地址。
 // 手机桥只认 session_id：桌面端按它查会话目录，本地路径只在该目录或 Meowo 图片目录内解析

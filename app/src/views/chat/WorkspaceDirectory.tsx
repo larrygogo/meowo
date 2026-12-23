@@ -157,7 +157,7 @@ function AddWorkspaceButton() {
   );
 }
 
-export function WorkspaceDirectory({ options, pinned = [], onFilter, onHidden }: {
+export function WorkspaceDirectory({ options, pinned = [], onFilter, onHidden, searching = false }: {
   /// 工作区（侧栏筛选同一份清单：已按路径归一去重，同名目录带上一级消歧）。后端已把固定的排在最前。
   options: readonly { value: string; label: string }[];
   /// 固定的常用工作区（设置里的 pinned_workspaces，原样路径）：行上标图钉，菜单给「取消固定」。
@@ -166,6 +166,8 @@ export function WorkspaceDirectory({ options, pinned = [], onFilter, onHidden }:
   onFilter: (cwd: string) => void;
   /// 移除成功后让上层重拉清单。
   onHidden?: () => void;
+  /// 搜索框有关键词但没有匹配项时，使用搜索空态，避免和「还没有工作区」混淆。
+  searching?: boolean;
 }) {
   const t = useT();
   // 先在本地摘掉（点了立刻消失），后端失败再放回来。
@@ -200,7 +202,7 @@ export function WorkspaceDirectory({ options, pinned = [], onFilter, onHidden }:
     <>
       <AddWorkspaceButton />
       {shown.length === 0
-        ? <div className="chat-sidebar-empty">{t.chat.wsEmpty}</div>
+        ? <div className="chat-sidebar-empty">{searching ? t.chat.wsSearchEmpty : t.chat.wsEmpty}</div>
         : shown.map((option) => (
           <WorkspaceRow
             key={option.value}

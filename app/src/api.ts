@@ -1557,8 +1557,8 @@ export type TranscriptSearchHit = {
 
 /** 对话内容全文搜索：扫最近会话的 transcript 文件（显式动作，不随击键触发）。
  *  每会话至多一条命中，按活跃序返回，后端带扫描上限（秒级以内）。 */
-export function searchChatTranscripts(query: string): Promise<TranscriptSearchHit[]> {
-  return invoke("search_chat_transcripts", { query } satisfies SearchChatTranscriptsArgs);
+export function searchChatTranscripts(query: string, filter: "all" | "archived" = "all"): Promise<TranscriptSearchHit[]> {
+  return invoke("search_chat_transcripts", { query, filter } satisfies SearchChatTranscriptsArgs);
 }
 
 /** 打开「新建会话」独立窗；带 prefill 时预选目录与 agent。 */

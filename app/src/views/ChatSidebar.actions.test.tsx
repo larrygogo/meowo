@@ -251,6 +251,23 @@ describe("S-4/S-5 失败提示有原因、不自动消失", () => {
     fireEvent.click(screen.getByRole("button", { name: zh.chat.sidebarRetry }));
     await waitFor(() => expect(calls).toBe(2));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(invoke).toHaveBeenCalledWith("search_chat_transcripts", { query: "schema", filter: "all" });
+  });
+
+  it("搜索会话失败时不保留旧列表，并提供重试", async () => {
+    handlers.get_live_sessions_page = (args) => {
+      if ((args as { search?: string } | undefined)?.search) throw new Error("search down");
+      return [session(1, "原列表")];
+    };
+    setup([session(1, "原列表")]);
+    await tick();
+    fireEvent.change(screen.getByRole("textbox", { name: zh.chat.sidebarSearch }), { target: { value: "新词" } });
+    await tick(350);
+    expect(screen.getByText(zh.chat.sidebarSessionSearchFailed)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /原列表/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: zh.chat.sidebarRetry }));
+    await tick();
+    expect(screen.getByText(zh.chat.sidebarSessionSearchFailed)).toBeTruthy();
   });
 });
 
@@ -294,6 +311,38 @@ describe("S-6～S-9 键盘", () => {
     await tick();
     fireEvent.keyDown(box, { key: "Enter" });
     expect(onSelect).toHaveBeenCalledWith(1);
+  });
+
+  it("S-8 防抖期间不把旧列表的第一条当成新搜索结果", async () => {
+    const { onSelect } = setup([session(1, "甲"), session(2, "乙")]);
+    await tick();
+    const box = screen.getByRole("textbox", { name: zh.chat.sidebarSearch });
+    box.focus();
+    fireEvent.change(box, { target: { value: "新词" } });
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(box);
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("搜索条件变化时清除多选，避免隐藏会话被批量处理", async () => {
+    setup([session(1, "甲"), session(2, "乙")]);
+    await tick();
+    fireEvent.contextMenu(await row("甲"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "多选" }));
+    expect(screen.getByText("已选 1 条")).toBeTruthy();
+    fireEvent.change(screen.getByRole("textbox", { name: zh.chat.sidebarSearch }), { target: { value: "乙" } });
+    expect(screen.queryByText("已选 1 条")).toBeNull();
+  });
+
+  it("Agent 筛选会继续翻页，直到找到匹配的会话", async () => {
+    const firstPage = Array.from({ length: 60 }, (_, index) => session(index + 1, `Claude ${index + 1}`));
+    const codex = session(99, "Codex 深处的会话", { provider: "codex" });
+    handlers.get_live_sessions_page = (args) => Number(args?.limit) > 60 ? [...firstPage, codex] : firstPage;
+    setup([], 0);
+    await screen.findAllByRole("button", { name: /Claude 1/ });
+    window.dispatchEvent(new CustomEvent("meowo:sidebar-agent-filter", { detail: { provider: "codex", name: "Codex" } }));
+    expect(await screen.findByRole("button", { name: /Codex 深处的会话/ })).toBeTruthy();
   });
 
   it("S-9 多选态 Shift+↓ 从锚点连选", async () => {

@@ -31,6 +31,7 @@ import { useT } from "../i18n";
 import { sessionRowLabel, sessionStatusLabel } from "../i18n/statusVocab";
 import { formatBackendError } from "../i18n/errors";
 import { isMac } from "../platform";
+import { imeComposing } from "../ime";
 import { RemoteSettings } from "../mobile/RemoteSettings";
 import { reconcileRows, sameRefs, type RowCache } from "../rowCache";
 import type { Dict } from "../i18n/zh";
@@ -325,6 +326,8 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
   // 否则后端故障会被读成「会话全没了」。已有列表时的刷新失败不进此态（保留现状，
   // 下一轮 board-changed 再试）。
   const [loadFailed, setLoadFailed] = useState(false);
+  // 搜索请求失败时不能继续展示上一个关键词的结果，否则用户会把旧列表当成当前结果。
+  const [searchLoadFailed, setSearchLoadFailed] = useState(false);
   // 已有列表时的刷新连续失败 ≥3 次才挂「同步中断」（与对话页 C-18 同阈值同文案）：
   // 不提示的话列表照旧显示，状态点却定格在断开前那一刻，手机上桌面一睡，绿点能一直
   // 亮着骗人。一次抖动不算，下一轮刷新成功即撤。
@@ -428,26 +431,39 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
   useEffect(() => onSidebarAgentFilter(setAgentFilter), []);
   // 当前列表是按哪个词拉回来的（S-8 的 Enter 打开首条命中要它：词与结果对得上才开）。
   const loadedQueryRef = useRef("");
-  // searchRef 是防抖后（300ms）才落的 load 读源;深度搜索判活性要的是**当前**词,故另用
-  // 一个每渲染同步的镜像 ref(本仓 xxxRef.current = xxx 惯例),回包时与它比即可。
-  const searchLiveRef = useRef(search);
-  searchLiveRef.current = search;
+  // searchRef 是防抖后（300ms）才落的 load 读源。深度搜索另外用上下文 ref 判定回包是否仍然有效。
   // 对话内容全文搜索(显式动作):LIKE 只覆盖标题/目录/最近往来,正文要靠后端扫
   // transcript 文件——点「搜索对话内容」才发,不随击键。结果与词绑定,词一变即作废。
   const [deepHits, setDeepHits] = useState<TranscriptSearchHit[] | null>(null);
   const [deepSearching, setDeepSearching] = useState(false);
-  useEffect(() => { setDeepHits(null); }, [search]);
+  const deepSearchContextRef = useRef("");
+  const deepSearchContext = `${search.trim()}|${archivedView ? "archived" : "all"}`;
+  deepSearchContextRef.current = deepSearchContext;
+  useEffect(() => {
+    setDeepHits(null);
+    // 关键词或会话页签变化时，旧请求仍可能在后台结束，但不能继续占住新查询的按钮。
+    setDeepSearching(false);
+  }, [search, archivedView, workspacesView]);
   const runDeepSearch = () => {
     const q = search.trim();
     if (!q || deepSearching) return;
+    const context = `${q}|${archivedView ? "archived" : "all"}`;
     setActionError(null);
     setDeepSearching(true);
-    searchChatTranscripts(q)
+    searchChatTranscripts(q, archivedView ? "archived" : "all")
       // 词已变则丢弃回包(与 load() 的词校验同款):在途期间用户改了搜索词,
       // useEffect([search]) 已把 deepHits 清成 null,旧词结果落地会在新词视图下显错命中。
-      .then((hits) => { if (mountedRef.current && searchLiveRef.current.trim() === q) setDeepHits(hits); })
-      .catch((error) => { if (mountedRef.current) fail(t.chat.sidebarSearchFailed, error, { label: t.chat.sidebarRetry, run: () => runDeepSearchRef.current() }); })
-      .finally(() => { if (mountedRef.current) setDeepSearching(false); });
+      .then((hits) => {
+        if (mountedRef.current && deepSearchContextRef.current === context) setDeepHits(hits);
+      })
+      .catch((error) => {
+        if (mountedRef.current && deepSearchContextRef.current === context) {
+          fail(t.chat.sidebarSearchFailed, error, { label: t.chat.sidebarRetry, run: () => runDeepSearchRef.current() });
+        }
+      })
+      .finally(() => {
+        if (mountedRef.current && deepSearchContextRef.current === context) setDeepSearching(false);
+      });
   };
   const runDeepSearchRef = useRef(runDeepSearch);
   runDeepSearchRef.current = runDeepSearch;
@@ -482,6 +498,7 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
         if (mode === "refresh") {
           loadedQueryRef.current = q ?? "";
           setLoadFailed(false);
+          setSearchLoadFailed(false);
           refreshFailStreakRef.current = 0;
           setSyncLost(false);
         }
@@ -505,7 +522,9 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
         }
       })
       .catch(() => {
-        if (!mountedRef.current || dirFilterRef.current !== dir) return;
+        if (!mountedRef.current || dirFilterRef.current !== dir || archivedViewRef.current !== arch
+          || (searchRef.current.trim() || null) !== q
+          || (sortModeRef.current === "manual" ? "manual" : "activity") !== order) return;
         // 翻页失败：limit 退回上一页的量。不退的话 loading 行永远挂着、重滚也发不出
         // 请求（limit 已被抬高，唯一能救场的只剩恰好路过的 board-changed）。
         if (mode === "grow") setLimit((n) => Math.max(PAGE_LIMIT, n - PAGE_LIMIT));
@@ -513,13 +532,25 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
         // 降级成空列表会把「后端故障」读成「会话全没了」；已有列表时的刷新失败
         // 保留现状即可，下一轮 board-changed 会再试。
         if (mode === "refresh") {
-          setLoadFailed(true);
+          if (q) {
+            // 搜索失败时清掉旧结果。旧结果与当前关键词无关，继续展示会让失败看起来像是
+            // 搜索成功但没有匹配项。
+            setSessions(null);
+            setSearchLoadFailed(true);
+          } else {
+            setLoadFailed(true);
+          }
           refreshFailStreakRef.current += 1;
           if (refreshFailStreakRef.current >= 3) setSyncLost(true);
         }
       })
       .finally(() => {
-        if (mode === "grow") {
+        const current = mountedRef.current
+          && dirFilterRef.current === dir
+          && archivedViewRef.current === arch
+          && (searchRef.current.trim() || null) === q
+          && (sortModeRef.current === "manual" ? "manual" : "activity") === order;
+        if (mode === "grow" && current) {
           growingRef.current = false;
           if (mountedRef.current) setGrowing(false);
         }
@@ -597,6 +628,7 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
     setSessions(null);
     // 换数据源即回到首载语义：失败态一并清零，否则新条件的首载会先闪一行旧错误。
     setLoadFailed(false);
+    setSearchLoadFailed(false);
     // 在途的 grow 归属上一个目录:它的响应已被 search 守卫丢弃,这里把闸门也放开,
     // 否则新目录要等那个作废的请求 settle 才能翻页。
     growingRef.current = false;
@@ -616,6 +648,7 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
     setLimit(PAGE_LIMIT);
     setReachedEnd(false);
     setLoadFailed(false);
+    setSearchLoadFailed(false);
     growingRef.current = false;
     setGrowing(false);
     void loadRef.current("refresh");
@@ -633,6 +666,7 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
     setSessions(null);
     // 换数据源即回到首载语义：失败态一并清零，否则新条件的首载会先闪一行旧错误。
     setLoadFailed(false);
+    setSearchLoadFailed(false);
     growingRef.current = false;
     setGrowing(false);
     void loadRef.current("refresh");
@@ -646,6 +680,9 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
       searchTouchedRef.current = true;
       return;
     }
+    // 工作区页签的搜索是本地过滤，不要为每个字向后端发会话请求。离开工作区时再按当前词加载。
+    if (workspacesView) return;
+    setSearchLoadFailed(false);
     const timer = window.setTimeout(() => {
       searchRef.current = search;
       prevLimitRef.current = PAGE_LIMIT;
@@ -657,7 +694,7 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
       void loadRef.current("refresh");
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [search]);
+  }, [search, workspacesView]);
 
   // Ctrl/Cmd+F 聚焦搜索框的监听在 ChatWindow（侧栏收起时本组件整体卸载，挂在这里的
   // 快捷键会跟着静默失效）；本组件只把搜索框句柄经 searchInputRef 交出去。
@@ -762,6 +799,11 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
   // 批量标记完成:Ctrl/Cmd+点击(或右键菜单)进入多选,多选态下点整行即增删,
   // 底部「取消」或 Esc 清空退出。选中集按 id,刷新/翻页不受影响。
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<number>>(() => new Set());
+  // 搜索、目录和页签改变后，旧选择不再属于用户眼前的结果集。清掉它也避免隐藏的运行中
+  // 会话被后续批量操作误处理，并让选择数量始终对应当前列表。
+  useEffect(() => {
+    setSelectedIds((prev) => (prev.size === 0 ? prev : new Set()));
+  }, [search, dirFilter, archivedView, workspacesView, agentFilter]);
   useEffect(() => {
     if (selectedIds.size === 0) return;
     const onKey = (event: KeyboardEvent) => {
@@ -959,6 +1001,14 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
       return !nestedChildren.has(session.id) || main == null || !loaded.has(main);
     });
   }, [hierarchy.topLevel, nestedChildren, search, itemsState]);
+  // Agent 筛选在前端完成，而分页在后端完成。当前页没有命中时自动继续翻页，避免
+  // 「只看 Codex」恰好落在第一页空白就误报没有会话。
+  useEffect(() => {
+    if (!agentFilter || !ordered || reachedEnd || growingRef.current || ordered.length >= PAGE_LIMIT) return;
+    growingRef.current = true;
+    setGrowing(true);
+    setLimit((n) => n + PAGE_LIMIT);
+  }, [agentFilter, ordered, reachedEnd, sessions]);
   const childrenByParent = useMemo(() => {
     const rows = new Map<number, LiveSession[]>();
     const byId = new Map((sessions ?? []).map((item) => [item.session.id, item]));
@@ -1169,12 +1219,14 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
       // 「显示 N 个未运行会话」。默认平铺时它们都看得见，改成默认分组不该顺带藏起来；嫌长就折起整组。
       // 当前会话所在的组不再强制展开（用户反馈折不起来）。7C-6 要防的「打开的会话落进
       // 折起来的组、自己看不见」改由下面的 effect 在切换会话时展开一次。
-      const isFolded = folded.has(group.key);
+      // 搜索结果必须可见。搜索结束后再恢复用户原来的折叠状态。
+      const searching = search.trim().length > 0;
+      const isFolded = searching ? false : folded.has(group.key);
       // 整节收起时组头也不画（只分两节时才有节标题可点，否则没地方再展开）。
-      const sectionHidden = hasListSections && !!group.section && foldedSections.has(group.section);
+      const sectionHidden = !searching && hasListSections && !!group.section && foldedSections.has(group.section);
       return { group, isFolded, sectionHidden, shown: isFolded || sectionHidden ? [] : group.items };
     });
-  }, [groups, folded, foldedSections, hasListSections]);
+  }, [groups, folded, foldedSections, hasListSections, search]);
 
   // 切到一个会话时，它所在的组若折着就展开一次（7C-6：日期分桶的键固定，折过一次后
   // 第二天的新会话全落进同一个折着的桶，打开的那条自己看不见）。每个会话只展开一次：
@@ -1668,6 +1720,9 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
           }}
           onCompositionEnd={(e) => setSearch(e.currentTarget.value)}
           onKeyDown={(e) => {
+            // WebKit 确认候选词时 isComposing 可能已经变成 false，但 keyCode 仍是 229。
+            // 这一下不应该清空搜索，也不应该打开旧结果。
+            if (imeComposing(e)) return;
             if (e.key === "Escape" && search) {
               e.stopPropagation(); // 有词时 Esc 只清词，不落到窗口级「拒绝审批」
               setSearch("");
@@ -1676,12 +1731,13 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
             // S-8（走查 2026-11-12）：搜索框里按 ↓ 原先不动，要 Tab 过清空钮、页签、筛选钮才到结果。
             // ↓ 进第一条结果（之后列表自己的 roving 接手）；有词时 Enter 打开第一条命中，但只在结果
             // 已按当前词刷新过时——防抖 300ms 内回车会打开旧词的第一条。
-            if (e.nativeEvent.isComposing || workspacesView) return;
+            if (workspacesView) return;
             const first = listRef.current?.querySelector<HTMLElement>(".chat-sidebar-item");
-            if (e.key === "ArrowDown" && first) {
+            const ready = loadedQueryRef.current === search.trim();
+            if (e.key === "ArrowDown" && first && ready) {
               e.preventDefault();
               first.focus();
-            } else if (e.key === "Enter" && search.trim() && first && loadedQueryRef.current === search.trim()) {
+            } else if (e.key === "Enter" && search.trim() && first && ready) {
               e.preventDefault();
               const id = Number(first.dataset.sessionId);
               if (Number.isFinite(id)) onSelect(id);
@@ -1693,7 +1749,10 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
             type="button"
             className="chat-sidebar-search-x"
             aria-label={t.chat.sidebarSearchClear}
-            onClick={() => setSearch("")}
+            onClick={() => {
+              setSearch("");
+              searchBoxRef.current?.focus({ preventScroll: true });
+            }}
           >×</button>
         )}
       </div>
@@ -1764,6 +1823,7 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
           <WorkspaceDirectory
             options={workspaceOptions}
             pinned={pinnedWorkspaces}
+            searching={search.trim().length > 0}
             onFilter={(cwd) => { setDirFilter(cwd); setArchivedView(false); setWorkspacesView(false); }}
             onHidden={refreshDirs}
           />
@@ -1794,19 +1854,23 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
         {sessions !== null && syncLost && (
           <div className="chat-sync-warn is-lost chat-sidebar-sync-warn" role="alert">{t.chat.syncInterrupted}</div>
         )}
-        {sessions === null && loadFailed && (
+        {sessions === null && (loadFailed || searchLoadFailed) && (
           /* 首载失败：不是「暂无会话」。给重试出口——load 的失败路径已把 limit 等状态
              留在首页口径，直接重发 refresh 即可。 */
           <div className="chat-sidebar-empty is-error">
-            {t.chat.sidebarLoadFailed}
+            {searchLoadFailed ? t.chat.sidebarSessionSearchFailed : t.chat.sidebarLoadFailed}
             <button
               type="button"
               className="chat-sidebar-retry"
-              onClick={() => { setLoadFailed(false); void loadRef.current("refresh"); }}
+              onClick={() => {
+                setLoadFailed(false);
+                setSearchLoadFailed(false);
+                void loadRef.current("refresh");
+              }}
             >{t.chat.sidebarRetry}</button>
           </div>
         )}
-        {sessions === null && !loadFailed && <div className="chat-sidebar-empty">{t.chat.sidebarLoading}</div>}
+        {sessions === null && !loadFailed && !searchLoadFailed && <div className="chat-sidebar-empty">{t.chat.sidebarLoading}</div>}
         {sessions !== null && sessions.length === 0 && (
           <div className="chat-sidebar-empty">
             {search.trim() ? t.chat.sidebarEmptySearch : dirFilter ? t.chat.sidebarEmptyDir : archivedView ? t.chat.sidebarEmptyArchived : t.chat.sidebarEmpty}
