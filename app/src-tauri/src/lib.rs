@@ -729,9 +729,21 @@ pub(crate) fn db_path() -> PathBuf {
     // 自己这里：下层 crate 的 cfg(test) 在宿主跑测试时不生效（见 meowo_store::host）。
     #[cfg(test)]
     {
-        return std::env::temp_dir()
-            .join(format!("meowo-unit-{}", std::process::id()))
-            .join("board.db");
+        // 先建好再给出去。几条用例同时首次打开时会抢着建库，偶发 database is locked。
+        static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        return PATH
+            .get_or_init(|| {
+                let dir = std::env::temp_dir().join(format!("meowo-unit-{}", std::process::id()));
+                let path = dir.join("board.db");
+                // 进程号会重复使用。目录名和 meowo-git、meowo-pty 约定一致不能改，只清掉以前留下的库。
+                for old in ["board.db", "board.db-wal", "board.db-shm"] {
+                    let _ = std::fs::remove_file(dir.join(old));
+                }
+                std::fs::create_dir_all(&dir).unwrap();
+                drop(meowo_store::Store::open(&path).unwrap());
+                path
+            })
+            .clone();
     }
     #[allow(unreachable_code)]
     meowo_store::db_path()
