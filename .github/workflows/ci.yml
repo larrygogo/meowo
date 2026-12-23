@@ -353,9 +353,9 @@ jobs:
       needs.scope.outputs.ui_only != 'true' && needs.mac_route.outputs.result == ''
     # macos-latest currently resolves to arm64 and can sit in the public-runner
     # queue long enough for the 15-minute acquisition guard to cancel the job.
-    # Keep the PR fallback on the Intel image so it remains available when the
-    # arm64 pool is saturated. The job name stays stable for branch protection.
-    runs-on: macos-13
+    # Keep the PR fallback on the supported Intel image so it remains available
+    # when the arm64 pool is saturated. The job name stays stable for protection.
+    runs-on: macos-15-intel
     timeout-minutes: 60
     strategy:
       matrix:
