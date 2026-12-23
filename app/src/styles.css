@@ -10256,7 +10256,7 @@ pre.tp-code .tp-caret { color: var(--cc-err-text); }
 @media (prefers-reduced-motion: reduce) {
   .sr-chev { transition: none; }
   .sm-spin { animation: none; }
-
+}
 /* ── 工作区「事项」（主线）：侧栏树、草稿状态、右侧进展面板、子会话面包屑与弹层 ── */
 .chat-sidebar-item-draft-mark {
   display: inline-block;
