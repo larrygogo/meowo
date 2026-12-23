@@ -1318,7 +1318,7 @@ pub(super) fn find_rollout(session_id: &str) -> Option<PathBuf> {
         .flatten()
         .chain(managed_codex_homes())
         .filter_map(|home| walk_find(&home.join("sessions"), &suffix, 6))
-        .max_by_key(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok())
+        .max_by_key(|path| std::fs::metadata(path).map(|m| (m.modified().ok(), m.len())).ok())
 }
 
 /// 某份 `session_index.jsonl` 里该会话最后一次记下的线程名。空名不算。

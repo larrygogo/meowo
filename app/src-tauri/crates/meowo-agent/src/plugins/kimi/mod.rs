@@ -149,6 +149,7 @@ static CROSS_ACCOUNT: crate::profile::CrossAccountSession = crate::profile::Cros
     transcript_depth: 6,
     // 正文往上第 3 级就是 `<session-id>/`（wire.jsonl → main → agents → 会话目录）。
     session_dir_up: 3,
+    append_only_history: false,
     session_buckets: &[],
     subagents_beside_transcript: false,
 };
