@@ -25,5 +25,58 @@ function size(){var h=measure(),inner=window.innerHeight,dv=inner-lastInner;last
 var queued=false;function soon(){if(queued)return;queued=true;requestAnimationFrame(function(){queued=false;size()})}
 function watch(){size();if(window.ResizeObserver){var r=new ResizeObserver(soon);r.observe(document.documentElement);if(document.body)r.observe(document.body)}if(window.MutationObserver&&document.body)new MutationObserver(soon).observe(document.body,{subtree:true,childList:true,attributes:true,characterData:true});addEventListener("transitionend",soon,true);addEventListener("animationend",soon,true)}
 if(document.readyState==="loading")addEventListener("DOMContentLoaded",watch);else watch();addEventListener("load",size);
-post("ui/notifications/initialized",{});
+// Chromium 触屏实测：从距底 40px 处上滑 180px，页面走完 40px 后对话仍然不动，直到重新起手。
+// touch 事件不会跨 iframe。用单独的端口只传真实手势的剩余位移，页面自己的 postMessage 不能代发。
+var channel = new MessageChannel();
+var sendScroll = channel.port1.postMessage.bind(channel.port1);
+var inline = false, drag = null;
+channel.port1.onmessage = function(e) {
+  inline = e.data === true;
+  drag = null;
+  // 内嵌页允许从边缘起手的滑动和滚轮自然传出，放大后不要带动背后的对话。
+  document.documentElement.style.setProperty("overscroll-behavior-y", inline ? "auto" : "contain", "important");
+};
+function canScroll(path, dy) {
+  // 页面可能还有自己的列表、表格或文本框。沿手指落点向上，只要有一层还能滚，就留给浏览器。
+  for (var node of path) {
+    var max = node.scrollHeight - node.clientHeight;
+    if (max <= 1 || (dy > 0 ? node.scrollTop >= max - 1 : node.scrollTop <= 1)) continue;
+    var overflow = getComputedStyle(node).overflowY;
+    if (/auto|scroll/.test(overflow) || (node === document.scrollingElement && overflow === "visible")) return true;
+  }
+  return false;
+}
+function endDrag() {
+  if (drag) sendScroll("end");
+  drag = null;
+}
+addEventListener("touchstart", function(e) {
+  if (!inline || !e.isTrusted) return;
+  if (e.touches.length !== 1 || e.defaultPrevented) return endDrag();
+  var t = e.touches[0];
+  drag = { x: t.screenX, y: t.screenY, path: null };
+  sendScroll("start");
+}, { passive: true });
+addEventListener("touchmove", function(e) {
+  if (!drag || !e.isTrusted) return;
+  if (e.touches.length !== 1 || e.defaultPrevented) return endDrag();
+  // 对话一动，iframe 相对手指也会移动（clientY 跟着变），用屏幕坐标才不会反复补同一段。
+  var t = e.touches[0], dy = drag.y - t.screenY;
+  if (!drag.path) {
+    var dx = t.screenX - drag.x;
+    if (Math.max(Math.abs(dy), Math.abs(dx)) < 8) return;
+    if (Math.abs(dx) > Math.abs(dy)) return endDrag();
+    // 拖滑杆、画布等自管手势的区域时，浏览器不滚动，宿主也别补滚。
+    drag.path = e.composedPath().filter(function(node) { return node instanceof Element });
+    for (var node of drag.path) {
+      var action = getComputedStyle(node).touchAction;
+      if (node.matches('input[type="range"]') || (action && !/auto|manipulation|pan-y|pan-up|pan-down/.test(action))) return endDrag();
+    }
+    // 先留一次原生滚动，宿主据此判断浏览器有没有接手。
+  } else if (dy && !canScroll(drag.path, dy)) sendScroll(dy);
+  drag.y = t.screenY;
+}, { passive: true });
+addEventListener("touchend", endDrag, { passive: true });
+addEventListener("touchcancel", endDrag, { passive: true });
+P.postMessage({jsonrpc:"2.0",method:"ui/notifications/initialized",params:{}}, "*", [channel.port2]);
 })();

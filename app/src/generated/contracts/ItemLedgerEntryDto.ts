@@ -3,8 +3,4 @@
 /**
  * AI 同步维护的进展台账条目。
  */
-export type ItemLedgerEntryDto = { id: number, itemId: number, externalId: string | null, text: string, note: string, 
-/**
- * "open" | "active" | "done" | "dropped"
- */
-status: string, orderIdx: number, createdAt: number, updatedAt: number, };
+export type ItemLedgerEntryDto = { id: number, itemId: number, externalId: string | null, text: string, note: string, status: string, orderIdx: number, createdAt: number, updatedAt: number, };

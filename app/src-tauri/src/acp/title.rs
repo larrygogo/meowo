@@ -4,7 +4,7 @@
 //! `kimi acp`、`codex app-server`）都不起，标题一直是首句的截断（2026-12-08 用户反馈；本机实测
 //! Claude 对话会话 506 个 0 个有标题，Kimi 26 个里 22 个没有，Codex 4 个全没有）。各家怎么起见各自宿主：
 //! Claude 发 `generate_session_title`，Kimi 调它的 `chat_title` 接口，Codex 开一个临时线程。
-//! OpenCode、Antigravity 在对话窗里照样自己起，不用管。
+//! OpenCode、Antigravity 在对话窗里自己起：OpenCode 走 SSE `session.updated`，Antigravity 等 ACP 宿主走 `session_info_update`。
 
 /// 一个进程里起标题最多失败这么多次，之后不再起。失败多是额度用完、没有登录、网络不通，每句话都再起一次
 /// 只会反复白耗额度和请求。
@@ -39,6 +39,11 @@ impl TitleGate {
     pub(crate) fn skip(&self) {
         self.busy_or_done.store(false, std::sync::atomic::Ordering::Release);
     }
+
+    /// agent 自己把标题推过来了（如 ACP 的 `session_info_update`）：标成已起过，不再额外请求。
+    pub(crate) fn mark_done(&self) {
+        self.busy_or_done.store(true, std::sync::atomic::Ordering::Release);
+    }
 }
 
 /// 起标题的等待上限：各家都是小模型起一句短标题，实测几秒。
@@ -62,9 +67,18 @@ pub(crate) fn stored(sid: i64) -> Option<String> {
     crate::open_store(&crate::db_path()).ok()?.session_title(sid).ok().flatten()
 }
 
-/// 采用 agent 起的标题：用户在等标题的这几秒里改了名（库里上锁）就不覆盖。
+/// 换引擎接过来的对话已经有标题：标题说的是整段对话，不让新引擎按中途一句重新起。
+pub(crate) fn kept(sid: i64, adopt: Option<&super::adapter::Adopt>) -> bool {
+    adopt.is_some() && !still_provisional(sid)
+}
+
+/// 采用 agent 起的标题：用户在等标题的这几秒里改了名（库里上锁）就不覆盖。换过引擎的对话同 [`kept`]，
+/// 有的 Agent 不等宿主要就自己推标题过来。
 pub(crate) fn adopt(app: &tauri::AppHandle, sid: i64, title: &str) {
     if let Ok(store) = crate::open_store(&crate::db_path()) {
+        if store.has_retired_native(sid).unwrap_or(false) && !still_provisional(sid) {
+            return;
+        }
         let _ = store.adopt_agent_title(sid, title, crate::now_ms());
     }
     crate::watch::emit_board_changed(app, "chat-title");
@@ -86,14 +100,18 @@ fn is_provisional(stored: &str, first: &str) -> bool {
     stored == meowo_store::provisional_title(first)
 }
 
-/// 这家自己的记录里已经有这条会话的标题（Claude 的 `ai-title`/`custom-title`、Codex 的线程名……）。
-/// 恢复、分叉出来的会话据此决定还要不要起。
-pub(crate) fn agent_has_title(provider: &str, cwd: &str, agent_session_id: &str) -> bool {
+/// 读这家自己记录里的标题并清洗（Claude 的 `ai-title`/`custom-title`、Codex 的线程名、Antigravity 的摘要库……）。
+pub(crate) fn agent_title(provider: &str, cwd: &str, agent_session_id: &str) -> Option<String> {
     meowo_agent::by_id(provider)
         .and_then(|agent| agent.telemetry())
         .and_then(|telemetry| telemetry.transcript())
         .and_then(|spec| spec.resolve_title(None, Some(cwd), agent_session_id))
-        .is_some()
+        .and_then(|raw| clean(&raw))
+}
+
+/// 这家自己的记录里已经有这条会话的标题。恢复、分叉出来的会话据此决定还要不要起。
+pub(crate) fn agent_has_title(provider: &str, cwd: &str, agent_session_id: &str) -> bool {
+    agent_title(provider, cwd, agent_session_id).is_some()
 }
 
 /// 标题文字：去掉首尾空白与包着的引号，空白当没有。模型偶尔会把标题加上引号回来。

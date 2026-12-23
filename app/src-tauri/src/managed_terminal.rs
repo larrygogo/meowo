@@ -366,6 +366,7 @@ pub(crate) async fn write_managed_terminal(
     data: String,
 ) -> Result<(), String> {
     // 先判再写：hook 进程起来要几十毫秒，答复得在 Claude Code 收到这一行、触发 UserPromptSubmit 之前写好。
+    let mut memory_input = None;
     if let Some(board) = state.ptys.board_id(session_id) {
         let db = state.db_path.clone();
         let typed = data.clone();
@@ -389,9 +390,14 @@ pub(crate) async fn write_managed_terminal(
                 _ => None,
             }
         };
-        let _ = tauri::async_runtime::spawn_blocking(move || crate::typed_input::feed(&db, board, &typed, composer)).await;
+        memory_input = tauri::async_runtime::spawn_blocking(move || crate::typed_input::feed(&db, board, &typed, composer))
+            .await.ok().flatten().map(|line| (board, line));
     }
-    write_pty(state, session_id, data).await
+    write_pty(state.clone(), session_id, data).await?;
+    if let Some((board, line)) = memory_input {
+        crate::shared_memory::remember(board, &line);
+    }
+    Ok(())
 }
 
 /// 往托管终端写输入，不记作用户输入。
@@ -651,8 +657,9 @@ pub(crate) async fn stop_managed_terminal(
     .map_err(|e| e.to_string())?
 }
 
-/// 「标记完成」顺带结束会话（用户要求：做完一件事要勾掉也要关掉，两步合一）。只走两条
-/// 无副作用的路：托管 PTY 直接 stop；broker 没有 PTY 但进程还活着的孤儿按 pid 收。后台会话
+/// 「标记完成」顺带结束会话（用户要求：做完一件事要勾掉也要关掉，两步合一）。托管 PTY
+/// 和对话界面 ACP 都要走各自的主动停止入口，让进程收尾时知道这是用户结束，不能把正常的
+/// 操作显示成「进程意外退出」。broker 没有记录但仍活着的普通会话再按 pid 收尾。后台会话
 /// 不碰——它的 kill 要先 attach 画面，标记完成不该顺手接上一个用户没打开过的后台会话。
 /// 会话本来就没在跑时什么都不做。返回 Err 只给调用方记日志：完成状态已落库，不因结束失败回滚。
 pub(crate) fn end_session_for_done(
@@ -662,6 +669,11 @@ pub(crate) fn end_session_for_done(
 ) -> Result<(), String> {
     if ptys.is_managed(session_id) {
         return ptys.stop(session_id);
+    }
+    // ACP（Codex、Claude、Kimi、OpenCode）不登记在 PTY broker 里。必须先走 adapter 的
+    // stop，让它设置 stopping 标记，再杀子进程；否则 on_closed 会把「标记完成」报成意外退出。
+    if crate::acp::is_active(session_id) {
+        return crate::acp::stop(session_id);
     }
     stop_orphan_by_pid(db_path, session_id, &crate::proc::agent_pids_snapshot()).unwrap_or(Ok(()))
 }

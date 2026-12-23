@@ -12,8 +12,9 @@ import { logChatEvent } from "../../views/chat/chatDiag";
 import { prefetchPending, recallHistory, rememberHistory, takePrefetch, trackPrefetch } from "../../views/chat/historyCache";
 import { sameHistoryMeta } from "../../views/chat/historyMeta";
 import type { PromptAck } from "../../views/chat/outgoingPrompts";
-import { ANCHOR_PX } from "../../views/chat/useStickToBottom";
+import { bottomState } from "../../views/chat/useStickToBottom";
 import { REMOTE_LAST_SESSION_KEY, takeRestoredSession } from "./restoredSession";
+import { useEarlierSentinel } from "./useEarlierSentinel";
 import type { SessionTimeline } from "./useSessionTimeline";
 
 /// C-14 收尾：流式刷新已事件驱动（托管会话 pty-output + 后端 transcript 文件 watch
@@ -189,15 +190,17 @@ export function useTimelineSync({
       // 存储恢复的会话加载成功:解除恢复标记,此后的瞬时失败按普通失败处理。
       takeRestoredSession(sessionId);
     } catch (error) {
-      // 远程从 localStorage 恢复的会话可能已被删/归档:恒失败会卡在「读取失败」,
-      // 空态与自动拉抽屉都进不去。首败即放弃恢复回「选会话」空态(误伤瞬时网络
-      // 抖动可接受——抽屉在场,点回去即可);用户手选的会话不受此影响。
-      if (takeRestoredSession(sessionId)) {
+      if (activeSessionRef.current !== sessionId) return;
+      // 手机刷新时先挂载会话再建立直连。网络暂时不可达时保留恢复目标，
+      // 等下一次轮询；已删除或归档的会话仍回到列表。
+      const unavailable = error instanceof Error && ["remote/unreachable", "remote/timeout"].includes(error.message);
+      if (!unavailable && takeRestoredSession(sessionId)) {
         try {
           localStorage.removeItem(REMOTE_LAST_SESSION_KEY);
         } catch {
           /* ignore */
         }
+        activeSessionRef.current = 0;
         setSessionId(0);
         setLoading(false);
         return;
@@ -257,9 +260,6 @@ export function useTimelineSync({
     busyRef.current = true;
     setLoadingEarlier(true);
     setEarlierError(false);
-    const el = scrollRef.current;
-    const prevHeight = el?.scrollHeight ?? 0;
-    const prevTop = el?.scrollTop ?? 0;
     try {
       const page = await getChatHistory(sessionId, 0, undefined, earliestRef.current);
       if (activeSessionRef.current !== sessionId) {
@@ -274,6 +274,10 @@ export function useTimelineSync({
       // 等）由 reduceChatEvents 的既有规则顺带处理。
       // 与轮询共用 busyRef，此处 items 闭包就是当前值，可以先算合并结果再一次性落。
       const merged = reduceChatEvents(reduceChatEvents([], page.items, true), items, false);
+      // 请求发出后用户还可能从目录跳转，保留前插这一刻距底部的距离。
+      const el = scrollRef.current;
+      const distance = el ? el.scrollHeight - el.scrollTop : 0;
+      const wasFollowing = followRef.current;
       setItemsFor(sessionId, merged);
       earliestRef.current = page.earliest;
       setHasEarlier(page.hasMore);
@@ -281,52 +285,31 @@ export function useTimelineSync({
       followRef.current = false;
       requestAnimationFrame(() => {
         const node = scrollRef.current;
-        if (!node) return;
+        if (!node || node !== el || activeSessionRef.current !== sessionId) return;
         // 保位是程序化定位：必须瞬移，smooth 会把「保持原位」动画成一次上下滑动。
         const behavior = node.style.scrollBehavior;
         node.style.scrollBehavior = "auto";
-        node.scrollTop = prevTop + (node.scrollHeight - prevHeight);
+        node.scrollTop = node.scrollHeight - distance;
         node.style.scrollBehavior = behavior;
         // 按落位重算吸底状态。内容不足一屏时 scrollTop 仍是 0，不会有 scroll 事件来
         // 恢复 followRef，漏掉这一步会让之后的新消息再也不自动滚到底。
-        const at = node.scrollHeight - node.scrollTop - node.clientHeight <= ANCHOR_PX;
-        followRef.current = at;
-        setAtBottom(at);
+        const { near, follow } = bottomState(node, wasFollowing, true);
+        followRef.current = follow;
+        setAtBottom(near);
       });
     } catch {
       // 失败不清空已有消息：顶部挂一行错误文案和重试按钮（此前静默吞掉）。
       // 哨兵在出错期间停摆，免得滚到顶就反复重试。
-      setEarlierError(true);
+      if (activeSessionRef.current === sessionId) setEarlierError(true);
     } finally {
       busyRef.current = false;
-      setLoadingEarlier(false);
+      if (activeSessionRef.current === sessionId) setLoadingEarlier(false);
     }
   };
 
-  // loadEarlier 每轮重建（它吃 items 的最新引用），观察者只建一次，靠这份 ref 取当下
-  // 那一版——否则闭包里留着首帧的 items，前插会把刚追加的新消息整批丢掉。
-  const loadEarlierRef = useRef(loadEarlier);
-  loadEarlierRef.current = loadEarlier;
-  // 「加载更早」的顶部哨兵：渲染在时间线最上方。
-  const earlierSentinelRef = useRef<HTMLDivElement>(null);
-  // 顶部哨兵：滚到离顶不到 200px 就把更早的一段补上，不用等人去点按钮（阈值与 Kimi
-  // ChatPane 的 rootMargin 同值）。只在「人已离开底部」时翻页——贴着底部说明正在读最新
-  // 消息，不打扰。不再摆「加载更早」按钮（用户要求去掉）：失败时才露一个重试。
-  useEffect(() => {
-    const node = earlierSentinelRef.current;
-    if (!node || typeof IntersectionObserver !== "function" || earlierError) return;
-    const observer = new IntersectionObserver((entries) => {
-      if (!entries.some((entry) => entry.isIntersecting)) return;
-      if (!hasEarlier || loadingEarlier || loading) return;
-      // 贴底时不翻页，除非内容还不满一屏：那时既滚不动也离不开底部，不补就再也看不到更早的。
-      const root = scrollRef.current;
-      if (followRef.current && root && root.scrollHeight > root.clientHeight) return;
-      void loadEarlierRef.current();
-    }, { root: scrollRef.current ?? null, rootMargin: "200px 0px 0px 0px" });
-    observer.observe(node);
-    return () => observer.disconnect();
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- 来自聊天滚动 hook 的 ref 对象，引用稳定
-  }, [hasEarlier, loadingEarlier, earlierError, loading]);
+  const earlierSentinelRef = useEarlierSentinel({
+    scrollRef, followRef, loadEarlier, enabled: hasEarlier && !loading && !loadingEarlier && !earlierError,
+  });
 
   return { refresh, refreshRef, prefetchSession, loadEarlier, earlierSentinelRef };
 }

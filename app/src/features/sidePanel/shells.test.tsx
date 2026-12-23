@@ -5,8 +5,8 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => Promise.resolve([])
 // 页签内容经 lazyDiff 懒加载；这里只看两种外壳把什么目录交给同一个页签。
 vi.mock("../../views/chat/lazyDiff", () => ({
   LazyChangesView: () => <div>改动内容</div>,
-  LazyFilesView: ({ cwd, sessionCwd }: { cwd: string; sessionCwd: string | null }) => (
-    <div data-testid="files" data-cwd={cwd} data-session={sessionCwd ?? ""}>文件内容</div>
+  LazyFilesView: ({ rootPicker, cwd, sessionCwd, reveal }: { rootPicker?: React.ReactNode; cwd: string; sessionCwd: string | null; reveal?: { rel: string; line?: number | null } }) => (
+    <div data-testid="files" data-cwd={cwd} data-session={sessionCwd ?? ""} data-rel={reveal?.rel} data-line={reveal?.line}>{rootPicker}文件内容</div>
   ),
 }));
 vi.mock("../../views/chat/useMediaQuery", async (importOriginal) => ({
@@ -33,6 +33,34 @@ const actions = {
 } satisfies PanelActions;
 
 describe("桌面侧栏与手机面板共用一个会话模型", () => {
+  it("桌面在临时目录定位后清掉请求仍留在该目录，能切回项目", () => {
+    const onSelectRoot = vi.fn();
+    const model = testPanelModel({ cwd: "C:/repo", onSelectRoot });
+    const state = { tabs: [{ key: "f", type: "files" as const }], active: "f", visible: true, expanded: false };
+    const reveal = { tab: "files" as const, path: "D:/tmp/run.zip", externalRoot: "D:/tmp", selectOnly: true, nonce: 11 };
+    const props = { model, actions, shells: new Map(), panes: new Map(), width: 420 };
+    const view = render(<SidePanel {...props} state={{ ...state, reveal }} />);
+    expect(screen.getByTestId("files").dataset).toMatchObject({ cwd: "D:/tmp", rel: "run.zip" });
+    view.rerender(<SidePanel {...props} state={state} />);
+    expect(screen.getByTestId("files").dataset.cwd).toBe("D:/tmp");
+    expect(onSelectRoot).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /选择要浏览的目录/ }));
+    fireEvent.click(screen.getByRole("option", { name: "repo" }));
+    expect(screen.getByTestId("files").dataset.cwd).toBe("C:/repo");
+  });
+
+  it("手机点文件链接先切到正确的目录，再把相对路径与行号交给文件页", () => {
+    const onSelectRoot = vi.fn();
+    const model = testPanelModel({ cwd: "C:/repo", summary, repos, selectedRoot: "C:/repo", onSelectRoot });
+    const props = { width: 420, collapsed: false, maximized: true, onCollapse: vi.fn(), onToggleMaximize: vi.fn(),
+      reveal: { tab: "files" as const, nonce: 1, path: "C:/repo-feat/docs/help.md", line: 7 }, onRevealed: vi.fn() };
+    const view = render(<RemotePanel {...props} model={model} activeTab="files" />);
+    expect(onSelectRoot).toHaveBeenCalledWith("C:/repo-feat");
+    expect(screen.getByTestId("files").dataset.rel).toBeUndefined();
+    view.rerender(<RemotePanel {...props} model={{ ...model, selectedRoot: "C:/repo-feat" }} activeTab="files" />);
+    expect(screen.getByTestId("files").dataset).toMatchObject({ rel: "docs/help.md", line: "7" });
+  });
+
   it("同一个 model：两种外壳的「文件」页都浏览选中的 worktree，并带会话目录给远程授权", () => {
     const onSelectRoot = vi.fn();
     const model = testPanelModel({ cwd: "C:/repo", summary, repos, selectedRoot: "C:/repo-feat", onSelectRoot });
@@ -48,7 +76,8 @@ describe("桌面侧栏与手机面板共用一个会话模型", () => {
     const phoneFiles = screen.getByTestId("files");
     expect([phoneFiles.dataset.cwd, phoneFiles.dataset.session]).toEqual(["C:/repo-feat", "C:/repo"]);
     // 手机上点顶部的「工作目录」切回会话目录：经 model 通知上层，与「更改」共用选中。
-    fireEvent.click(screen.getByRole("button", { name: "工作目录" }));
+    fireEvent.click(screen.getByRole("button", { name: /选择要浏览的目录/ }));
+    fireEvent.click(screen.getByRole("option", { name: "repo" }));
     expect(onSelectRoot).toHaveBeenLastCalledWith("C:/repo");
   });
 
@@ -63,6 +92,15 @@ describe("桌面侧栏与手机面板共用一个会话模型", () => {
     rerender(<RemotePanel model={model} width={420} collapsed={false} maximized onCollapse={() => {}} onToggleMaximize={() => {}} activeTab="files" onTabChange={onTabChange} />);
     expect(screen.getByTestId("files")).toBeTruthy();
     expect(document.querySelector(".chat-diff-title")?.textContent).toBe("文件");
+  });
+
+  it("对话里的链接菜单开着时 Esc 不会顺带关闭面板", () => {
+    const onCollapse = vi.fn();
+    const model = testPanelModel({ cwd: "C:/repo", summary, repos });
+    render(<><RemotePanel model={model} width={420} collapsed={false} maximized onCollapse={onCollapse} onToggleMaximize={() => {}} activeTab="files" />
+      <div className="ctx-menu" role="menu" /></>);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onCollapse).not.toHaveBeenCalled();
   });
 
   it("两种外壳 Esc 都收起面板（共用 usePanelEsc）", () => {

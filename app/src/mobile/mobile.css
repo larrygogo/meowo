@@ -54,6 +54,18 @@ body.remote-ui .chat-scroll > * {
   content-visibility: visible;
 }
 
+/* 紧凑布局用滚动条提示阅读位置，宽窗由消息目录接替。共享样式同时隐藏了标准和 WebKit 滚动条。 */
+body.remote-ui .chat-window.is-remote-compact .chat-scroll { scrollbar-width: auto; }
+body.remote-ui .chat-window.is-remote-compact .chat-scroll::-webkit-scrollbar { display: block; }
+/* WebKit 实测短对话仍会忽略 scrollbar-gutter: stable。固定从右侧留白里给全局滚动条留出 6px，
+   避免对话变长时正文重新折行。轨道透明，内容溢出才有滑块。 */
+@supports selector(::-webkit-scrollbar) {
+  body.remote-ui .chat-window.is-remote-compact .chat-scroll {
+    overflow-y: scroll;
+    padding-right: calc(var(--chat-side-padding) - 6px);
+  }
+}
+
 /* 顶栏拖拽区在真浏览器里无意义(没有可拖的窗口),但仍占 data-tauri-drag-region 的高度做安全区留白。
    7M-2:桌面规则是 height:42px 定高,加上 padding-top 后刘海机(safe-area 44~59px)的内容盒
    被吃成负数,☰ 直接溢出压到下面的标题行。改 min-height 把安全区**加**在 42px 之外。
@@ -118,11 +130,7 @@ body.remote-ui .chat-window.is-remote-compact .chat-body.is-diff-max .chat-diff-
   body.remote-ui .chat-window.is-remote-compact .tb-git-branch { display: none; }
 }
 
-/* 输入框工具行在 390px 宽度下挤不下：模型钮先丢思考档位（419 以下），模式胶囊在手机窄屏（≤699）只留图标，
-   让出的宽度给模型钮（单行省略号截断，至少露 8 个字符）；「+」不收缩，间距与桌面同档（--sp-8）。 */
-@media (max-width: 419px) {
-  body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-pill-effort { display: none; }
-}
+/* 模式胶囊在手机窄屏只留图标，给模型名和思考档留出空间。 */
 body.remote-ui .chat-window.is-remote-compact .chat-compose-actions { gap: var(--sp-8); }
 body.remote-ui .chat-window.is-remote-compact .chat-compose-actions > .chat-add { flex-shrink: 0; }
 body.remote-ui .chat-window.is-remote-compact .chat-compose-actions > .chat-model-select { flex: 0 1 auto; min-width: 0; }
@@ -131,10 +139,14 @@ body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-select .
   body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-mode-button :is(.chat-model-label, .chat-model-chevron) { display: none; }
   body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-mode-button { padding: 0 var(--sp-7); }
 }
-/* 收缩下限：名字不超过 8 个字符（组件标 data-short，如 Auto、K3.1 Pro）就不收缩、按钮贴合内容，文字紧跟箭头，
-   间距同桌面（按钮 gap）；更长的名字才在剩余宽度内省略号截断，至少露 8 个字符（8ch）。 */
-body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-select .chat-model-label { min-width: 8ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 没有思考档时短名贴合内容，长名至少露出 8 个字符。 */
+body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-select .chat-model-label { min-width: 8ch; }
 body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-select .chat-model-label[data-short] { min-width: max-content; }
+/* 只截断模型名，否则 390px 的手机会把末尾的思考档一起截掉。极窄主列也要能读到当前档位。 */
+body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-select .chat-model-label:has(.chat-model-pill-effort) { display: flex; align-items: baseline; min-width: 0; gap: var(--sp-4); }
+body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-button:has(.chat-model-pill-effort) .chat-model-narrow-icon { display: none; }
+body.remote-ui .is-remote-compact .chat-model-pill-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+body.remote-ui .is-remote-compact .chat-model-pill-effort { flex: none; }
 
 /* 触屏专属调优。远程页也会被桌面浏览器打开(同一局域网的另一台电脑),鼠标环境必须
    按 1:1 桌面密度渲染——这些规则无条件套用时,16px 输入框会撑肥侧栏搜索框、禁选中
@@ -209,7 +221,8 @@ body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-select .
   /* 消息正文/代码块同样放开:HTTP 非 secure context 下 navigator.clipboard 不存在,
      复制按钮走 execCommand 回退,手动框选是最后一条兜底——全禁了内容一个字拿不走。 */
   body.remote-ui .chat-message,
-  body.remote-ui .chat-md-pre {
+  body.remote-ui .chat-md-pre,
+  body.remote-ui .chat-copy-text {
     -webkit-user-select: text;
     user-select: text;
   }
@@ -259,6 +272,7 @@ body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-select .
      仍点不准（手机仿真实测）。 */
   body.remote-ui .chat-md-pre-copy::after,
   body.remote-ui .chat-md-table-copy::after,
+  body.remote-ui .chat-md-quote-copy::after,
   body.remote-ui .chat-queued-dismiss::after,
   body.remote-ui .chat-jump-latest::after,
   /* 改动面板的收起钮（手机上它就是「回到对话」）与文件页的返回钮。 */
@@ -267,6 +281,12 @@ body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-select .
   /* 排队消息编辑框里附件缩略图的 ✕（18px）。 */
   body.remote-ui .chat-prompt-queue [data-attachment-remove]::after {
     inset: -12px;
+  }
+  /* 引用块和表格的「复制」右对齐贴在消息列右缘，手机紧凑态右侧留白让出 6px 滚动条后只剩 6px；
+     往右只扩 6px（左侧仍是空白，保持 -12px），避免把 .chat-scroll 的 scrollWidth 撑大。 */
+  body.remote-ui .chat-md-table-copy::after,
+  body.remote-ui .chat-md-quote-copy::after {
+    right: -6px;
   }
   /* 排队面板（输入框上方）：和输入框同宽。编辑框底下的取消、保存直接做成 36px 高。
      行里的编辑、删除、插话、标题折叠钮都是 26px 高，原来靠这里上下各扩 9 补到 44，可后面「排队消息」那条
@@ -389,7 +409,7 @@ body.remote-ui .chat-window.is-remote-compact .chat-compose .chat-model-select .
      3. 向上弹出的菜单按「键盘之上实际看得见的高度」封顶（--app-height 由 main.tsx 的
         visualViewport 写入）：键盘弹起时斜杠菜单的固定 264px、模型菜单的不封顶，都会把
         菜单顶到标题栏底下去。 */
-  body.remote-ui .chat-compose .chat-attachment button.chat-attachment-annotate { opacity: 1; }
+  body.remote-ui :is(.chat-compose, .nsp-composer) .chat-attachment button.chat-attachment-annotate { opacity: 1; }
   body.remote-ui .chat-slash-item,
   body.remote-ui .chat-model-item,
   body.remote-ui .dd-item { min-height: 44px; }
@@ -1220,6 +1240,68 @@ body.remote-ui .remote-session-list .chat-sidebar-empty { display: flex; flex-di
   color: var(--cc-text);
 }
 
+.remote-gate.direct-gate { z-index: var(--z-modal); }
+.direct-shell { display: contents; }
+.direct-resuming {
+  position: fixed;
+  inset: env(safe-area-inset-top, 0px) 0 auto;
+  z-index: var(--z-modal);
+  height: 3px;
+  overflow: hidden;
+  background: var(--fill-hover);
+  pointer-events: none;
+}
+.direct-resuming::before {
+  content: "";
+  display: block;
+  width: 40%;
+  height: 100%;
+  background: var(--cc-accent);
+  animation: direct-resume var(--dur-indet) ease-in-out infinite alternate;
+}
+@keyframes direct-resume { to { transform: translateX(150%); } }
+@media (prefers-reduced-motion: reduce) {
+  .direct-resuming::before { width: 100%; animation: none; }
+}
+  .direct-reconnect {
+    position: fixed;
+    top: calc(env(safe-area-inset-top, 0px) + 10px);
+    left: 50%;
+    z-index: var(--z-modal);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: min(420px, calc(100% - 24px));
+    box-sizing: border-box;
+    padding: 8px 10px 8px 12px;
+    border: var(--hairline) solid color-mix(in srgb, var(--cc-err-vivid) 30%, var(--cc-border));
+    border-radius: var(--radius-full);
+    background: color-mix(in srgb, var(--cc-panel-raised) 94%, var(--cc-err-vivid));
+    box-shadow: var(--shadow-sm);
+    color: var(--cc-text);
+    font-size: 13px;
+    line-height: 1.35;
+    transform: translateX(-50%);
+    pointer-events: none;
+  }
+  .direct-reconnect span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .direct-reconnect button {
+    flex: none;
+    min-height: 30px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: var(--radius-full);
+    background: var(--cc-text);
+    color: var(--cc-l0);
+    font: inherit;
+    font-weight: var(--fw-semibold);
+    cursor: pointer;
+    pointer-events: auto;
+  }
+  .direct-reconnect button:active { transform: scale(0.98); }
+  @media (prefers-reduced-motion: reduce) {
+    .direct-reconnect button:active { transform: none; }
+  }
 .remote-gate-card {
   width: min(380px, 100%);
   display: flex;
@@ -1237,6 +1319,7 @@ body.remote-ui .remote-session-list .chat-sidebar-empty { display: flex; flex-di
 .remote-gate-card h1 { margin: 0; font-size: 22px; font-weight: var(--fw-semibold); line-height: 1.25; text-align: center; letter-spacing: -0.015em; }
 .remote-gate-card > p { text-align: center; }
 .remote-gate-card p { margin: 0; color: var(--cc-text-dim); font-size: 14px; line-height: 1.55; }
+.remote-gate-card p.direct-steps { font: 11px/1.5 var(--cc-font-mono, ui-monospace, monospace); word-break: break-all; user-select: text; }
 /* 出错提示：错误色字 + 同色淡底，是这一屏里最重的元素。 */
 .remote-gate-card .remote-gate-err {
   margin-top: 4px;
@@ -1592,6 +1675,7 @@ body.remote-ui #root {
 /* 终端画面兜底（RemoteTerminalKeys，认不出的终端交互时摆在卡里）。画面是下沉的代码底；
    「回车」是这块唯一的主动作，用强调色；触屏再放宽到 44px 命中面，排除 .chat-remote-attach 以免覆盖「+」按钮图标字号与透明描边。 */
 body.remote-ui .chat-remote-screen { padding: 10px 12px; border-radius: var(--radius-md); background: var(--cc-code-bg); box-shadow: inset 0 0 0 var(--hairline) var(--cc-border); font-size: 12px; line-height: 1.5; }
+body.remote-ui .chat-remote-screen.is-xterm { background: var(--term-bg); }
 body.remote-ui .chat-remote-keyrow { gap: 8px; }
 body.remote-ui .chat-remote-keyrow button { justify-content: center; border: 0; background: var(--fill-selected); font-size: 14px; }
 body.remote-ui .chat-remote-keyrow button:active { background: var(--fill-selected-hover); }
@@ -1895,6 +1979,10 @@ body.remote-ui .chat-sheet-panel {
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
 }
+/* 横屏和键盘弹出时给列表留出滚动空间。档位换行时用按钮自身提供触控高度，避免上下两排热区重叠。 */
+body.remote-ui .chat-sheet-foot .chat-model-effort { max-height: calc(var(--app-height, 100dvh) * 0.35); overflow-y: auto; padding-block: 0; }
+body.remote-ui .chat-sheet-foot .chat-model-effort-seg button { min-height: 44px; min-width: 44px; padding-inline: var(--sp-6); }
+body.remote-ui .chat-sheet-foot .chat-model-effort-seg button::after { content: none; }
 /* Lead 在手机上是一整张页面，不再是从输入框上方弹出的小卡（2026-12-07 用户实拍：
    375×376 时头部和页签已占满浮层，正文一条缝都没有）。BottomSheet 负责返回键、下滑和遮罩，
    这里把外壳拉满可视区，Lead 自己的头部、概览和页签固定，正文是唯一滚动区。 */
@@ -1996,7 +2084,7 @@ body.remote-ui .chat-modal-overlay {
 body.remote-ui .chat-modal { max-height: calc(var(--app-height, 100dvh) - 24px); overflow-y: auto; }
 body.remote-ui .chat-model-picker { max-height: calc(var(--app-height, 100dvh) - 24px); }
 body.remote-ui .ws-editor-list { max-height: min(calc(var(--app-height, 100dvh) * 0.45), 320px); }
-body.remote-ui .chat-annotator-notes input { height: 40px; font-size: 16px; }
+body.remote-ui .chat-annotator-note input { height: 40px; font-size: 16px; }
 
 /* ── 触控命中面全量补齐（2026-12-06）──────────────────────────────────────────────
    用户反馈「手机上很多按钮特别小，不利于操作」。用 visual/touchAudit.mjs 把手机全部场景里的可点控件
@@ -2049,6 +2137,12 @@ body.remote-ui .chat-annotator-notes input { height: 40px; font-size: 16px; }
 
   /* 列表/树切换 36×34：上下 4 只到 42，补到 5。 */
   body.remote-ui .chat-diff-layout button::after { top: -5px; bottom: -5px; }
+
+  /* 可复制卡片的按钮在触屏下保持足够间距与点击热区，避免「微调」与「复制」误触。 */
+  body.remote-ui .chat-copy-actions { gap: var(--sp-8); }
+  body.remote-ui .chat-copy-btn { min-height: 30px; }
+  body.remote-ui .chat-copy-btn::after { inset: -7px -4px; }
+  body.remote-ui .chat-md-quote-copy { opacity: 1; }
 
   /* 文件卡的「下载」是链接（<a>），按钮的通用热区挂不上：给它同样的透明外扩，卡片内边距 10 里上下各扩 8。 */
   body.remote-ui .chat-file-btn { position: relative; }

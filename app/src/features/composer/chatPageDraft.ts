@@ -9,6 +9,7 @@ import type { ComposerDraft } from "./useComposerDraft";
 export function chatPageDraftOf(draft: ComposerDraft, files: ComposerAttachments): ChatPageDraft {
   return {
     prompt: draft.prompt,
+    uploading: files.uploading,
     setPrompt: draft.setPrompt,
     quotes: draft.quotes,
     removeQuote: draft.removeQuote,

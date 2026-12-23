@@ -1,7 +1,9 @@
+import { PromptInput } from "./PromptInput";
 import type { RefObject, SetStateAction } from "react";
 import { hasEscLayers } from "../../escLayers";
 import { useT } from "../../i18n";
-import { enterSends, imeComposing } from "../../ime";
+import { imeComposing } from "../../ime";
+import { enterIntent } from "./promptKeys";
 import { remoteUi } from "../../remoteMode";
 import { cardLockHint, type CardLock } from "../../views/chat/composerCardLock";
 import { runningPlaceholder, runningSendMode } from "../../views/chat/sendCopy";
@@ -76,8 +78,8 @@ export function ComposerInput(props: ComposerInputProps) {
     suggestion, acceptSuggestion, chatShown, approval, stop, t,
   } = props;
   const prompt = composer.prompt;
-  return <textarea
-    enterKeyHint={enterSends() ? "send" : "enter"}
+  return <PromptInput
+    onPasteFiles={pasteAttachments}
     ref={promptInputRef}
     value={prompt}
     rows={1}
@@ -97,12 +99,6 @@ export function ComposerInput(props: ComposerInputProps) {
       composer.leaveRecall();
       completion.trackAtToken(event.target);
     }}
-    onPaste={(event) => {
-      const files = Array.from(event.clipboardData?.files ?? []);
-      if (files.length === 0) return;
-      event.preventDefault();
-      void pasteAttachments(files);
-    }}
     onKeyDown={(event) => {
       if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && !imeComposing(event)
         && suggestion && !running && !prompt.trim()) {
@@ -112,7 +108,7 @@ export function ComposerInput(props: ComposerInputProps) {
       }
       if (completion.completionKeyDown(event)) return;
       if (composer.recallKey(event)) return;
-      if (event.key === "Escape" && !prompt.trim() && composer.quotes.length === 0 && !imeComposing(event) && chatShown) {
+      if (event.key === "Escape" && !prompt.trim() && composer.quotes.length === 0 && !imeComposing(event) && chatShown && !hasEscLayers()) {
         if (approval.folded) return;
         if (approval.canDeny) {
           event.preventDefault();
@@ -127,17 +123,11 @@ export function ComposerInput(props: ComposerInputProps) {
           return;
         }
       }
-      if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !imeComposing(event)) {
-        event.preventDefault();
-        if (canInterrupt && hasDraft) void interruptAndSend();
-        else void sendPrompt();
-        return;
-      }
-      // 手机触屏上回车留给换行，发送走发送钮。
-      if (event.key === "Enter" && !event.shiftKey && !imeComposing(event) && enterSends()) {
-        event.preventDefault();
-        void sendPrompt();
-      }
+      const intent = enterIntent(event);
+      if (!intent) return;
+      event.preventDefault();
+      if (intent === "modSend" && canInterrupt && hasDraft) void interruptAndSend();
+      else void sendPrompt();
     }}
   />;
 }

@@ -122,6 +122,18 @@ describe("Lead 入口", () => {
     expect(await screen.findByRole("button", { name: /Lead.*数据待更新/ })).toBeTruthy();
   });
 
+  it("手机快照失败时继续重试，但不显示桌面错误胶囊", async () => {
+    (globalThis as Record<string, unknown>).__MEOWO_REMOTE__ = true;
+    try {
+      snapshot.mockRejectedValue("remote/not_session_dir");
+      render(<DockWork sessionId={1} cwd="C:/repo" ccSessionId="cc-1" items={[]} history={history} loading={false} />);
+      await waitFor(() => expect(snapshot).toHaveBeenCalledWith("C:/repo", "cc-1"));
+      expect(screen.queryByRole("button", { name: /Lead.*数据待更新/ })).toBeNull();
+    } finally {
+      delete (globalThis as Record<string, unknown>).__MEOWO_REMOTE__;
+    }
+  });
+
   // 用户 2026-12-05：「lead 的验收卡能不能收到 lead 面板里」——对话底部不再常驻，胶囊写「待拍板」，点开在清单上面作答。
   it("待拍板的关卡收在 Lead 面板里：底部不常驻，胶囊写待拍板，点开在清单上面", async () => {
     snapshot.mockResolvedValue(task({ gate: gate("C") }));
@@ -676,7 +688,8 @@ describe("Lead 面板概览", () => {
     expect(stages().map((n) => n.textContent)).toEqual(["访谈", "规格", "方案", "实施", "验证", "完成"]);
     expect(stages().filter((n) => n.classList.contains("is-done")).length).toBe(4);
     expect(container.querySelector('[aria-current="step"]')?.textContent).toBe("验证");
-    expect(container.querySelector(".lead-latest")?.textContent).toBe("最近：第 2 轮做空");
+    expect(container.querySelector(".lead-latest.lead-current")?.textContent).toBe("最近：第 2 轮做空");
+    expect(container.querySelector(".lead-overview")?.firstElementChild?.classList.contains("lead-stages-row")).toBe(true);
     rerender(<LeadPanel task={task({ phase: "done" })} onClose={() => {}} />);
     expect(stages().every((n) => n.classList.contains("is-done"))).toBe(true);
     expect(container.querySelector('[aria-current="step"]')).toBeNull();
@@ -830,6 +843,53 @@ it("决策按决定卡展示、最新在上，进度不再平铺 phase 行，内
   // 当前阶段由顶部阶段条显示（二者同源），时间线里不再重复一行「phase: verify」。
   expect(document.querySelector(".lead-notes.is-progress")?.textContent).not.toContain("phase:");
   expect(screen.getByText(visibleText("修复后复验通过"))).toBeTruthy();
+});
+
+it("无原生编号时继续跟踪未认领任务，认领后立即移除，历史未到时不查", async () => {
+  vi.useFakeTimers();
+  try {
+    snapshot.mockResolvedValueOnce(task()).mockResolvedValue(null);
+    const hook = renderHook(({ session }: { session: string | null | undefined }) => useLeadTask("C:/repo", session),
+      { initialProps: { session: null as string | null | undefined } });
+    await act(async () => {});
+    expect(hook.result.current[0]?.slug).toBe("20261109-demo");
+    await act(async () => vi.advanceTimersByTimeAsync(4000));
+    expect(hook.result.current[0]).toBeNull();
+    expect(snapshot).toHaveBeenCalledTimes(2);
+    hook.rerender({ session: undefined });
+    await act(async () => vi.advanceTimersByTimeAsync(4000));
+    expect(snapshot).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
+});
+
+it("慢于轮询周期的 Lead 请求也能显示，重连时主动取回最新关卡", async () => {
+  vi.useFakeTimers();
+  try {
+    let finish!: (next: LeadTaskDto) => void;
+    snapshot.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValue(task({ gate: gate("B") }));
+    const hook = renderHook(() => useLeadTask("C:/repo", "me"));
+    await act(async () => vi.advanceTimersByTimeAsync(8100));
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    await act(async () => finish(task()));
+    expect(hook.result.current[0]?.slug).toBe("20261109-demo");
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    expect(hook.result.current[0]?.gate?.id).toBe("B-1");
+  } finally { vi.useRealTimers(); }
+});
+
+it("旧会话作答回调晚到时不能取消当前会话的读取", async () => {
+  let finish!: (next: LeadTaskDto) => void;
+  snapshot.mockResolvedValueOnce(task()).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValue(task());
+  const hook = renderHook((sid: string) => useLeadTask("C:/repo", sid), { initialProps: "old" });
+  await act(async () => {});
+  const refreshOld = hook.result.current[1];
+  hook.rerender("new");
+  await act(async () => refreshOld());
+  await act(async () => finish(task({ slug: "new-task" })));
+  expect(hook.result.current[0]?.slug).toBe("new-task");
+  expect(snapshot).toHaveBeenCalledTimes(2);
 });
 
 it("历史缺少会话 id 时只查询并展示后端允许的未认领任务", async () => {

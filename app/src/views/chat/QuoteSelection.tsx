@@ -165,15 +165,22 @@ export function QuoteSelection({ root, onQuote }: { root: RefObject<HTMLElement 
     };
   }, [root]);
   if (!picked) return null;
-  // 触屏上系统的复制菜单出在选区上方：按钮放到选区下方，两者不叠。桌面放在选区上方，离鼠标近。
+  // iPhone 实拍里系统菜单也会出现在选区下方，两侧都要为拖动手柄和菜单留空。
   // 钳在滚动视口内，防止贴顶选字压住顶栏或贴底选字压住输入框。
   const coarse = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
   const view = root.current?.getBoundingClientRect();
   const minTop = view && view.height > 0 ? Math.max(8, view.top + 8) : 8;
-  const maxTop = view && view.height > 0 ? Math.max(minTop, view.bottom - 38) : Math.max(8, window.innerHeight - 38);
-  const rawTop = coarse
-    ? (picked.bottom + 8 <= maxTop ? picked.bottom + 8 : picked.top - 38)
-    : (picked.top - 38 >= minTop ? picked.top - 38 : picked.bottom + 8);
+  const height = coarse ? 36 : 30;
+  const gap = coarse ? 80 : 8;
+  const viewBottom = view && view.height > 0 ? view.bottom : window.innerHeight;
+  const maxTop = Math.max(minTop, viewBottom - height - 8);
+  const below = picked.bottom + gap;
+  const above = picked.top - gap - height;
+  // 两边都放不下时，触屏选剩余空间更大的一侧。
+  const preferBelow = coarse
+    ? below <= maxTop || maxTop - below >= above - minTop
+    : above < minTop;
+  const rawTop = preferBelow ? below : above;
   const top = Math.min(Math.max(minTop, rawTop), maxTop);
   const minLeft = view && view.width > 0 ? Math.max(8, view.left + 8) : 8;
   const maxLeft = view && view.width > 0 ? Math.max(minLeft, view.right - 88) : Math.max(8, window.innerWidth - 96);

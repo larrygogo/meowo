@@ -1,0 +1,20 @@
+.workspace-path { font: var(--text-xs)/1.5 var(--cc-mono); color: var(--cc-text); overflow-wrap: anywhere; }
+.chat-diff-filehead > .chat-diff-tree-more { position: static; flex: none; transform: none; opacity: 1; }
+.workspace-selection { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; gap: var(--sp-16); padding: var(--sp-24); overflow: auto; text-align: center; color: var(--cc-text-dim); font-size: var(--text-xs); line-height: var(--leading-normal); overflow-wrap: anywhere; user-select: text; }
+.workspace-selection::before, .workspace-selection::after { content: ""; margin-block: auto; }
+.workspace-selection-info { display: flex; flex-direction: column; align-items: center; gap: var(--sp-6); max-width: min(100%, 48ch); }
+.workspace-selection-info strong { color: var(--cc-text); font-size: var(--text-base); font-weight: var(--fw-medium); }
+.workspace-selection-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--sp-8); }
+.workspace-selection-actions .ns-btn { display: inline-flex; align-items: center; gap: var(--sp-6); height: var(--btn-h-md); padding: 0 var(--sp-10); }
+.workspace-selection [role="alert"] { color: var(--cc-fail-text); }
+@container diff-panel (width < 560px) {
+  .chat-files.has-location { flex-direction: column; }
+  .chat-files.has-location:not(.has-selection) > .chat-files-preview { display: flex; flex: 0 1 auto; max-height: 45%; border-top: var(--hairline) solid var(--cc-border); }
+  .has-location .workspace-selection { flex: 0 1 auto; padding: var(--sp-12); gap: var(--sp-10); }
+  .has-location .workspace-selection::before, .has-location .workspace-selection::after, .has-location .workspace-selection-info > svg { display: none; }
+}
+.chat-modal.workspace-editor { width: min(900px, 90vw); max-height: 90vh; overflow-y: auto; }
+.workspace-editor .workspace-source { flex: 0 1 60vh; min-height: 20vh; resize: none; overflow: auto; font: var(--text-sm)/1.5 var(--cc-mono); tab-size: 4; }
+.workspace-pages { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-6); color: var(--cc-text-dim); font-size: var(--text-xs); }
+.workspace-editor .workspace-pages .ns-input { flex: none; width: 10ch; }
+.workspace-pages > span:last-child { margin-left: auto; }

@@ -1,4 +1,4 @@
-//! 工作区「事项」（主线）的持久化层（v38）：items / item_sessions / item_ledger。
+//! 工作区「事项」（主线）的持久化层（v39）：items / item_sessions / item_ledger。
 //! 单独成模块，不把 store.rs 写得更长；事务与错误处理沿用 Store 的既有约定。
 
 use crate::error::StoreError;
@@ -356,12 +356,14 @@ impl Store {
     pub fn link_item_session(
         &self,
         item_id: i64,
-        session_id: i64,
+        resolve_session_id: impl FnOnce() -> i64,
         role: Option<&str>,
         summary: Option<&str>,
         now_ms: i64,
     ) -> Result<Option<ItemRecord>, StoreError> {
         let tx = ImmediateTx::begin(&self.conn)?;
+        // 和认领迁移串行。若迁移已结束，读取正式 id；若认领稍后发生，迁移会看到本次插入。
+        let session_id = resolve_session_id();
         let exists: Option<i64> = tx
             .conn
             .query_row("SELECT id FROM items WHERE id = ?1", [item_id], |r| {
@@ -593,6 +595,7 @@ impl Store {
         if target_id == source_id {
             return self.get_item(target_id);
         }
+        let tx = ImmediateTx::begin(&self.conn)?;
         let Some(target) = self.get_item(target_id)? else {
             return Ok(None);
         };
@@ -600,8 +603,11 @@ impl Store {
             return Ok(None);
         };
 
-        let tx = ImmediateTx::begin(&self.conn)?;
-        // 1. 合并备注、结论、附件和来源。
+        if cwd_key(&target.workspace_cwd) != cwd_key(&source.workspace_cwd) {
+            return Ok(None);
+        }
+        // 删除源事项前一并转移计划，避免只保留备注和结论。
+        let merged_plan = join_blocks(&target.plan, &source.plan, &source.title);
         let merged_note = join_blocks(&target.note, &source.note, &source.title);
         let merged_conclusion = join_blocks(&target.conclusion, &source.conclusion, &source.title);
         let mut merged_attachments = target.attachments.clone();
@@ -617,7 +623,7 @@ impl Store {
         };
         tx.conn.execute(
             "UPDATE items
-             SET note = ?1, conclusion = ?2, attachments_json = ?3, source_label = ?4, updated_at = ?5
+             SET note = ?1, conclusion = ?2, attachments_json = ?3, source_label = ?4, updated_at = ?5, plan = ?7
              WHERE id = ?6",
             params![
                 merged_note,
@@ -626,6 +632,7 @@ impl Store {
                 next_source,
                 now_ms,
                 target_id,
+                merged_plan,
             ],
         )?;
 
@@ -754,7 +761,7 @@ mod tests {
     #[test]
     fn item_crud_sessions_ledger_split_and_merge() {
         let store = Store::open_in_memory().unwrap();
-        assert_eq!(store.user_version().unwrap(), 38);
+        assert_eq!(store.user_version().unwrap(), Store::CURRENT_USER_VERSION);
 
         let a = store
             .create_item(
@@ -779,14 +786,14 @@ mod tests {
 
         // 绑定首个会话默认成为 main，第二个默认成为 child。
         let a = store
-            .link_item_session(a.id, 10, None, Some("首轮排查"), 1100)
+            .link_item_session(a.id, || 10, None, Some("首轮排查"), 1100)
             .unwrap()
             .unwrap();
         assert_eq!(a.sessions.len(), 1);
         assert_eq!(a.sessions[0].role, "main");
 
         let a = store
-            .link_item_session(a.id, 11, None, Some("Codex 修复"), 1200)
+            .link_item_session(a.id, || 11, None, Some("Codex 修复"), 1200)
             .unwrap()
             .unwrap();
         assert_eq!(a.sessions.len(), 2);
@@ -794,10 +801,27 @@ mod tests {
         assert_eq!(store.find_item_by_session(11).unwrap().unwrap().id, a.id);
 
         // 临时负 id 认领重映射。
-        store.link_item_session(a.id, -5, Some("child"), None, 1250).unwrap();
+        store.link_item_session(a.id, || -5, Some("child"), None, 1250).unwrap();
         store.remap_item_session(-5, 12).unwrap();
         assert!(store.find_item_by_session(-5).unwrap().is_none());
         assert_eq!(store.find_item_by_session(12).unwrap().unwrap().id, a.id);
+
+        // 另一个终端先完成认领，等事项写入时负 id 已失效。查绑定前必须先取得写事务，
+        // 否则迁移可能在查完临时 id 和插入关联之间跑完，再也等不到第二次迁移。
+        store.remap_item_session(-6, 13).unwrap();
+        store
+            .link_item_session(
+                a.id,
+                || {
+                    assert!(!store.conn.is_autocommit());
+                    13
+                },
+                Some("child"),
+                None,
+                1260,
+            )
+            .unwrap();
+        assert_eq!(store.find_item_by_session(13).unwrap().unwrap().id, a.id);
 
         // 台账同步 + 状态切换 + 拆成独立事项。
         let a = store
@@ -832,6 +856,9 @@ mod tests {
         assert_eq!(split_child.title, "顺手优化侧栏动画");
         assert_eq!(split_child.source_label, "拆自 修复手机页滑动跳动");
 
+        store.update_item(split_child.id, ItemPatch {
+            plan: Some("保留原计划".into()), ..Default::default()
+        }, 1450).unwrap();
         // 合并回主事项。
         let merged = store
             .merge_items(a.id, split_child.id, "已合并 顺手优化侧栏动画", 1500)
@@ -839,6 +866,7 @@ mod tests {
             .unwrap();
         assert!(store.get_item(split_child.id).unwrap().is_none());
         assert!(merged.source_label.contains("已合并"));
+        assert!(merged.plan.contains("保留原计划"));
 
         // 标记完成与过滤。
         let finished = store

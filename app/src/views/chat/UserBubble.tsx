@@ -1,10 +1,9 @@
 // 用户气泡：附图、正文、文件卡，以及气泡下方的引用小框。从 Message.tsx 拆出，只管「用户发的那一条」怎么摆。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../../i18n";
-import { revealTerminalPath } from "../../api";
-import { remoteUi } from "../../remoteMode";
 import { Icon } from "../../icons/Icon";
 import { fileKindIcon } from "./FileCard";
+import { FileTarget } from "./FileTarget";
 import { useRememberedOpen } from "./foldMemory";
 import { findQuoteSource, revealQuoteSource, splitUserQuotes } from "./QuoteSelection";
 import { ImageRef } from "./Message";
@@ -13,8 +12,7 @@ import { ImageRef } from "./Message";
 /// 贴进来的一大段日志、报错原样摊开能占好几屏，回答被挤到看不见的地方；用户自己写的
 /// 话通常一眼就认得，看开头足够。超没超按实测高度判（同 CrossMessageBlock），展开态按会话记住。
 /// 用户附件里的一个文件：类型图标 + 文件名 + 大写扩展名（做法取自 Orca 的 NativeChatFileCard，MIT）。
-/// 不显示大小：历史消息里只有路径，逐个去读文件大小不值得。点了在文件夹中定位；手机端宿主不放行
-/// 任意路径定位，只展示。路径不上屏（同 ImageRef：常含用户名）。
+/// 不显示大小：历史消息里只有路径，逐个去读文件大小不值得。路径不上屏（同 ImageRef：常含用户名）。
 function UserFileCard({ path }: { path: string }) {
   const t = useT();
   const name = path.split(/[\\/]/).pop() || path;
@@ -28,13 +26,7 @@ function UserFileCard({ path }: { path: string }) {
       </span>
     </>
   );
-  if (remoteUi()) return <div className="chat-user-file">{body}</div>;
-  return (
-    <button type="button" className="chat-user-file" data-tip={t.chat.fileReveal} aria-label={`${name}，${t.chat.fileReveal}`}
-      onClick={() => void revealTerminalPath("", path).catch(() => {})}>
-      {body}
-    </button>
-  );
+  return <FileTarget path={path} appearance="attachment">{body}</FileTarget>;
 }
 
 /// 用户气泡：附图在上、正文居中、文件卡在下，都在同一个气泡里（2026-12-04 用户要求优化附件展示，

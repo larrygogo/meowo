@@ -1,3 +1,4 @@
+import { delegationTool, taskToolSummary } from "../../features/delegation/toolLabel";
 import { createContext, memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useT } from "../../i18n";
 import type { DiffHunk } from "../../generated/contracts/DiffHunk";
@@ -7,7 +8,7 @@ import { BashTool } from "./tools/BashTool";
 import { ReadTool } from "./tools/ReadTool";
 import { EditTool } from "./tools/EditTool";
 import { GenericTool } from "./tools/GenericTool";
-import { fileImages, ResolvedImage, SentImageMessage, splitReceiptImages, ToolImageStrip } from "./ChatImage";
+import { fileImages, ResolvedImage, splitReceiptImages, ToolImageStrip } from "./ChatImage";
 
 export { ToolIcon, toolKindLabel, toolShortName } from "./ToolIcon";
 import { ToolHasImageContext } from "./ToolIcon";
@@ -180,12 +181,7 @@ export function editOutcome(item: import("./toolSteps").ToolCall, result?: impor
 }
 
 import { ChatCwdContext } from "./chatCwd";
-import { CompareMessage } from "./CompareCard";
-import { isChoicesTool, isCompareTool, isFileTool, isFormTool, isNotifyTool, isViewTool } from "./imageTools";
-import { ViewMessage } from "./ViewCard";
-import { FormMessage } from "./FormCard";
-import { FileMessage, NotifyMessage } from "./FileCard";
-import { ChoiceMessage } from "./ChoiceCard";
+import { renderReply } from "./richReplies";
 export { ChatCwdContext };
 
 /// 去掉 cwd 前缀。Windows 路径大小写不敏感、正反斜杠混用，比较前统一归一化。
@@ -238,6 +234,7 @@ export function toolSummary(item: import("./toolSteps").ToolCall, cwd: string | 
   if (detail?.kind === "patch") return detail.files.map((file) => relativize(file.move_to ?? file.path, cwd).replace(/\\/g, "/")).join(", ");
   if (detail?.kind === "web") return detail.url ?? detail.query ?? "";
   const raw = item.summary.trim();
+  if (item.kind === "other" && delegationTool(item.name)) return taskToolSummary(raw);
   if (item.kind === "todo") {
     const todo = todoSummary(raw);
     if (todo) return todo.text;
@@ -327,15 +324,8 @@ export function UnifiedDiff({ hunks, lang }: { hunks: DiffHunk[]; lang: string |
 export const ToolActivity = memo(function ToolActivity({ item, result }: { item: import("./toolSteps").ToolCall; result?: import("./toolSteps").ToolOutcome }) {
   const media = useMemo(() => splitReceiptImages(result), [result]);
   const files = useMemo(() => (media.images.length > 0 ? [] : fileImages(item, result)), [item, result, media.images.length]);
-  // agent 发来的图在时间线里排在正文区（Transcript）；子任务记录等直接渲染工具行的地方也按图片消息显示。
-  if (item.kind === "image") return <SentImageMessage item={item} result={result} />;
-  if (isCompareTool(item)) return <CompareMessage item={item} result={result} />;
-  // 子任务记录等单独渲染工具行的地方：没有后续消息可对，按只读显示（卡片拿不到对话窗动作时也不出按钮）。
-  if (isChoicesTool(item)) return <ChoiceMessage item={item} result={result} />;
-  if (isFileTool(item)) return <FileMessage item={item} result={result} />;
-  if (isNotifyTool(item)) return <NotifyMessage item={item} result={result} />;
-  if (isFormTool(item)) return <FormMessage item={item} result={result} />;
-  if (isViewTool(item)) return <ViewMessage item={item} result={result} />;
+  const reply = renderReply(item, result);
+  if (reply) return reply;
   const row = (() => {
     switch (item.kind) {
       case "run": return <BashTool item={item} result={media.result} />;

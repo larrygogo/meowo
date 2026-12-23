@@ -7,13 +7,15 @@ import { icChevronDown } from "../../icons/glyphs";
 import { remoteUi } from "../../remoteMode";
 import { controlAvailability, effortEntry, modelListMechanism, modelMenuState, savesDefaultHint } from "../../views/chat/availability";
 import { readStarred } from "../../views/chat/ModelPicker";
-import { currentPresetId } from "../../views/chat/modelLabels";
-import { ModelMenu, effortLabel } from "../../views/chat/ModelMenu";
+import { currentPresetId, modelDisplayLabel } from "../../views/chat/modelLabels";
+import { ModelMenu, ModelLabel } from "../../views/chat/ModelMenu";
 import type { useSessionSettings } from "../../views/chat/useSessionSettings";
 import type { useMenuPopup } from "../../views/menu";
 import { assignRef } from "./assignRef";
+import type { ModelSwitcher } from "./ModelSources";
 
 export type ModelSelectProps = {
+  switcher?: ModelSwitcher;
   history: ChatHistory | null;
   chatUi: ChatUi | null;
   tone: SessionTone;
@@ -73,6 +75,9 @@ export function ModelSelect(props: ModelSelectProps) {
     reloadCatalog, endSilentProbe, probeModelMenu, onModelPick, goTerminal, compactChrome,
   } = props;
   if (!(modelPresets.length > 0 || modelMenuCommand || history?.model || switchTargets.length > 0)) return null;
+  const modelName = modelDisplayLabel(history?.model,
+    modelCatalog.find((entry) => entry.id === history?.model)?.label
+      ?? modelPresets.find((preset) => preset.id === history?.model)?.label) || t.chat.model;
   return (
     <div className="chat-model chat-model-select" ref={modelPickerOpenUi.ref} onKeyDown={modelPickerOpenUi.onKeyDown}>
       <button
@@ -85,7 +90,7 @@ export function ModelSelect(props: ModelSelectProps) {
         aria-label={t.chat.switchModel}
         aria-expanded={modelPickerOpen}
         // 同权限按钮：提示里带上当前模型，窄主列只留图标时靠它看。
-        data-tip={menuWatching && !modelProbing ? t.chat.modelMenuOpen : modelPresets.length > 0 || modelMenuCommand || switchTargets.length > 0 ? (history?.model ? `${t.chat.switchModel}: ${history.model}` : t.chat.switchModel) : undefined}
+        data-tip={menuWatching && !modelProbing ? t.chat.modelMenuOpen : modelPresets.length > 0 || modelMenuCommand || switchTargets.length > 0 ? (history?.model ? `${t.chat.switchModel}: ${modelName}` : t.chat.switchModel) : undefined}
         // 单一点击语义：恒为开/关菜单。探测中（转圈+取消）、读不到清单（去终端页）
         // 都改在菜单条目里表达——此前同一颗按钮隐形承担「开菜单/取消探测/跳终端/
         // 发起探测」四种动作，用户无从预判点下去会发生什么。
@@ -118,11 +123,7 @@ export function ModelSelect(props: ModelSelectProps) {
         {/* 只在窄主列（data-narrow）显示，顶替被收掉的模型名。 */}
         <span className="chat-model-narrow-icon" aria-hidden="true"><Icon glyph={icSparkles} size={14} /></span>
         {/* data-short：名字不超过 8 个字符，手机上不收缩、按钮贴合内容（mobile.css）；更长的才省略号截断。 */}
-        <span className="chat-model-label" data-short={[...(history?.model || t.chat.model)].length <= 8 ? "" : undefined}>
-          {history?.model || t.chat.model}
-          {/* 「模型 · 档位」（对照 Kimi 的 K3.1 Pro · Max）：档位影响回答深度与耗时，常看常换。 */}
-          {effortMenu && shownEffort && <span className="chat-model-pill-effort"> · {effortLabel(shownEffort)}</span>}
-        </span>
+        <ModelLabel name={modelName} effort={effortMenu ? shownEffort : null} />
         {/* 静默探测时把箭头换成转圈：这一下点击确实在做事，但做的事不在屏幕上。 */}
         {modelProbing || modelPicking || sessionSettings.applying
           ? <span className="chat-model-spinner" aria-hidden="true" />
@@ -130,6 +131,7 @@ export function ModelSelect(props: ModelSelectProps) {
       </button>
       {modelPickerOpen && (
         <ModelMenu
+          switcher={props.switcher}
           title={agentDisplayName ?? t.chat.model}
           items={modelPresets.length > 0
             ? modelPresets.map((preset) => ({ id: preset.id, label: preset.label,

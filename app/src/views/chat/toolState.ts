@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import type { ChatItem, SessionTone } from "../../api";
+import { isHandover } from "../../chat/journal";
 import type { ToolOutcome } from "./toolSteps";
 
 /// 工具调用与子任务的运行态，以及它依据的「这一回合此刻还在不在进行」。
@@ -55,7 +56,7 @@ export function useToolRunState(result: ToolOutcome | undefined): ToolRunState {
 }
 
 /// 当前回合从哪条之后算起。回合边界只认记录里的显式信号，不靠「后面又出现了一条用户消息」反推：
-/// - 中断分隔（meta interrupted）：被打断的那一轮到此为止，之后即使会话又在跑，也是新的一轮。
+/// - 中断或交接分隔：被打断的那一轮到此为止，之后即使会话又在跑，也是新的一轮。
 /// - provider 的记录说明「这条开启了新回合」的用户消息。各家记录怎么写（2026-11-14 用本机真实会话核对）：
 ///   - claude、kimi：回合中途送进去的话有专门的记录形态（queued_command、origin.inTurn），后端标成
 ///     interjected；不带这个标记的用户消息只会写在回合开头。
@@ -71,7 +72,7 @@ export function useToolRunState(result: ToolOutcome | undefined): ToolRunState {
 export function liveTurnStart(items: ChatItem[]): number {
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];
-    if (item.type === "meta" && item.kind === "interrupted") return index;
+    if (item.type === "meta" && (item.kind === "interrupted" || isHandover(item.kind))) return index;
     if (item.type !== "user_text" || item.interjected || item.to_agent) continue;
     if (item.turn_id && continuesTurn(items, index, item.turn_id)) continue;
     return index;
@@ -84,7 +85,7 @@ export function liveTurnStart(items: ChatItem[]): number {
 function continuesTurn(items: ChatItem[], index: number, turnId: string): boolean {
   for (let before = index - 1; before >= 0; before -= 1) {
     const item = items[before];
-    if (item.type === "meta" && item.kind === "interrupted") return false;
+    if (item.type === "meta" && (item.kind === "interrupted" || isHandover(item.kind))) return false;
     if (item.type === "user_text" && !item.to_agent) return item.turn_id === turnId;
   }
   return false;

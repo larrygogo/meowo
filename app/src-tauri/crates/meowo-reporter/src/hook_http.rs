@@ -45,6 +45,8 @@ pub struct HookRequest {
     pub db: String,
     /// `MEOWO_PROFILE`：只有 hook 子进程的环境里有。
     pub profile: Option<String>,
+    /// 只关联同一次恢复；旧版 reporter 没有此字段。
+    pub resume_token: Option<String>,
     /// 会话本体 pid：只能沿 hook 子进程的父链找。
     pub owner_pid: Option<u32>,
 }
@@ -373,9 +375,14 @@ pub fn serve(db: &Path, body: &str, now_ms: i64) -> (u16, String) {
         &ev,
         now_ms,
         &req.provider,
-        req.profile,
+        req.profile.clone().filter(|_| req.resume_token.is_none()),
         req.owner_pid,
     );
+    if result.is_ok() {
+        if let Some(token) = req.resume_token.as_deref() {
+            crate::resume::observe(&store, token, &ev, &req.provider, req.profile.as_deref());
+        }
+    }
     let reply = HookReply {
         session_id: store.find_session_id_pub(&ev.session_id).ok().flatten(),
         tab_title,
@@ -414,6 +421,7 @@ mod tests {
             payload: r#"{"hook_event_name":"SessionStart","session_id":"s","cwd":"/tmp"}"#.into(),
             db: db.to_string_lossy().into(),
             profile: None,
+            resume_token: None,
             owner_pid: None,
         };
         let (code, _) = serve(&db, &serde_json::to_string(&req).unwrap(), 0);

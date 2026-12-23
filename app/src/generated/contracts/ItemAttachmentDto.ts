@@ -3,8 +3,4 @@
 /**
  * 事项附件（图片/文件/链接）。
  */
-export type ItemAttachmentDto = { 
-/**
- * "image" | "file" | "url"
- */
-kind: string, path: string, name: string, };
+export type ItemAttachmentDto = { kind: string, path: string, name: string, };

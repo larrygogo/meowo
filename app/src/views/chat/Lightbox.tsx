@@ -56,10 +56,12 @@ const DISMISS_PX = 110;
  *  - 手机轻点图片切换界面显隐；在适应大小时下滑关闭。
  *  - 复制图片（Ctrl+C），保存、在文件夹中显示由调用方给（renderActions）。
  *  点击空白处或 Esc 关闭（拖拽松手不算点击）。 */
-export function Lightbox({ items, index: startIndex = 0, onClose, renderActions }: {
+export function Lightbox({ items, index: startIndex = 0, onClose, renderActions, loadError }: {
   items: GalleryItem[];
   index?: number;
   onClose: () => void;
+  /** 手机点文件链接先打开大图，等会话文件读完再给 src。读取失败沿用大图的错误提示和关闭入口。 */
+  loadError?: string | null;
   renderActions?: (item: GalleryItem) => ReactNode;
 }) {
   const t = useT();
@@ -80,7 +82,8 @@ export function Lightbox({ items, index: startIndex = 0, onClose, renderActions 
   const justDraggedRef = useRef(false);
   const pointersRef = useRef(new Map<number, { x: number; y: number }>());
   const pinchRef = useRef<{ dist: number; midX: number; midY: number; baseScale: number; baseX: number; baseY: number } | null>(null);
-  const lastTapRef = useRef(0);
+  const lastTapRef = useRef<number | null>(null);
+  const touchGesture = useRef(false);
   const tapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const viewRef = useRef({ scale, offset });
   viewRef.current = { scale, offset };
@@ -224,8 +227,11 @@ export function Lightbox({ items, index: startIndex = 0, onClose, renderActions 
   const onPointerDown = (event: ReactPointerEvent) => {
     if (event.pointerType === "mouse" && event.button !== 0) return;
     if ((event.target as HTMLElement).closest?.("button")) return;
+    touchGesture.current = event.pointerType !== "mouse";
     if (event.pointerType === "mouse") event.preventDefault();
-    event.currentTarget.setPointerCapture?.(event.pointerId);
+    // 浏览器把 click 派给捕获指针的元素。由背景代图片捕获会把双击的第一下当成点空白关闭。
+    const target = event.target === imgRef.current ? imgRef.current : event.currentTarget;
+    target.setPointerCapture?.(event.pointerId);
     pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
     if (pointersRef.current.size === 2) {
       dragRef.current = null;
@@ -300,8 +306,8 @@ export function Lightbox({ items, index: startIndex = 0, onClose, renderActions 
     justDraggedRef.current = true; // 触屏轻点不走「点空白关闭」，关闭用关闭键或下滑
     const now = event.timeStamp;
     const { clientX, clientY } = event;
-    if (now - lastTapRef.current < 300) {
-      lastTapRef.current = 0;
+    if (lastTapRef.current !== null && now - lastTapRef.current < 300) {
+      lastTapRef.current = null;
       if (tapTimerRef.current) clearTimeout(tapTimerRef.current);
       tapTimerRef.current = null;
       toggleZoom(clientX, clientY);
@@ -336,10 +342,13 @@ export function Lightbox({ items, index: startIndex = 0, onClose, renderActions 
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
-        onDoubleClick={(event) => toggleZoom(event.clientX, event.clientY)}
+        onDoubleClick={(event) => {
+          // Chromium 触屏连点还会派发 dblclick，已在 pointerup 缩放过，不能再切回去。
+          if (!touchGesture.current) toggleZoom(event.clientX, event.clientY);
+        }}
       >
         {/* no-referrer:远程模式下 src 是带 token 的 /file URL,不许经 Referer 外泄。key 带上序号：换图时重挂，不沿用上一张的尺寸；相邻两张同一地址也要重挂，否则 onLoad 不再触发、转圈不消失（做空复验）。 */}
-        <img
+        {item.src && <img
           key={`${index}:${item.src}`}
           ref={imgRef}
           src={item.src}
@@ -350,12 +359,12 @@ export function Lightbox({ items, index: startIndex = 0, onClose, renderActions 
           onError={() => setStatus("error")}
           data-status={status}
           style={{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})` }}
-        />
-        {status === "loading" && <span className="chat-lightbox-loading" role="status" aria-label={t.chat.imageLoading}><span className="chat-model-spinner" aria-hidden="true" /></span>}
-        {status === "error" && (
+        />}
+        {!loadError && status === "loading" && <span className="chat-lightbox-loading" role="status" aria-label={t.chat.imageLoading}><span className="chat-model-spinner" aria-hidden="true" /></span>}
+        {(loadError || status === "error") && (
           <div className="chat-lightbox-failed" role="alert">
             <Icon glyph={icAlert} size={20} />
-            <span>{t.chat.imageErrors.unreadable}</span>
+            <span>{loadError || t.chat.imageErrors.unreadable}</span>
             <span className="chat-lightbox-failed-name">{item.name}</span>
           </div>
         )}

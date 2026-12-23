@@ -23,6 +23,8 @@
 | **Windows 10 / 11** | `Meowo_x.y.z_x64-setup.exe` | 双击安装 |
 | **macOS 14+** | Apple 芯片选 `_aarch64.dmg`，Intel 选 `_x64.dmg` | 已签名公证。不确定芯片：苹果菜单 → 关于本机 |
 
+Windows 全新安装完成后会自动打开对话窗口。macOS 上，首次打开 Meowo 就会进入对话窗口。需要使用引导时，可以从托盘、菜单栏或设置打开。
+
 AI 编程 CLI 可以等装好 Meowo 之后，在设置里安装和登录，所需的 hooks 由 Meowo 配置。新版本可以在应用内检查和安装。
 
 > **Windows 提示「Windows 已保护你的电脑」**：Windows 安装包暂时没有代码签名，点「更多信息」→「仍要运行」即可。
@@ -48,6 +50,7 @@ AI 编程 CLI 可以等装好 Meowo 之后，在设置里安装和登录，所�
 - 灵动岛在屏幕顶部。收起时显示额度环，每个会话一个头像：运行中的头像外圈是绿色的弧，等你处理的亮一个黄点。
 - 会话等待批准、提出问题、出错或运行结束时，灵动岛会展开几秒。点头像打开那个会话。
 - 点开面板可以看最需要处理的会话和各家额度，也可以新建会话。
+- 在「设置 → 外观」里关闭「显示灵动岛」即可隐藏。桌面通知不受影响，点击托盘或菜单栏里的 Meowo 图标仍可打开对话窗口。
 - Windows 上可以左右拖动位置，或者开极简模式只留一条细线。有刘海的 Mac 上，灵动岛围在刘海周围；没有刘海时，它在菜单栏里。
 
 ### 手机远程
@@ -59,6 +62,25 @@ AI 编程 CLI 可以等装好 Meowo 之后，在设置里安装和登录，所�
 - 会话需要你时，可以通过 [Bark](https://github.com/Finb/Bark)（iPhone App）推送通知。
 - 「运行时防止休眠」开启后，有会话在运行时电脑不会睡眠。这个开关也可以在手机上改。
 - 支持局域网和 Tailscale，推荐只绑定 Tailscale 网卡。
+- 在「设置 → 移动端」打开远程访问，点「开启直连」，选择 P2P 直连二维码扫码。默认服务地址为 `https://p2p.meowo.io`。手机和电脑通过 Cloudflare Worker 交换加密的连接信息，利用 STUN 和 WebRTC 尝试直连。连接失败时，可切回局域网或 Tailscale 扫码。
+
+<details>
+<summary>部署自己的 P2P 直连服务</summary>
+
+在已安装前端依赖的项目里运行以下命令。部署用到 Workers 静态资源和 SQLite Durable Objects，适用于 Workers Free 套餐。
+
+```sh
+cd app
+bun run build:direct
+npx wrangler@4.174.0 login
+npx wrangler@4.174.0 deploy --config direct/wrangler.jsonc
+```
+
+在桌面端「设置 → 移动端」开启远程访问，把部署得到的 `https://meowo-direct.<账户子域>.workers.dev` 地址填入「P2P 直连」，点「开启直连」。选择直连二维码，用手机浏览器扫码。该网站提供手机端程序，可以访问配对凭据，请使用自己控制的部署。重置令牌会让旧配对失效。
+
+仅用直连时，HTTP 绑定网卡可以选「仅本机」。直连模式下单次响应上限为 48 MiB。下载更大的文件或预览本机网页时，请选择局域网或 Tailscale 地址重新扫码。
+
+</details>
 
 <br clear="right" />
 

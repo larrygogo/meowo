@@ -7,9 +7,15 @@ import { ShellTerminal } from "./ShellTerminal";
 const dataHandler = vi.hoisted(() => ({ current: null as ((data: string) => void) | null }));
 const shellEvent = vi.hoisted(() => ({ current: null as ((event: { kind: string; code?: number | null; data?: string; replay?: boolean }) => void) | null }));
 const writeSpy = vi.hoisted(() => vi.fn(async () => {}));
+const lastTerm = vi.hoisted(() => ({ current: null as { options: Record<string, unknown> } | null }));
 
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
+    options: Record<string, unknown>;
+    constructor(opts: Record<string, unknown> = {}) {
+      this.options = { ...opts };
+      lastTerm.current = this;
+    }
     open = vi.fn();
     focus = vi.fn();
     dispose = vi.fn();
@@ -38,9 +44,24 @@ vi.mock("../../api", async (importOriginal) => ({
 class NoopResizeObserver { observe() {} unobserve() {} disconnect() {} }
 vi.stubGlobal("ResizeObserver", NoopResizeObserver);
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  document.documentElement.removeAttribute("data-theme");
+});
 
 describe("ShellTerminal 退出后重启（P-13）", () => {
+  it("切换 data-theme 时热同步 xterm 主题与最小对比度，不重建终端", async () => {
+    render(<ShellTerminal id={3} visible />);
+    await act(async () => {});
+    expect((lastTerm.current?.options.theme as { background?: string })?.background).toBe("#101112");
+    expect(lastTerm.current?.options.minimumContrastRatio).toBe(1);
+    document.documentElement.setAttribute("data-theme", "light");
+    await act(async () => {});
+    expect((lastTerm.current?.options.theme as { background?: string })?.background).toBe("#fdfdfe");
+    expect((lastTerm.current?.options.theme as { cursor?: string })?.cursor).toBe("#151618");
+    expect(lastTerm.current?.options.minimumContrastRatio).toBe(4.5);
+  });
+
   it("退出条上有「重启」，点它或在终端里按 Enter 都重启；退出后别的键不往进程里写", async () => {
     const onRestart = vi.fn();
     render(<ShellTerminal id={3} visible onRestart={onRestart} />);

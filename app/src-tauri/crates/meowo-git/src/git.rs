@@ -8,9 +8,6 @@ use std::process::Command;
 
 /// diff 文本与未跟踪文件读取的统一上限（超出即截断并置 truncated）。
 const MAX_DIFF_BYTES: usize = 200 * 1024;
-/// 未跟踪文件的二进制嗅探窗口：前 8KB 出现 NUL 即按二进制处理。
-const BINARY_SNIFF_BYTES: usize = 8 * 1024;
-
 /// 工作树改动摘要：git 可用性、是否仓库、分支名与变更文件列表。
 /// 按钮可见性由前端按 `is_repo` 决定，故此命令对「不是仓库」返回正常 DTO 而非报错。
 pub async fn git_diff_summary(cwd: String) -> Result<GitDiffSummaryDto, String> {
@@ -297,7 +294,7 @@ fn fold_untracked_dirs(dir: &str, entries: Vec<StatusEntry>) -> Result<Vec<GitCh
         }
     }
     let to_list: Vec<String> = dirs.iter().filter(|path| !cached.contains_key(**path)).map(|path| path.to_string()).collect();
-    let mut buckets = bucket_by_dir(&to_list, &untracked_listing(dir, &to_list)?);
+    let mut buckets = directory_buckets(dir, &to_list, true)?;
     let mut out = Vec::with_capacity(entries.len());
     let mut fresh: Vec<(String, usize)> = Vec::new();
     for entry in entries {
@@ -308,12 +305,12 @@ fn fold_untracked_dirs(dir: &str, entries: Vec<StatusEntry>) -> Result<Vec<GitCh
                     out.push(untracked_dto(path, Some(u32::try_from(count).unwrap_or(u32::MAX))));
                     continue;
                 }
-                let files = buckets.remove(&path).map(|bucket| bucket.files).unwrap_or_default();
-                if files.len() > UNTRACKED_FOLD_MIN {
-                    fresh.push((path.clone(), files.len()));
-                    out.push(untracked_dto(path, Some(u32::try_from(files.len()).unwrap_or(u32::MAX))));
+                let bucket = buckets.remove(&path).unwrap_or_default();
+                if bucket.count > UNTRACKED_FOLD_MIN {
+                    fresh.push((path.clone(), bucket.count));
+                    out.push(untracked_dto(path, Some(u32::try_from(bucket.count).unwrap_or(u32::MAX))));
                 } else {
-                    out.extend(files.into_iter().map(|file| untracked_dto(file, None)));
+                    out.extend(bucket.files.into_iter().map(|file| untracked_dto(file, None)));
                 }
             }
         }
@@ -330,51 +327,62 @@ fn fold_untracked_dirs(dir: &str, entries: Vec<StatusEntry>) -> Result<Vec<GitCh
     Ok(out)
 }
 
-/// 一个未跟踪目录里 ls-files 列出的东西：文件，和有没有嵌套仓库（ls-files 把它报成带尾斜杠的一项）。
 #[derive(Default)]
 struct DirBucket {
+    count: usize,
     files: Vec<String>,
     nested_repo: bool,
 }
 
-/// ls-files 的结果按所属目录条目分桶。status 给出的目录条目互不嵌套，按路径前缀找第一个命中的即可。
-fn bucket_by_dir(dirs: &[String], listing: &[String]) -> std::collections::HashMap<String, DirBucket> {
-    let mut buckets: std::collections::HashMap<String, DirBucket> =
+/// 摘要只需小目录的完整路径。超过折叠阈值后只计数，写操作仍逐个保留，避免误暂存嵌套仓库。
+fn directory_buckets(
+    dir: &str, dirs: &[String], fold: bool,
+) -> Result<std::collections::HashMap<String, DirBucket>, String> {
+    let mut buckets: std::collections::HashMap<_, _> =
         dirs.iter().map(|path| (path.clone(), DirBucket::default())).collect();
-    for item in listing {
-        let owner = item.match_indices('/').map(|(at, _)| &item[..=at]).find(|prefix| buckets.contains_key(*prefix));
-        let Some(owner) = owner.map(str::to_string) else { continue };
-        let bucket = buckets.get_mut(&owner).expect("owner 来自 buckets 的键");
-        if item.ends_with('/') {
-            bucket.nested_repo = true;
-        } else {
-            bucket.files.push(item.clone());
+    visit_untracked(dir, dirs, |item| {
+        for (at, _) in item.match_indices('/') {
+            let Some(bucket) = buckets.get_mut(&item[..=at]) else { continue };
+            if item.ends_with('/') {
+                bucket.nested_repo = true;
+            } else {
+                bucket.count += 1;
+                if !fold || bucket.count <= UNTRACKED_FOLD_MIN {
+                    bucket.files.push(item.to_owned());
+                } else if bucket.count == UNTRACKED_FOLD_MIN + 1 {
+                    bucket.files.clear();
+                }
+            }
+            break;
         }
-    }
-    buckets
+    })?;
+    Ok(buckets)
 }
 
-/// 这些路径（目录或文件，相对仓库根）下未跟踪、未被忽略的东西：`git ls-files --others --exclude-standard`。
-/// 嵌套仓库 git 不往里走，报成带尾斜杠的一项。`--full-name`：从子目录跑时也给相对仓库根的路径，
-/// 和 porcelain 同一口径。路径多时分批（同 run_pathspec_batches）。
-fn untracked_listing(dir: &str, paths: &[String]) -> Result<Vec<String>, String> {
-    let mut out = Vec::new();
+/// --full-name 与 porcelain 一样按仓库根报告。NUL 分隔，文件名可以带换行。
+fn visit_untracked(dir: &str, paths: &[String], mut visit: impl FnMut(&str)) -> Result<(), String> {
+    use std::io::BufRead;
     let specs: Vec<String> = paths.iter().map(|p| format!(":(top,literal){p}")).collect();
     for batch in pathspec_batches(&specs) {
         let mut argv: Vec<&str> = vec!["ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--"];
         argv.extend(batch.iter().map(String::as_str));
-        let output = git_output(dir, &argv).map_err(|e| format!("git/failed: {e}"))?;
-        if !output.status.success() {
-            return Err(classify_git_failure(&output));
-        }
-        out.extend(
-            output
-                .stdout
-                .split(|b| *b == 0)
-                .filter(|item| !item.is_empty())
-                .map(|item| String::from_utf8_lossy(item).into_owned()),
-        );
+        git_read_stdout(dir, &argv, "git/failed", |pipe| {
+            let mut reader = std::io::BufReader::new(pipe);
+            let mut bytes = Vec::new();
+            while reader.read_until(0, &mut bytes)? != 0 {
+                let path = bytes.strip_suffix(&[0]).unwrap_or(&bytes);
+                if !path.is_empty() { visit(&String::from_utf8_lossy(path)); }
+                bytes.clear();
+            }
+            Ok(())
+        })?;
     }
+    Ok(())
+}
+
+fn untracked_listing(dir: &str, paths: &[String]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    visit_untracked(dir, paths, |item| out.push(item.to_owned()))?;
     Ok(out)
 }
 
@@ -480,9 +488,11 @@ fn fill_line_counts(dir: &str, files: &mut [GitChangedFileDto]) {
     // Windows 上一个 git 进程约 40ms（bench_sidebar_badges_20_dirs 实测）。冲突条目 status 也是 "U"，
     // 所以按 index/worktree 两位判未跟踪，不按 status。
     let tracked = files.iter().any(|f| !(f.index_status.is_none() && f.worktree_status.as_deref() == Some("U")));
-    // 仓库还没有任何提交时 HEAD 不存在，这条会失败，跟踪文件就都不显示行数。
+    // 所有跟踪改动都已暂存时，--cached 等价于对比 HEAD，首个 commit 前也能得到新增行数。
+    let only_staged = files.iter().all(|f| matches!(f.worktree_status.as_deref(), None | Some("U")));
+    let base = if only_staged { "--cached" } else { "HEAD" };
     let numstat = tracked
-        .then(|| git_output(dir, &["diff", "HEAD", "--numstat", "-z", "--no-renames"]).ok())
+        .then(|| git_output(dir, &["diff", base, "--numstat", "-z", "--no-renames", "--no-relative", "--"]).ok())
         .flatten()
         .filter(|output| output.status.success());
     if let Some(output) = numstat {
@@ -497,11 +507,20 @@ fn fill_line_counts(dir: &str, files: &mut [GitChangedFileDto]) {
     // 折叠的目录条目不是文件，不数（也不占 MAX_UNTRACKED_COUNTED 的名额）。
     // status 的路径相对仓库根，读盘要拼到仓库根上：以前拼到 cwd，会话开在子目录时未跟踪文件
     // 一个都读不到，侧栏徽标和「更改」面板的 +N 少算（git_subdir_line_count_tests 复现）。
-    let mut root: Option<String> = None;
-    for file in files.iter_mut().filter(|file| file.status == "U" && file.untracked_files.is_none()).take(MAX_UNTRACKED_COUNTED) {
-        let root = root.get_or_insert_with(|| work_tree_root(dir));
-        if let Some(lines) = untracked_line_count(root, &file.path) {
-            file.additions = Some(lines);
+    let mut untracked = files.iter_mut()
+        .filter(|file| file.worktree_status.as_deref() == Some("U") && file.untracked_files.is_none())
+        .take(MAX_UNTRACKED_COUNTED)
+        .peekable();
+    if untracked.peek().is_none() { return; }
+    // 同一批文件只解析一次仓库根。每个文件依然校验真实路径，不能经链接读出工作树。
+    let Ok(root) = std::fs::canonicalize(work_tree_root(dir)) else { return };
+    let mut bytes = Vec::new();
+    for file in untracked {
+        let Ok(path) = std::fs::canonicalize(root.join(&file.path)) else { continue };
+        if path.starts_with(&root)
+            && matches!(crate::fsutil::read_text_prefix(&path, MAX_DIFF_BYTES, true, &mut bytes), Ok(Some(false)))
+        {
+            file.additions = Some(count_lines(&bytes));
             file.deletions = Some(0);
         }
     }
@@ -533,22 +552,6 @@ fn work_tree_root(dir: &str) -> String {
         .flatten()
         .map(|p| p.to_string_lossy().into_owned());
     found.or_else(|| repo_root(dir)).unwrap_or_else(|| dir.to_string())
-}
-
-/// 未跟踪文件的行数：超过 diff 上限或像二进制就不数（那种文件 diff 里也看不全）。
-fn untracked_line_count(dir: &str, path: &str) -> Option<u32> {
-    use std::io::Read;
-    let full_path = crate::fsutil::resolve_inside(dir, path).ok()?;
-    let mut bytes = Vec::new();
-    std::fs::File::open(full_path)
-        .ok()?
-        .take((MAX_DIFF_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() > MAX_DIFF_BYTES || bytes[..bytes.len().min(BINARY_SNIFF_BYTES)].contains(&0) {
-        return None;
-    }
-    Some(count_lines(&bytes))
 }
 
 /// 与 `str::lines` 同一算法：末尾没有换行的最后一行也算一行。
@@ -623,19 +626,20 @@ pub fn changes_overview_detail(
             roots.push(root);
         }
     }
-    // 5 秒轮询里每个文件都跑一次 rev-parse 会很重（做空实测 100 个文件 3 秒）：同一目录只查一次，
-    // 总共最多查 MAX_ROOT_LOOKUPS 个目录。不能按「落在已认出的仓库里」跳过：Claude Code 默认把
-    // worktree 建在仓库里面（.claude/worktrees/<名字>），子模块、嵌套仓库同理，跳过就认不出（做空复现）。
-    let mut looked: Vec<String> = Vec::new();
+    // 逐个目录启动 rev-parse 会把预算耗在同一个仓库里，漏掉后面的 worktree。
+    // 只在本轮、沿真实路径向上找到已验证的仓库根时复用。遇到更近的 .git（含指针文件）
+    // 或目录不可读就让 Git 判断，不能把子模块、嵌套仓库、联接目标算到外层仓库。
+    let mut seen = std::collections::HashSet::new();
+    let mut lookups = 0;
     for path in touched {
-        if looked.len() >= MAX_ROOT_LOOKUPS {
+        if lookups >= MAX_ROOT_LOOKUPS {
             break;
         }
         let Some(start) = existing_dir_of(path) else { continue };
-        if looked.iter().any(|seen| same_path(seen, &start)) {
+        if !seen.insert(start.clone()) || known_repo_parent(&start, &roots) {
             continue;
         }
-        looked.push(start.clone());
+        lookups += 1;
         if let Some(root) = repo_root(&start) {
             if !roots.iter().any(|known| same_path(known, &root)) {
                 roots.push(root);
@@ -1122,6 +1126,22 @@ fn repo_root(dir: &str) -> Option<String> {
     (!root.is_empty()).then(|| norm_slashes(&root))
 }
 
+fn known_repo_parent(dir: &str, roots: &[String]) -> bool {
+    if roots.is_empty() || std::env::var_os("GIT_DIR").is_some() || std::env::var_os("GIT_WORK_TREE").is_some() {
+        return false;
+    }
+    let Ok(real) = dunce::canonicalize(dir) else { return false };
+    for parent in real.ancestors() {
+        if roots.iter().any(|root| same_path(&parent.to_string_lossy(), root)) {
+            return true;
+        }
+        if !matches!(parent.join(".git").try_exists(), Ok(false)) {
+            break;
+        }
+    }
+    false
+}
+
 /// 文件路径往上找到第一个还在的目录（文件可能已被删掉）。
 fn existing_dir_of(path: &str) -> Option<String> {
     let mut current = Path::new(path.trim());
@@ -1223,122 +1243,18 @@ fn same_path(a: &str, b: &str) -> bool {
     }
 }
 
-/// 单个文件的 diff。tracked 走 `git diff HEAD -- <path>`（staged+unstaged 合一）；
-/// untracked 直接读盘合成伪 diff（`--- /dev/null` / `+++ b/<path>` 头 + 每行 `+` 前缀，
-/// 见 GitFileDiffDto 注释）。
-/// `base` 给了就是「已提交未合并」段的文件：看 `base..HEAD` 的 diff（base 是 overview 给出的
-/// merge-base SHA）。
-pub async fn git_file_diff(
-    cwd: String,
-    path: String,
-    untracked: bool,
-    base: Option<String>,
-) -> Result<GitFileDiffDto, String> {
-    tauri::async_runtime::spawn_blocking(move || git_file_diff_blocking(&cwd, &path, untracked, base.as_deref()))
-        .await
-        .map_err(|e| e.to_string())?
-}
+mod branches;
+mod history;
+pub use branches::{git_branch_action, git_branches};
+pub use history::{git_blame, git_history, git_history_diff, git_history_files};
+mod file_diff;
+pub use file_diff::git_file_diff;
+#[cfg(test)]
+use file_diff::{diff_is_binary, git_file_diff_blocking, untracked_file_diff};
 
 /// 基准只认完整或缩写的提交 SHA：它会拼进 git 的参数里，不能让 `--output=…` 这类东西混进来。
 fn is_commit_sha(value: &str) -> bool {
     (7..=64).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-fn git_file_diff_blocking(cwd: &str, path: &str, untracked: bool, base: Option<&str>) -> Result<GitFileDiffDto, String> {
-    let dir = cwd.trim();
-    if dir.is_empty() || !Path::new(dir).is_dir() {
-        return Err("目录不存在".into());
-    }
-    if let Some(base) = base {
-        if !is_commit_sha(base) {
-            return Err("git/bad_base".into());
-        }
-    } else if untracked {
-        return untracked_file_diff(dir, path);
-    }
-    // 改动清单里的路径都相对仓库根（porcelain / name-status 的口径），而 `-- path` 默认按 cwd
-    // 解析：cwd 是仓库子目录时 diff 是空的（做空复现）。`:(top)` 让它从仓库根算。
-    // literal：`app/[id]/page.tsx` 这类文件名里的 `[ ] * ?` 不当通配符（Next.js 动态路由，做空复现
-    // 一次拉回三个文件的 diff）。
-    let spec = format!(":(top,literal){path}");
-    let output = match base {
-        Some(base) => git_output(dir, &["diff", base, "HEAD", "--", &spec]),
-        None => git_output(dir, &["diff", "HEAD", "--", &spec]),
-    }
-    .map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err("git diff 执行失败".into());
-    }
-    let text = stdout_text(&output.stdout);
-    // 跟踪文件里的二进制(图片、含 NUL 的源码等):git 只回「Binary files a/… and b/…
-    // differ」这一行,没有 hunk。原样透出会渲染成几行灰底 meta(看着像坏掉),归一成
-    // 与 untracked 分支同一个「(binary file)」占位,前端据此显示「二进制文件,无法显示
-    // diff」,而不是误报「文件与最新提交一致」。
-    if diff_is_binary(&text) {
-        return Ok(GitFileDiffDto {
-            path: path.to_string(),
-            status: "M".into(),
-            diff: "(binary file)\n".into(),
-            truncated: false,
-        });
-    }
-    let (diff, truncated) = truncate_utf8(text, MAX_DIFF_BYTES);
-    Ok(GitFileDiffDto {
-        path: path.to_string(),
-        status: "M".into(),
-        diff,
-        truncated,
-    })
-}
-
-/// `git diff` 对二进制文件只吐一行 `Binary files a/… and b/… differ`(新增/删除侧
-/// 是 `/dev/null`),没有 `@@` hunk。命中即视为二进制,归一到 `(binary file)` 占位。
-fn diff_is_binary(diff: &str) -> bool {
-    diff.lines()
-        .any(|line| line.starts_with("Binary files ") && line.ends_with(" differ"))
-}
-
-/// 未跟踪文件的伪 diff：读盘（封顶 MAX_DIFF_BYTES），二进制嗅探命中则只回占位行。
-fn untracked_file_diff(dir: &str, path: &str) -> Result<GitFileDiffDto, String> {
-    use std::io::Read;
-    // path 正常来自 git status，但前端传什么都进得来：裸 join 时绝对路径会整个顶掉
-    // cwd，`..` 能一路爬出工作目录。统一走 resolve_inside（canonicalize + 前缀校验），
-    // 越界返回与文件页签同一句「路径超出工作目录」。tracked 分支不需要——那边 path
-    // 是 git 的 pathspec，git 自己限定在仓库内。
-    // 路径相对仓库根（同 fill_line_counts）：会话开在子目录时拼到 cwd 上读不到（做空第三轮 #9）。
-    // resolve_inside 仍按工作树根挡住 `..` 与绝对路径逃逸。
-    let full_path = crate::fsutil::resolve_inside(&work_tree_root(dir), path)?;
-    let file = std::fs::File::open(&full_path).map_err(|e| format!("无法读取文件：{e}"))?;
-    let mut bytes = Vec::new();
-    file.take((MAX_DIFF_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("无法读取文件：{e}"))?;
-    let truncated = bytes.len() > MAX_DIFF_BYTES;
-    if bytes[..bytes.len().min(BINARY_SNIFF_BYTES)].contains(&0) {
-        return Ok(GitFileDiffDto {
-            path: path.to_string(),
-            status: "U".into(),
-            diff: "(binary file)\n".into(),
-            truncated: false,
-        });
-    }
-    if truncated {
-        bytes.truncate(MAX_DIFF_BYTES);
-    }
-    // 与 stdout_text 同一解码口径：untracked 的 GBK 文件同样不能整屏替换符。
-    let text = crate::fsutil::decode_text_bytes(&bytes);
-    let mut diff = format!("--- /dev/null\n+++ b/{path}\n");
-    for line in text.lines() {
-        diff.push('+');
-        diff.push_str(line);
-        diff.push('\n');
-    }
-    Ok(GitFileDiffDto {
-        path: path.to_string(),
-        status: "U".into(),
-        diff,
-        truncated,
-    })
 }
 
 /// 当前分支的 Pull Request（对话页标题栏，对照 Kimi 的「打开 Pull Request」）。没有这台主机的账号、令牌失效、
@@ -1473,7 +1389,7 @@ type TrashFn = fn(&[std::path::PathBuf]) -> Result<(), String>;
 /// 未跟踪文件 git 里没有任何副本，以前直接 remove_file，手滑点了「放弃」就永久没了。
 /// 失败一律报 git/trash_failed、文件原样保留，**不退回永久删除**：没回收站的盘（网络盘、
 /// 部分 U 盘）上宁可让用户自己去删，也不替用户做不可恢复的决定。
-fn trash_to_recycle_bin(paths: &[std::path::PathBuf]) -> Result<(), String> {
+pub(crate) fn trash_to_recycle_bin(paths: &[std::path::PathBuf]) -> Result<(), String> {
     if paths.is_empty() {
         return Ok(());
     }
@@ -1971,22 +1887,25 @@ fn listed_changes(
     if paths.iter().any(|p| unsafe_rel_path(p)) {
         return Err("git/not_in_changes".into());
     }
-    let mut files = Vec::new();
-    let mut dirs = Vec::new();
+    // git rm --cached 后同一路径会各报一条 D 和 ??。按目标分组先筛后索引，不能只取第一条。
+    // 整组操作按路径查表，避免上千条改动逐项重扫整个清单。
+    let mut files = std::collections::HashMap::new();
+    let mut dirs = std::collections::HashSet::new();
     for entry in status_entries(dir)? {
         match entry {
-            StatusEntry::File(file) => files.push(file),
-            StatusEntry::UntrackedDir(path) => dirs.push(path),
+            StatusEntry::File(file) if want(&file) => { files.insert(file.path.clone(), file); }
+            StatusEntry::File(_) => {}
+            StatusEntry::UntrackedDir(path) => { dirs.insert(path); }
         }
     }
     let mut out: Vec<Option<GitChangedFileDto>> = Vec::with_capacity(paths.len());
     let mut inside: Vec<String> = Vec::new();
     for path in paths {
-        if let Some(file) = files.iter().find(|f| f.path == *path) {
+        if let Some(file) = files.get(path) {
             out.push(Some(file.clone()));
-        } else if dirs.iter().any(|d| d == path) {
+        } else if dirs.contains(path) {
             out.push(Some(untracked_dto(path.clone(), None)));
-        } else if !path.ends_with('/') && dirs.iter().any(|d| path.starts_with(d.as_str())) {
+        } else if !path.ends_with('/') && path.match_indices('/').any(|(at, _)| dirs.contains(&path[..=at])) {
             inside.push(path.clone());
             out.push(None);
         } else {
@@ -2010,10 +1929,20 @@ fn listed_changes(
         .collect()
 }
 
+/// 手机看单文件只验证该路径，不给整个仓库算行数。折叠目录里的文件仍经 ls-files 逐字核对。
+pub fn diff_path_entries(cwd: &str, path: &str, untracked: bool) -> Result<Vec<GitChangedFileDto>, String> {
+    if path.ends_with('/') { return Err("git/not_in_changes".into()); }
+    let want: fn(&GitChangedFileDto) -> bool = if untracked {
+        |file| file.worktree_status.as_deref() == Some("U")
+    } else {
+        |_| true
+    };
+    listed_changes(cwd.trim(), &[path.to_string()], want)
+}
+
 /// 手机桥看单文件 diff 的收口：path 是此刻清单里一个未跟踪的文件（含折叠目录里的），不是目录。
 pub fn untracked_file_listed(cwd: &str, path: &str) -> bool {
-    !path.ends_with('/')
-        && listed_changes(cwd.trim(), &[path.to_string()], |f| f.worktree_status.as_deref() == Some("U")).is_ok()
+    diff_path_entries(cwd, path, true).is_ok()
 }
 
 /// 暂存用的路径：未跟踪目录条目原样交给 `git add -- dir/`（一万五千个文件一次加完），但目录里有嵌套
@@ -2024,7 +1953,7 @@ fn stage_paths(dir: &str, files: &[GitChangedFileDto]) -> Result<Vec<String>, St
     if dirs.is_empty() {
         return Ok(files.iter().map(|f| f.path.clone()).collect());
     }
-    let mut buckets = bucket_by_dir(&dirs, &untracked_listing(dir, &dirs)?);
+    let mut buckets = directory_buckets(dir, &dirs, false)?;
     let mut out = Vec::new();
     for file in files {
         match buckets.remove(&file.path) {
@@ -2131,14 +2060,16 @@ fn git_output(dir: &str, args: &[&str]) -> std::io::Result<std::process::Output>
     git_run(dir, args, &[], None)
 }
 
-/// spawn git 的唯一出口。stdin 给了就喂进去（提交信息），用单独线程写：提交钩子先跑、git 后读
-/// stdin，信息又长时，同步写满管道会和钩子写满 stdout 互相等死。
-fn git_run(dir: &str, args: &[&str], env: GitEnv, stdin: Option<&[u8]>) -> std::io::Result<std::process::Output> {
-    use std::process::Stdio;
+/// 所有 git 调用共用参数、环境与 Windows 隐窗设置。
+fn git_command(dir: &str, args: &[&str], env: GitEnv) -> Command {
     #[cfg(test)]
     GIT_SPAWNS.with(|n| n.set(n.get() + 1));
     let mut command = Command::new("git");
     command.arg("-C").arg(dir).args(args);
+    // 高频只读轮询不写回索引，避免和暂存、提交争用 index.lock。
+    if matches!(args.first().copied(), Some("status" | "diff")) {
+        command.env("GIT_OPTIONAL_LOCKS", "0");
+    }
     for (key, value) in env {
         match value {
             Some(value) => command.env(key, value),
@@ -2151,6 +2082,30 @@ fn git_run(dir: &str, args: &[&str], env: GitEnv, stdin: Option<&[u8]>) -> std::
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
+    command
+}
+
+/// 大量只读输出边读边消费，避免先在内存拼出整个 diff 或几万条路径。
+/// 调用方读到 EOF 或返回错误。读取失败也先关管道再回收子进程，避免等待写满的管道。
+fn git_read_stdout(
+    dir: &str, args: &[&str], failure: &str,
+    consume: impl FnOnce(&mut std::process::ChildStdout) -> std::io::Result<()>,
+) -> Result<(), String> {
+    use std::process::Stdio;
+    let io_error = |e| format!("git/failed: {e}");
+    let mut child = git_command(dir, args, &[])
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .spawn().map_err(io_error)?;
+    let result = consume(&mut child.stdout.take().expect("已设置 stdout 管道"));
+    let status = child.wait().map_err(io_error)?;
+    result.map_err(io_error)?;
+    if status.success() { Ok(()) } else { Err(failure.to_string()) }
+}
+
+/// 提交钩子可能先写满 stdout 再读 stdin，另开线程喂提交信息，避免管道互相等待。
+fn git_run(dir: &str, args: &[&str], env: GitEnv, stdin: Option<&[u8]>) -> std::io::Result<std::process::Output> {
+    use std::process::Stdio;
+    let mut command = git_command(dir, args, env);
     let Some(input) = stdin else {
         return command.output();
     };
@@ -2561,6 +2516,213 @@ mod tests {
 
     /// 文件名里的方括号不当通配符。
     #[test]
+    fn overview_skips_known_parents_without_losing_nested_repos() {
+        let sb = Sandbox::new("overview-lookups");
+        let repo = sb.repo("main");
+        let nested = sb.repo("main/src/nested");
+        let mut touched = Vec::new();
+        for i in 0..25 {
+            let dir = repo.join(format!("src/dir-{i}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            touched.push(s(&dir.join("missing.txt")));
+        }
+        touched.push(s(&nested.join("README.md")));
+        GIT_SPAWNS.with(|n| n.set(0));
+        let start = std::time::Instant::now();
+        let repos = changes_overview_detail(&s(&repo), &touched, &[], Some("")).unwrap();
+        let spawned = GIT_SPAWNS.with(|n| n.get());
+        eprintln!("overview {spawned} git processes, {:?}", start.elapsed());
+        assert!(repos.iter().any(|r| same_root(&r.root, &s(&nested))));
+        assert!(spawned < 16, "{spawned}");
+    }
+
+    #[test]
+    fn listed_changes_distinguishes_staged_removal_and_untracked_replacement() {
+        let sb = Sandbox::new("same-path");
+        let repo = sb.repo("repo");
+        let cwd = s(&repo);
+        sb.git(&repo, &["rm", "-q", "--cached", "README.md"]);
+        let paths = vec!["README.md".to_owned()];
+        assert!(untracked_file_listed(&cwd, "README.md"));
+        let staged = listed_changes(&cwd, &paths, |f| f.index_status.is_some()).unwrap();
+        assert_eq!(staged[0].index_status.as_deref(), Some("D"));
+        stage_blocking(&cwd, &paths).unwrap();
+        assert!(status_entries(&cwd).unwrap().is_empty());
+    }
+
+    #[test]
+    fn folded_summary_keeps_only_small_directory_paths() {
+        let sb = Sandbox::new("fold-memory");
+        let repo = sb.repo("repo");
+        fill(&repo.join("out"), 150);
+        let dirs = vec!["out/".to_owned()];
+        let buckets = directory_buckets(&s(&repo), &dirs, true).unwrap();
+        assert!(buckets["out/"].files.len() <= UNTRACKED_FOLD_MIN);
+        assert_eq!(folded_of(&git_diff_summary_blocking(&s(&repo)).unwrap().files), vec![("out/".to_owned(), 150)]);
+    }
+
+    #[test]
+    fn branch_management_refuses_dirty_switch_and_unmerged_delete() {
+        let sb = Sandbox::new("branch-actions");
+        let repo = sb.repo("repo");
+        let root = s(&repo);
+        let run = |action, branch, name| branches::apply(&root, action, branch, name);
+        run("create", "main", "feat/test").unwrap();
+        run("rename", "feat/test", "topic").unwrap();
+        assert!(branches::list(&root).unwrap().iter().any(|b| b.name == "topic"));
+        std::fs::write(repo.join("new.txt"), "untracked").unwrap();
+        assert_eq!(run("switch", "topic", "").unwrap_err(), "git/branch_dirty");
+        assert_eq!(run("pull", "main", "").unwrap_err(), "git/branch_dirty");
+        std::fs::remove_file(repo.join("new.txt")).unwrap();
+        run("switch", "topic", "").unwrap();
+        std::fs::write(repo.join("README.md"), "version\n").unwrap();
+        sb.commit(&repo, "topic");
+        run("switch", "main", "").unwrap();
+        assert!(run("delete", "topic", "").is_err());
+        assert!(run("switch", "--detach", "").is_err());
+        assert!(run("create", "main", "../bad").is_err());
+        assert_eq!(sb.out(&repo, &["branch", "--show-current"]), "main");
+    }
+
+    #[test]
+    fn branch_management_tracks_remote_and_refuses_diverged_pull() {
+        let sb = Sandbox::new("branch-track");
+        let origin = sb.repo("remote");
+        sb.git(&origin, &["branch", "topic"]);
+        sb.git(&sb.0, &["clone", "-q", &s(&origin), "local"]);
+        let local = sb.0.join("local");
+        let cwd = s(&local);
+        branches::apply(&cwd, "track", "origin/topic", "work").unwrap();
+        assert_eq!(sb.out(&local, &["branch", "--show-current"]), "work");
+        assert_eq!(sb.out(&local, &["rev-parse", "--abbrev-ref", "@{upstream}"]), "origin/topic");
+        sb.git(&origin, &["switch", "topic"]);
+        std::fs::write(origin.join("remote.txt"), "remote\n").unwrap();
+        sb.commit(&origin, "remote");
+        std::fs::write(local.join("local.txt"), "local\n").unwrap();
+        sb.commit(&local, "local");
+        let head = sb.out(&local, &["rev-parse", "HEAD"]);
+        assert_eq!(branches::apply(&cwd, "pull", "work", "").unwrap_err(), "git/not_fast_forward");
+        assert_eq!(sb.out(&local, &["rev-parse", "HEAD"]), head);
+        assert!(local.join("local.txt").exists() && !local.join("remote.txt").exists());
+    }
+
+    #[test]
+    fn branch_pull_fast_forwards_from_tracked_branch() {
+        let sb = Sandbox::new("branch-pull");
+        let origin = sb.repo("remote");
+        sb.git(&sb.0, &["clone", "-q", &s(&origin), "local"]);
+        let local = sb.0.join("local");
+        std::fs::write(origin.join("README.md"), "next\n").unwrap();
+        sb.commit(&origin, "advance");
+        // 同仓库其他 Git 客户端也会使用 FETCH_HEAD。拉取不应读写它。
+        let fetch_head = local.join(".git/FETCH_HEAD");
+        std::fs::write(&fetch_head, "preserved").unwrap();
+        branches::apply(&s(&local), "pull", "main", "").unwrap();
+        assert_eq!(std::fs::read_to_string(&fetch_head).unwrap(), "preserved");
+        assert_eq!(std::fs::read_to_string(local.join("README.md")).unwrap().trim(), "next");
+    }
+
+    #[test]
+    fn commit_browser_blame_pages_keep_the_same_revision() {
+        let sb = Sandbox::new("blame-paging");
+        assert!(history::page(&s(&sb.0), None, 0, None).is_err());
+        let repo = sb.repo("repo");
+        let cwd = s(&repo);
+        let path = repo.join("long.txt");
+        std::fs::write(&path, "one\n".repeat(210)).unwrap();
+        sb.commit(&repo, "long");
+        let first = history::blame(&cwd, "long.txt", None, 0).unwrap();
+        assert_eq!(first.lines.len(), 201);
+        std::fs::write(&path, "two\n").unwrap();
+        sb.commit(&repo, "rewrite");
+        let next = history::blame(&cwd, "long.txt", Some(&first.revision), 200).unwrap();
+        assert_eq!(next.lines.len(), 10);
+        assert_eq!(next.lines[0].text, "one");
+    }
+
+    #[test]
+    fn commit_browser_filters_file_and_blames_committed_lines() {
+        let sb = Sandbox::new("blame");
+        let repo = sb.repo("repo");
+        let cwd = s(&repo);
+        std::fs::write(repo.join("other.txt"), "other\n").unwrap();
+        sb.commit(&repo, "other");
+        std::fs::write(repo.join("README.md"), "hi\nsecond\n").unwrap();
+        sb.commit(&repo, "second");
+        let entries = history::page(&cwd, None, 0, Some("README.md")).unwrap();
+        assert_eq!(entries.len(), 2);
+        std::fs::write(repo.join("README.md"), "dirty\n").unwrap();
+        let lines = history::blame(&cwd, "README.md", None, 0).unwrap().lines;
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].oid, entries[1].oid);
+        assert_eq!(lines[1].text, "second");
+        assert_eq!(lines[1].author, "t");
+    }
+
+    #[test]
+    fn commit_browser_reads_immutable_changes_including_first_commit() {
+        let sb = Sandbox::new("history");
+        sb.git(&sb.0, &["init", "-q", "-b", "main"]);
+        let cwd = s(&sb.0);
+        assert!(history::page(&cwd, None, 0, None).unwrap().is_empty());
+        let path = "[id] 中文.txt";
+        std::fs::write(sb.0.join(path), "first\n").unwrap();
+        sb.commit(&sb.0, "初始版本");
+        std::fs::write(sb.0.join(path), "second\n").unwrap();
+        sb.commit(&sb.0, "修改");
+        std::fs::write(sb.0.join(path), "dirty\n").unwrap();
+        let rows = history::page(&cwd, None, 0, None).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].subject, "初始版本");
+        assert_eq!(history::page(&cwd, Some(&rows[0].oid), 1, None).unwrap()[0].oid, rows[1].oid);
+        for (i, status, added) in [(0, "M", "+second"), (1, "A", "+first")] {
+            let files = history::files(&cwd, &rows[i].oid).unwrap();
+            assert_eq!(files[0].status, status);
+            assert_eq!(files[0].path, path);
+            let diff = history::diff(&cwd, &rows[i].oid, path).unwrap();
+            assert!(diff.diff.contains(added) && !diff.diff.contains("dirty"));
+        }
+        assert!(history::files(&cwd, "--output=bad").is_err());
+        assert!(history::diff(&cwd, &rows[0].oid, "../outside").is_err());
+    }
+
+    #[test]
+    fn scoped_diff_separates_index_from_worktree() {
+        let sb = Sandbox::new("scoped-diff");
+        let repo = sb.repo("repo");
+        let path = "README.md";
+        std::fs::write(repo.join(path), "staged\n").unwrap();
+        sb.git(&repo, &["add", "--", path]);
+        std::fs::write(repo.join(path), "unstaged\n").unwrap();
+        let read = |staged: bool| git_file_diff_blocking(&s(&repo), path, false, None, Some(staged)).unwrap().diff;
+        let staged = read(true);
+        assert!(staged.contains("+staged") && !staged.contains("unstaged"), "{staged}");
+        let work = read(false);
+        assert!(work.contains("-staged") && work.contains("+unstaged"), "{work}");
+    }
+
+    #[test]
+    fn scoped_diff_and_counts_before_first_commit() {
+        let sb = Sandbox::new("scoped-unborn");
+        sb.git(&sb.0, &["init", "-q"]);
+        std::fs::write(sb.0.join("first.txt"), "one\ntwo\n").unwrap();
+        sb.git(&sb.0, &["add", "first.txt"]);
+        let summary = git_diff_summary_blocking(&s(&sb.0)).unwrap();
+        assert_eq!(summary.files[0].additions, Some(2));
+        let diff = git_file_diff_blocking(&s(&sb.0), "first.txt", false, None, Some(true)).unwrap();
+        assert!(diff.diff.contains("+two"));
+    }
+
+    #[test]
+    fn scoped_diff_caps_formatted_untracked_lines() {
+        let sb = Sandbox::new("scoped-cap");
+        std::fs::write(sb.0.join("lines.txt"), "\n".repeat(MAX_DIFF_BYTES)).unwrap();
+        let diff = untracked_file_diff(&s(&sb.0), "lines.txt").unwrap();
+        assert!(diff.truncated);
+        assert!(diff.diff.len() <= MAX_DIFF_BYTES);
+    }
+
+    #[test]
     fn file_diff_treats_brackets_literally() {
         let sb = Sandbox::new("brackets");
         let repo = sb.repo("r");
@@ -2572,7 +2734,7 @@ mod tests {
         for dir in ["[id]", "i", "d"] {
             std::fs::write(repo.join("app").join(dir).join("page.tsx"), "b\n").unwrap();
         }
-        let diff = git_file_diff_blocking(&s(&repo), "app/[id]/page.tsx", false, None).unwrap().diff;
+        let diff = git_file_diff_blocking(&s(&repo), "app/[id]/page.tsx", false, None, None).unwrap().diff;
         assert_eq!(diff.matches("diff --git").count(), 1, "{diff}");
     }
 
@@ -2604,11 +2766,11 @@ mod tests {
         std::fs::write(repo.join("README.md"), "hi\nmore\n").unwrap();
         sb.commit(&repo, "edit");
         let base = repo_changes(&s(&repo), true).unwrap().base.unwrap();
-        let diff = git_file_diff_blocking(&s(&repo), "README.md", false, Some(&base)).unwrap();
+        let diff = git_file_diff_blocking(&s(&repo), "README.md", false, Some(&base), None).unwrap();
         assert!(diff.diff.contains("+more"), "{}", diff.diff);
         // 没 base 时这份改动已经提交，相对 HEAD 是空的。
-        assert!(git_file_diff_blocking(&s(&repo), "README.md", false, None).unwrap().diff.is_empty());
-        assert_eq!(git_file_diff_blocking(&s(&repo), "README.md", false, Some("--output=x")).unwrap_err(), "git/bad_base");
+        assert!(git_file_diff_blocking(&s(&repo), "README.md", false, None, None).unwrap().diff.is_empty());
+        assert_eq!(git_file_diff_blocking(&s(&repo), "README.md", false, Some("--output=x"), None).unwrap_err(), "git/bad_base");
     }
 
     // ─── 写操作 ───

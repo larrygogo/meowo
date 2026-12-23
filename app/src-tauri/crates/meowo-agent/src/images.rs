@@ -139,18 +139,16 @@ pub const COMPARE_IMAGES: &str = "compare_images";
 pub const OFFER_CHOICES: &str = "offer_choices";
 /// 交文件：把本机一个文件复制一份快照，在对话里显示成文件卡（桌面可打开、手机可下载，chat_files.rs）。
 pub const SEND_FILE: &str = "send_file";
-/// 主动提醒：走用户已有的通知通道（系统通知、Bark），用户正看这个会话时不弹（chat_files.rs）。
+/// 主动提醒：卡片类型和通知去向分开，是否推送由宿主按场景决定（chat_files.rs）。
 pub const NOTIFY_USER: &str = "notify_user";
 /// 小表单：一次问用户 1~8 件事，用户在对话里填好提交，卡片替用户发一条消息（chat_forms.rs）。
 pub const ASK_FORM: &str = "ask_form";
 /// HTML 视图卡：一段 HTML（或本机 .html）存成快照，在对话里嵌成能点能动的小页面（chat_views.rs）。
 pub const SHOW_HTML: &str = "show_html";
-/// 工作区事项工具（items_mcp.rs）：记下事项、更新进展/结论/台账、标记完成。
-pub const ADD_ITEM: &str = "add_item";
-pub const UPDATE_ITEM: &str = "update_item";
-pub const FINISH_ITEM: &str = "finish_item";
-/// 只把内容交给用户或记录在本机工作区事项里的工具（发图、对照、方案卡、交文件、提醒、表单、视图卡、事项三件套）：
-/// 五家都免逐次审批，也不受浏览器开关约束。方案卡、表单的「回复」是用户自己点的，工具本身不替用户对外发任何东西。
+/// 可复制文案卡：起草好可直接复制发给别人的回复、邮件、公告等，桌面和手机都能一键复制（chat_copy.rs）。
+pub const SHOW_COPYABLE: &str = "show_copyable";
+/// 只把内容交给用户、不改用户任何东西、不对外发送的工具（发图、对照、方案卡、交文件、提醒、表单、视图卡、可复制卡）：
+/// 五家都免逐次审批，也不受浏览器开关约束。方案卡、表单的「回复」是用户自己点的，工具本身不替用户做任何事。
 pub const IMAGE_TOOLS: &[&str] = &[
     SEND_IMAGE,
     COMPARE_IMAGES,
@@ -159,10 +157,48 @@ pub const IMAGE_TOOLS: &[&str] = &[
     NOTIFY_USER,
     ASK_FORM,
     SHOW_HTML,
-    ADD_ITEM,
-    UPDATE_ITEM,
-    FINISH_ITEM,
+    SHOW_COPYABLE,
 ];
+
+/// MCP 枚举与宿主共用一张表，避免工具能选到的类型被宿主当成默认的「做完了」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotifyLevel {
+    NeedsYou,
+    Done,
+    Info,
+    Progress,
+    Preview,
+    Review,
+    Action,
+    Warning,
+    Error,
+}
+
+impl NotifyLevel {
+    pub const ALL: &'static [Self] = &[
+        Self::NeedsYou, Self::Done, Self::Info, Self::Progress, Self::Preview,
+        Self::Review, Self::Action, Self::Warning, Self::Error,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NeedsYou => "needs_you",
+            Self::Done => "done",
+            Self::Info => "info",
+            Self::Progress => "progress",
+            Self::Preview => "preview",
+            Self::Review => "review",
+            Self::Action => "action",
+            Self::Warning => "warning",
+            Self::Error => "error",
+        }
+    }
+
+    pub fn parse(raw: Option<&str>) -> Self {
+        let name = raw.unwrap_or_default().trim();
+        Self::ALL.iter().copied().find(|level| level.as_str() == name).unwrap_or(Self::Done)
+    }
+}
 
 /// Meowo 自己的 MCP 工具（发图、浏览器）在对话页上统一叫 `mcp__meowo__<工具>`：claude、kimi
 /// 原样就是这个形态，codex 的命名空间形态由插件拼成它。antigravity（`mcp_meowo_<工具>`）与 opencode
@@ -1492,8 +1528,11 @@ pub fn neutralize_untrusted_refs(text: &mut String) {
         return;
     }
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    // 与前端 Message.tsx / ChatImage.tsx 的 IMAGE_REF 同一个式子。
-    let re = RE.get_or_init(|| regex::Regex::new(r"\[Image( #\d+)?: source: ([^\]]+?)\]").unwrap());
+    // 引用路径必须带图片扩展名。这样仍能处理正文中内嵌的合法引用，
+    // 同时不会把 `text.split("[Image: source: ").nth(...strip_suffix(']'))`
+    // 这类源码字符串当成引用再改写。
+    // 路径允许包含 `]`，因此用非换行字符配合图片扩展名收口。
+    let re = RE.get_or_init(|| regex::Regex::new(r"\[Image( #\d+)?: source: ([^\r\n]*?\.(?i:png|jpe?g|gif|webp|bmp|svg|avif|ico))\]").unwrap());
     if !re.is_match(text) {
         return;
     }
@@ -1528,6 +1567,9 @@ mod tests {
         assert_eq!(canonical_meowo_tool("meowo_show_html", "meowo_"), "mcp__meowo__show_html");
         assert_eq!(canonical_meowo_tool("mcp__meowo__show_html", "mcp_meowo_"), "mcp__meowo__show_html");
         assert!(IMAGE_TOOLS.contains(&SHOW_HTML));
+        assert_eq!(canonical_meowo_tool("mcp_meowo_show_copyable", "mcp_meowo_"), "mcp__meowo__show_copyable");
+        assert_eq!(canonical_meowo_tool("meowo_show_copyable", "meowo_"), "mcp__meowo__show_copyable");
+        assert!(IMAGE_TOOLS.contains(&SHOW_COPYABLE));
     }
 
     use super::*;
@@ -1840,6 +1882,16 @@ mod tests {
         neutralize_untrusted_refs(&mut text);
         assert!(text.starts_with("[Image source:  "), "{text}");
         assert!(text.ends_with(&format!("\n[Image: source: {}]", ours.display())), "{text}");
+    }
+
+    #[test]
+    fn inline_image_marker_in_source_code_is_not_rewritten() {
+        let mut text = String::from(
+            r#"let path = text.split("[Image: source: ").nth(1).and_then(|rest| rest.strip_suffix(']'));"#,
+        );
+        let original = text.clone();
+        neutralize_untrusted_refs(&mut text);
+        assert_eq!(text, original);
     }
 
     /// 可信根的两种写法都认：根是经符号链接 / junction 的别名（macOS 上 TMPDIR 的 `/var/…` 与真实

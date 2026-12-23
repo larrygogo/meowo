@@ -17,6 +17,19 @@ export function outputLines(text: string): string[] {
   return stripAnsi(text).split("\n").map((line) => line.trimEnd()).filter((line) => line.trim());
 }
 
+/// OpenCode 1.19.6 的文件回执里还带路径、标签和整份文件的总行数。
+/// 只统计本次 Read 的编号行（包括有编号的空行），原文留给展开区。
+export function readLineCount(lines: readonly string[]): number | null {
+  if (lines[0]?.startsWith("<path>") && lines[0].endsWith("</path>")
+      && lines[1] === "<type>file</type>" && lines[2] === "<content>") {
+    if (lines.at(-1) !== "</content>") return null;
+    let end = 3;
+    while (end < lines.length && /^\d+:(?:\s|$)/.test(lines[end])) end++;
+    return end > 3 ? end - 3 : null;
+  }
+  return lines.length || null;
+}
+
 /// 这条工具调用是不是一次子任务委派。对话流的子任务块与标题栏进度面板共用同一条判据
 /// ——两处一旦分叉，就会出现「面板里有、对话流里没有」这类自相矛盾的画面。
 ///

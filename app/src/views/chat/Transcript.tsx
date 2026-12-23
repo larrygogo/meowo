@@ -20,7 +20,7 @@ function dayLabel(date: Date, t: Dict): string {
 import { imageOnlyPaths, Message, MessageCopyButton, UserImageGroup } from "./Message";
 import { SubagentBlock } from "./SubagentBlock";
 import { ToolActivity } from "./ToolActivity";
-import { SentImageMessage } from "./ChatImage";
+import { renderReply } from "./richReplies";
 import { TurnChanges } from "./TurnChanges";
 import { ReplyFold, TurnFold } from "./TurnFold";
 import { processStepsOfChat } from "./toolSteps";
@@ -28,17 +28,10 @@ import { FoldScopeContext, foldScope } from "./foldMemory";
 import { isSubagentDelegation, type ToolResultItem } from "./shared";
 import { liveTurnStart, SessionAliveContext, TurnLiveContext, type TurnActivity } from "./toolState";
 import { markEntering, trackEntering, type EnterTrack } from "./enterMotion";
-import { isChoicesTool, isCompareTool, isFileTool, isFormTool, isImageMessage, isItemTool, isNotifyTool, isPlanNote, isViewTool } from "./imageTools";
-import { ItemEventLine } from "../../features/items/ItemEventLine";
+import { isImageMessage, isPlanNote } from "./imageTools";
 import { PlanNote } from "./PlanPanel";
-import { ViewMessage } from "./ViewCard";
-import { FileMessage, NotifyMessage } from "./FileCard";
-import { ChoiceMessage, parseChoicesReceipt } from "./ChoiceCard";
-import { FormMessage, parseFormReceipt } from "./FormCard";
-import { looksLikeCardReply, parseFormAnswer, type FormCardText } from "./formReply";
-import { parseChoiceAnswer, type ChoiceCardText } from "./choiceReply";
-import { CompareMessage } from "./CompareCard";
-import { AskMessage, deliveredKind, isAskTool, sortDeliverables, ASK_TOOL, type DeliverableKind } from "./turnOutputs";
+export { choiceFollowUps, formFollowUps } from "./richReplies";
+import { AskMessage, deliveredKind, isAskTool, isNativeAskTool, sortDeliverables, type DeliverableKind } from "./turnOutputs";
 
 type SubagentOutcomeInfo = NonNullable<ToolResultItem["subagent"]>;
 
@@ -286,8 +279,8 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
     }
     // agent 发来的图（ToolKind::Image）是说给人看的内容，不是工作过程：和正文一样排在过程块外面，
     // 回合折叠、过程块收起都不会把它藏起来。它的回执仍按调用配对（results），不单独成行。
-    // AskUserQuestion 同理：问了什么、你答了什么是对话的一部分，画成提问回执，不当一行工具收进过程。
-    const inBody = (entry: ToolUseItem) => isImageMessage(entry) || isPlanNote(entry) || entry.name === ASK_TOOL;
+    // Ask 同理（ToolKind::Ask 或历史 AskUserQuestion）：问了什么、你答了什么是对话的一部分，画成提问回执，不当一行工具收进过程。
+    const inBody = (entry: ToolUseItem) => isImageMessage(entry) || isPlanNote(entry) || isNativeAskTool(entry);
     const processItems = turnItems.filter((entry): entry is Extract<ChatItem, { type: "reasoning" | "reasoning_delta" | "tool_use" | "tool_result" }> =>
       entry.type === "reasoning" || entry.type === "reasoning_delta" || entry.type === "tool_result"
       || (entry.type === "tool_use" && !inBody(entry)),
@@ -428,23 +421,6 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
     }
     // 正文之前的节点都是过程:回合级折叠从这里切开,之后的正文/改动/页脚留在外面。
     const bodyAt = record.nodes.length;
-    const choiceFollowUp = (entry: ChatItem) => {
-      const receipt = results.get(entry.id);
-      const parsed = receipt && !receipt.is_error ? parseChoicesReceipt(receipt.text) : null;
-      const card = parsed ? { question: parsed.question, labels: parsed.options.map((option) => option.label) } : null;
-      const { texts, settled } = choiceFollowUps(items, items.indexOf(entry), card);
-      // 还没认出答案、也没遇到用户自己打的话：答案可能还在路上（或同一轮别的卡先答了），这块不复用缓存。
-      if (!settled) record.awaitsReply = true;
-      return texts;
-    };
-    const formFollowUp = (entry: ChatItem) => {
-      const receipt = results.get(entry.id);
-      const parsed = receipt && !receipt.is_error ? parseFormReceipt(receipt.text) : null;
-      const card = parsed ? { title: parsed.title, fields: parsed.fields.map((field) => ({ label: field.label, type: field.type })) } : null;
-      const { texts, settled } = formFollowUps(items, items.indexOf(entry), card);
-      if (!settled) record.awaitsReply = true;
-      return texts;
-    };
     for (const entry of bodyItems) {
       // 出错卡只有在它就是时间线末尾时才给「继续」（后面已有新内容的旧错误不必再续）。
       const latest = entry.type === "turn_error" && next >= items.length && entry === bodyItems[bodyItems.length - 1];
@@ -461,23 +437,11 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
         // 发图、对照的「正在发送」「已中断」取决于这一段的活动态，与工具行同一个来源。
         record.nodes.push(
           <TurnLiveContext.Provider key={entry.id} value={blockActivity}>
-            {isChoicesTool(entry)
-              ? <ChoiceMessage item={entry} result={results.get(entry.id)} followUps={choiceFollowUp(entry)} sessionId={sessionId} />
-              : isFormTool(entry)
-              ? <FormMessage item={entry} result={results.get(entry.id)} followUps={formFollowUp(entry)} sessionId={sessionId} />
-              : isCompareTool(entry)
-              ? <CompareMessage item={entry} result={results.get(entry.id)} />
-              : isFileTool(entry)
-              ? <FileMessage item={entry} result={results.get(entry.id)} />
-              : isNotifyTool(entry)
-              ? <NotifyMessage item={entry} result={results.get(entry.id)} />
-              : isViewTool(entry)
-              ? <ViewMessage item={entry} result={results.get(entry.id)} />
-              : isItemTool(entry)
-              ? <ItemEventLine item={entry} result={results.get(entry.id)} />
-              : entry.name === ASK_TOOL
+            {isNativeAskTool(entry)
               ? <AskMessage item={entry} result={results.get(entry.id)} />
-              : <SentImageMessage item={entry} result={results.get(entry.id)} />}
+              : renderReply(entry, results.get(entry.id), {
+                  items, sessionId, onPending: () => { record.awaitsReply = true; },
+                })}
           </TurnLiveContext.Provider>,
         );
         continue;
@@ -601,30 +565,3 @@ export const Transcript = memo(function Transcript({ sessionId, items, activity 
     </SessionAliveContext.Provider>
   );
 });
-
-/** 方案卡之后的用户消息：一条条收，收到这张卡自己的答案、或一条不像方案卡回复的（用户自己打的话）为止，
- *  那一条也收进来。同一轮有几张卡时，别的卡的回复排在前面也不会挡住这张卡的答案（ChoiceCard 往后逐条认）。
- *  settled：已经有了定论（认出答案或用户打了字），这一段可以进缓存；连续几轮都只点卡时不会一直收下去
- *  （做空第三轮）。card 为空（回执还没到或坏了）时只看「像不像回复」。 */
-export function choiceFollowUps(items: readonly ChatItem[], index: number, card: ChoiceCardText | null = null): { texts: string[]; settled: boolean } {
-  const texts: string[] = [];
-  for (let i = index + 1; i < items.length; i += 1) {
-    const entry = items[i];
-    if (entry.type !== "user_text") continue;
-    texts.push(entry.text);
-    if ((card && parseChoiceAnswer(entry.text, card)) || !looksLikeCardReply(entry.text)) return { texts, settled: true };
-  }
-  return { texts, settled: false };
-}
-
-/** 表单之后的用户消息：同 choiceFollowUps，收到这张表单自己的答案、或一条用户自己打的话为止。 */
-export function formFollowUps(items: readonly ChatItem[], index: number, card: FormCardText | null = null): { texts: string[]; settled: boolean } {
-  const texts: string[] = [];
-  for (let i = index + 1; i < items.length; i += 1) {
-    const entry = items[i];
-    if (entry.type !== "user_text") continue;
-    texts.push(entry.text);
-    if ((card && parseFormAnswer(entry.text, card)) || !looksLikeCardReply(entry.text)) return { texts, settled: true };
-  }
-  return { texts, settled: false };
-}

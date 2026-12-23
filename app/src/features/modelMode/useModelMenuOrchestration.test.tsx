@@ -8,9 +8,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+vi.mock("../../confirm", () => ({ appConfirm: vi.fn() }));
 
 import type { AgentDescriptor, ChatHistory, ChatUi } from "../../api";
+import { appConfirm } from "../../confirm";
 import { zh } from "../../i18n/zh";
+import { descriptors } from "../../test/agents";
 import type { TerminalAttention, TerminalAttentionOption } from "../../terminalAttention";
 import { useSessionScope } from "../../views/chat/sessionScope";
 import {
@@ -35,7 +38,7 @@ const option = (label: string, input: string): TerminalAttentionOption => ({ lab
 /** 跑掉排着的微任务（sendText、清单读取的 then）。 */
 const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
 
-function setup(chatUi: ChatUi) {
+function setup(chatUi: ChatUi, agents: AgentDescriptor[] = [], chatPage = false, saveBeforeSwitch?: () => Promise<boolean>) {
   const calls = {
     sendText: vi.fn(async (_content: string) => true),
     setSendError: vi.fn(),
@@ -55,7 +58,7 @@ function setup(chatUi: ChatUi) {
       learnModelLabelsRef: refs.learnModelLabelsRef,
     });
     const data = useModelModeData({
-      sessionId: SESSION, history, chatUi, provider: "kimi", agentsForOptions: [] as AgentDescriptor[], currentAgentDescriptor: null,
+      sessionId: SESSION, chatPage, history, chatUi, provider: "kimi", agentsForOptions: agents, currentAgentDescriptor: agents.find((a) => a.id === "kimi") ?? null,
       permissionOption: null, menuWatchUntil: menus.menuWatchUntil, setUnreachableModes: menus.setUnreachableModes, beforePlanRef: menus.beforePlanRef,
     });
     const [monitorNeeded, setTerminalMonitorNeeded] = useState(false);
@@ -65,8 +68,8 @@ function setup(chatUi: ChatUi) {
     const toneRef = useRef<string | null>("idle");
     const retryRef = useRef<(() => void | Promise<void>) | null>(null);
     const menu = useModelMenuOrchestration({
-      t: zh, sessionId: SESSION, history, chatUi, provider: "kimi", chatPage: false, tone: "idle", toneRef, sending: false,
-      isCurrentOperation: () => true, setSendError: calls.setSendError, retryRef, setTerminalMonitorNeeded,
+      t: zh, sessionId: SESSION, history, chatUi, provider: "kimi", chatPage, tone: "idle", toneRef, sending: false,
+      saveBeforeSwitch, isCurrentOperation: () => true, setSendError: calls.setSendError, retryRef, setTerminalMonitorNeeded,
       sendText: calls.sendText, terminalAttentionRef, setTerminalAttention, sessionSettings: { request: calls.request },
       startProviderCopy: calls.startProviderCopy, selectModel: calls.selectModel, selectEffort: calls.selectEffort,
       chooseTerminalOption: calls.chooseTerminalOption, refs, menus, probe, data,
@@ -87,7 +90,88 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+describe("对话里换账号", () => {
+  const from = { id: null, relay: false };
+  const source = { id: "work", relay: true };
+  const choice = { provider: "kimi", account: "API · 团队", from, source, model: "k3", label: "K3", models: [] };
+  const requests = () => invoke.mock.calls.filter(([cmd]) => cmd === "switch_session_source");
+
+  it.each([false, true])("远程=%s：确认后才切，忙碌和取消都不切，失败说明原因，全程不另开会话", async (remote) => {
+    vi.stubGlobal("__MEOWO_REMOTE__", remote);
+    const { result, calls } = setup(MENU_UI, descriptors(["kimi"]), true);
+    await flush();
+    const pick = result.current.menu.modelSelect.switcher!.pick;
+    vi.mocked(appConfirm).mockReset().mockResolvedValueOnce(false).mockResolvedValue(true);
+    await act(async () => { await pick(choice); });
+    expect(appConfirm).toHaveBeenCalledWith(expect.stringContaining("团队"), expect.anything());
+    expect(requests()).toHaveLength(0);
+    result.current.toneRef.current = "running";
+    await act(async () => { await pick(choice); });
+    expect(requests()).toHaveLength(0);
+    expect(calls.setSendError).toHaveBeenLastCalledWith(zh.chat.modelSourceBusy);
+    result.current.toneRef.current = "idle";
+    await act(async () => { await pick(choice); });
+    expect(requests()).toEqual([["switch_session_source", { sessionId: SESSION, provider: "kimi", from, source, model: "k3" }]]);
+    invoke.mockRejectedValueOnce("settings/source_restored");
+    await act(async () => { await pick(choice); });
+    expect(calls.setSendError).toHaveBeenLastCalledWith(expect.stringContaining("已恢复原账号"));
+    expect(calls.startProviderCopy).not.toHaveBeenCalled();
+    expect(calls.request).not.toHaveBeenCalled();
+  });
+
+  it("草稿没有保存好时留在原账号", async () => {
+    const { result, calls } = setup(MENU_UI, descriptors(["kimi"]), true, async () => false);
+    await flush();
+    vi.mocked(appConfirm).mockReset().mockResolvedValue(true);
+    await act(async () => { await result.current.menu.modelSelect.switcher!.pick(choice); });
+    expect(requests()).toHaveLength(0);
+    expect(calls.setSendError).toHaveBeenLastCalledWith(zh.chat.saveDraftFailed);
+  });
+
+  it("终端会话不给换账号的入口", async () => {
+    const { result } = setup(MENU_UI, descriptors(["kimi"]), false);
+    await flush();
+    expect(result.current.menu.modelSelect.switcher).toBeUndefined();
+  });
+
+  it.each([false, true])("远程=%s：选别的 Agent 是在原对话里换，不复制到新会话", async (remote) => {
+    vi.stubGlobal("__MEOWO_REMOTE__", remote);
+    const agents = descriptors(["kimi", "codex"]);
+    const { result, calls } = setup(MENU_UI, agents, true);
+    await flush();
+    vi.mocked(appConfirm).mockReset().mockResolvedValue(true);
+    const engine = () => invoke.mock.calls.filter(([cmd]) => cmd === "switch_session_engine").map(([, args]) => args);
+    await act(async () => { await result.current.menu.modelSelect.switcher!.pick({ ...choice, provider: "codex", from: undefined, model: "gpt" }); });
+    expect(engine()).toEqual([{ sessionId: SESSION, from: "kimi", provider: "codex", source, model: "gpt" }]);
+    // 收藏和模型市场里只有「默认模型」：交给后端用那家当前的账号。
+    await act(async () => { result.current.menu.onModelPick("provider:codex"); });
+    expect(engine()[1]).toEqual({ sessionId: SESSION, from: "kimi", provider: "codex", source: null, model: null });
+    expect(calls.startProviderCopy).not.toHaveBeenCalled();
+  });
+
+  it("终端会话换 Agent 仍复制到新会话", async () => {
+    const agents = descriptors(["kimi", "codex"]);
+    const { result, calls } = setup(MENU_UI, agents, false);
+    await flush();
+    await act(async () => { result.current.menu.onModelPick("provider:codex"); });
+    expect(calls.startProviderCopy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])("手机不给只能复制的目标，不能通过默认模型绕过（对话=%s）", async (chat) => {
+    vi.stubGlobal("__MEOWO_REMOTE__", true);
+    const agents = descriptors(["kimi", "codex", "claude"]).map((agent) =>
+      agent.id === "claude" ? { ...agent, supports_chat_ui: false } : agent);
+    const { result, calls } = setup(MENU_UI, agents, chat);
+    await flush();
+    expect(result.current.menu.modelSelect.switchTargets.map((a) => a.id)).toEqual(chat ? ["codex"] : []);
+    await act(async () => { result.current.menu.onModelPick("provider:claude"); });
+    expect(calls.startProviderCopy).not.toHaveBeenCalled();
+    expect(invoke.mock.calls.some(([cmd]) => cmd === "switch_session_engine")).toBe(false);
+  });
 });
 
 describe("经 CLI 菜单选模型（菜单型 CLI）", () => {

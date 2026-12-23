@@ -1,6 +1,7 @@
 import { memo } from "react";
 import { SubagentBlock } from "../../chat/SubagentBlock";
 import { ToolActivity } from "../../chat/ToolActivity";
+import { AskMessage, isNativeAskTool } from "../../chat/turnOutputs";
 import { journalToolStep } from "../journalSteps";
 import type { RowProps } from "./registry";
 
@@ -17,6 +18,9 @@ export const ToolRow = memo(function ToolRow({ item, sessionId }: RowProps) {
     return <SubagentBlock sessionId={sessionId} item={call} outcome={result?.subagent ?? undefined}
       settled={!!result} finishedAt={result?.timestamp ?? null}
       conclusion={result?.subagent && result.subagent.running === 0 && !result.subagent.interrupted ? result.text : null} />;
+  }
+  if (isNativeAskTool(call)) {
+    return <AskMessage item={call} result={result} />;
   }
   return <ToolActivity item={call} result={result} />;
 });

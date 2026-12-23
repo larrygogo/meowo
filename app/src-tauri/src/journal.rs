@@ -54,7 +54,11 @@ impl Host {
         Ok(self.store.as_ref().expect("刚打开"))
     }
 
-    fn queue(&mut self, sid: i64, item_id: String, turn_id: Option<String>, body: JournalBody) {
+    fn queue(&mut self, sid: i64, item_id: String, turn_id: Option<String>, mut body: JournalBody) {
+        crate::mcp_receipts::upgrade_journal_body(sid, &mut body);
+        if let JournalBody::ToolCall { tool_kind: kind @ (ToolKind::Run | ToolKind::Agent), state, background, .. } = &body {
+            crate::acp::adapter::track_background(sid, &item_id, *kind, *background && *state == JournalToolState::Running);
+        }
         if let JournalBody::Turn { turn_id: id, state, .. } = &body {
             if *state == meowo_protocol::journal::JournalTurnState::Running {
                 self.open_turns.insert(sid, id.clone());
@@ -109,7 +113,7 @@ impl Host {
             }
         };
         let cursor = rows.last().map(|r| r.seq).unwrap_or(from);
-        Ok(Some(JournalBatch { session_id: sid, cursor, from, items: rows.iter().filter_map(to_item).collect(), reset: false, has_more: false }))
+        Ok(Some(JournalBatch { session_id: sid, cursor, from, items: rows.iter().filter_map(to_item).collect(), turns: Vec::new(), reset: false, has_more: false }))
     }
 
     fn flush_all(&mut self) -> Vec<JournalBatch> {
@@ -151,6 +155,20 @@ fn sanitize_image_refs(body: &mut JournalBody) {
     }
 }
 
+/// 旧版 OpenCode 仅保存了原始参数。读取时恢复详情，不改库里的记录。
+fn fill_legacy_opencode_tool(item_id: &str, body: &mut JournalBody) {
+    if !item_id.starts_with("oc:tool:") { return; }
+    let JournalBody::ToolCall { name, input: Some(input), detail: detail @ None, tool_kind, .. } = body else {
+        return;
+    };
+    let Ok(args) = serde_json::from_str(input) else { return };
+    let (kind, parsed) = meowo_agent::plugins::opencode::native_tool(name, &args);
+    if parsed.is_some() {
+        *tool_kind = kind;
+        *detail = parsed;
+    }
+}
+
 fn to_item(row: &JournalRow) -> Option<JournalItem> {
     // 读不懂的条目（更新版本写的新种类）跳过，不让整批失败；记一行，免得缺条目没人知道。
     let mut body = match serde_json::from_str(&row.body) {
@@ -162,6 +180,7 @@ fn to_item(row: &JournalRow) -> Option<JournalItem> {
     };
     sanitize_image_refs(&mut body);
     fill_legacy_subagent(&row.item_id, &mut body);
+    fill_legacy_opencode_tool(&row.item_id, &mut body);
     Some(JournalItem {
         id: row.item_id.clone(),
         ord: row.ord,
@@ -179,11 +198,17 @@ const IMPORT_PREFIX: &str = "import:";
 /// 记子任务定位之前写进库的派子代理工具卡：补出定位，宿主和界面照样只读定位字段。
 /// 导入条目按本模块的 id 格式认；适配器写的条目交给各家日志转换器认（[`crate::acp::legacy_subagent_locator`]）。
 fn fill_legacy_subagent(item_id: &str, body: &mut JournalBody) {
+    crate::acp::fill_legacy_subagent(item_id, body);
     let JournalBody::ToolCall { tool_kind: ToolKind::Agent, input, subagent: subagent @ None, .. } = body else { return };
     *subagent = match item_id.strip_prefix(IMPORT_PREFIX) {
         Some(raw) => Some(SubagentLocator { call_id: Some(raw.to_string()), threads: Vec::new() }),
         None => crate::acp::legacy_subagent_locator(item_id, input.as_deref()),
     };
+}
+
+/// 已缓存的 Tauri AppHandle（首次读写日志后即有；供不带 AppHandle 的命令异步补齐后台委派结局）。
+pub(crate) fn app_handle() -> Option<tauri::AppHandle> {
+    host().lock().ok()?.app.clone()
 }
 
 fn emit(app: &tauri::AppHandle, batches: Vec<JournalBatch>) {
@@ -201,6 +226,10 @@ pub(crate) fn put(app: &tauri::AppHandle, sid: i64, item_id: impl Into<String>, 
         }
         h.queue(sid, item_id.into(), turn_id.map(str::to_string), body);
     }
+    schedule_flush();
+}
+
+fn schedule_flush() {
     if !SCHEDULED.swap(true, Ordering::AcqRel) {
         std::thread::spawn(|| {
             std::thread::sleep(COALESCE);
@@ -269,12 +298,85 @@ pub(crate) fn snapshot(sid: i64) -> Result<JournalBatch, String> {
     let store = h.store()?;
     let cursor = store.cursor(sid).map_err(|e| e.to_string())?;
     let rows = store.all(sid).map_err(|e| e.to_string())?;
-    Ok(JournalBatch { session_id: sid, cursor, from: 0, items: rows.iter().filter_map(to_item).collect(), reset: true, has_more: false })
+    drop(h);
+    let mut items: Vec<_> = rows.iter().filter_map(to_item).collect();
+    crate::delegation::handover::recover(sid, &mut items);
+    Ok(JournalBatch { session_id: sid, cursor, from: 0, items, turns: Vec::new(), reset: true, has_more: false })
 }
 
 /// 长会话首开只取尾部这么多条，往上翻每次再取这么多（取自 Orca 的分页读取；条数同终端会话首读的
 /// FIRST_PAGE_ITEMS）。3000 条的会话整份读要 2.1 秒、JS 堆 56MB（6.14 基线）。
 pub(crate) const PAGE_ITEMS: usize = 200;
+
+/// 分页窗口内条目的回合行（`kind == "turn"`）被裁在更早一页时，把这些回合行补在 `turns` 里：
+/// 长回合超过 200 条时，用户消息与回合行都不在尾部页，前端拿不到回合状态与开始时刻，
+/// 每次切回会话都会退回本地 `Date.now()` 从 0 重新计时，运行条、子任务和回合尾卡也一起判错（2026-12-17）。
+fn missing_turns(
+    store: &JournalStore,
+    sid: i64,
+    items: &[JournalItem],
+    has_more: bool,
+    include_running: bool,
+) -> Result<Vec<JournalItem>, String> {
+    if !has_more {
+        return Ok(Vec::new());
+    }
+    let Some(min_ord) = items.first().map(|item| item.ord) else {
+        return Ok(Vec::new());
+    };
+    let present: std::collections::HashSet<&str> = items
+        .iter()
+        .filter_map(|item| match &item.body {
+            JournalBody::Turn { turn_id, .. } => Some(turn_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let wanted: std::collections::HashSet<&str> = items
+        .iter()
+        .filter_map(|item| item.turn_id.as_deref())
+        .filter(|tid| !present.contains(tid))
+        .collect();
+    if wanted.is_empty() && !include_running {
+        return Ok(Vec::new());
+    }
+    let rows = store.turns_before(sid, min_ord).map_err(|e| e.to_string())?;
+    let mut context: Vec<_> = rows
+        .iter()
+        .filter_map(to_item)
+        .filter(|item| match &item.body {
+            JournalBody::Turn { turn_id, state, .. } => {
+                wanted.contains(turn_id.as_str())
+                    || (include_running
+                        && *state == meowo_protocol::journal::JournalTurnState::Running
+                        && !present.contains(turn_id.as_str()))
+            }
+            _ => false,
+        })
+        .collect();
+    // turns 是不参与分页下沿计算的上下文。跨回合后台任务可能比窗口里最早一条还早，
+    // 切回会话时仍要在停靠栏显示。只按宿主记着的主键取，拒绝已结束或陈旧的状态。
+    if include_running {
+        for id in crate::acp::adapter::background_ids(sid) {
+            let Ok(row) = store.row(sid, &id) else { continue };
+            if row.ord >= min_ord {
+                continue;
+            }
+            let Some(item) = to_item(&row) else { continue };
+            if matches!(item.body, JournalBody::ToolCall { state: JournalToolState::Running, background: true, .. }) {
+                context.push(item);
+            }
+        }
+    }
+    Ok(context)
+}
+
+fn page_in(store: &JournalStore, sid: i64, before: Option<i64>, limit: usize) -> Result<JournalBatch, String> {
+    let cursor = store.cursor(sid).map_err(|e| e.to_string())?;
+    let (rows, has_more) = store.page(sid, before, limit).map_err(|e| e.to_string())?;
+    let items: Vec<JournalItem> = rows.iter().filter_map(to_item).collect();
+    let turns = missing_turns(store, sid, &items, has_more, before.is_none())?;
+    Ok(JournalBatch { session_id: sid, cursor, from: 0, items, turns, reset: before.is_none(), has_more })
+}
 
 /// 分页快照：`before` 为 None 是尾部一页（reset，界面以它为准）；否则是显示顺序在 `before` 之前的一页
 /// （不 reset，界面前插）。`has_more` 说明前面还有没有。
@@ -282,10 +384,10 @@ pub(crate) fn page(sid: i64, before: Option<i64>) -> Result<JournalBatch, String
     flush();
     let Ok(mut h) = host().lock() else { return Err("日志库被锁住".into()) };
     let store = h.store()?;
-    let cursor = store.cursor(sid).map_err(|e| e.to_string())?;
-    let (rows, has_more) = store.page(sid, before, PAGE_ITEMS).map_err(|e| e.to_string())?;
-    let items = rows.iter().filter_map(to_item).collect();
-    Ok(JournalBatch { session_id: sid, cursor, from: 0, items, reset: before.is_none(), has_more })
+    let mut batch = page_in(store, sid, before, PAGE_ITEMS)?;
+    drop(h);
+    crate::delegation::handover::recover(sid, &mut batch.items);
+    Ok(batch)
 }
 
 /// 从 `floor`（含）起的整份（界面已往上翻到这里，整份重发时不把翻出来的旧内容丢掉）。
@@ -295,7 +397,11 @@ pub(crate) fn from_ord(sid: i64, floor: i64) -> Result<JournalBatch, String> {
     let store = h.store()?;
     let cursor = store.cursor(sid).map_err(|e| e.to_string())?;
     let (rows, has_more) = store.from_ord(sid, floor).map_err(|e| e.to_string())?;
-    Ok(JournalBatch { session_id: sid, cursor, from: 0, items: rows.iter().filter_map(to_item).collect(), reset: true, has_more })
+    let mut items: Vec<JournalItem> = rows.iter().filter_map(to_item).collect();
+    let turns = missing_turns(store, sid, &items, has_more, true)?;
+    drop(h);
+    crate::delegation::handover::recover(sid, &mut items);
+    Ok(JournalBatch { session_id: sid, cursor, from: 0, items, turns, reset: true, has_more })
 }
 
 /// 用户说的第一句；日志里没有（老会话没导入过）就是 None。
@@ -312,7 +418,10 @@ pub(crate) fn since(sid: i64, cursor: i64) -> Result<JournalBatch, String> {
     let store = h.store()?;
     let now = store.cursor(sid).map_err(|e| e.to_string())?;
     let rows = store.since(sid, cursor).map_err(|e| e.to_string())?;
-    Ok(JournalBatch { session_id: sid, cursor: now, from: cursor, items: rows.iter().filter_map(to_item).collect(), reset: false, has_more: false })
+    drop(h);
+    let mut items: Vec<_> = rows.iter().filter_map(to_item).collect();
+    crate::delegation::handover::recover(sid, &mut items);
+    Ok(JournalBatch { session_id: sid, cursor: now, from: cursor, items, turns: Vec::new(), reset: false, has_more: false })
 }
 
 /// 这条会话的日志是否已经定了来源：从 CLI 会话文件导入过，或是对话模式新开的（[`mark_native`]）。
@@ -432,7 +541,7 @@ pub(crate) fn settle_orphan(app: &tauri::AppHandle, sid: i64) -> bool {
             }
         };
         let cursor = rows.last().map(|r| r.seq).unwrap_or(from);
-        JournalBatch { session_id: sid, cursor, from, items: rows.iter().filter_map(to_item).collect(), reset: false, has_more: false }
+        JournalBatch { session_id: sid, cursor, from, items: rows.iter().filter_map(to_item).collect(), turns: Vec::new(), reset: false, has_more: false }
     };
     emit(app, vec![batch]);
     true
@@ -470,50 +579,82 @@ pub(crate) struct DelegationEnd {
     pub text: String,
 }
 
-/// 记成「已中断」的子任务委派的调用 id。后台派出的子任务在 Meowo 重启时会被收成已中断（内存里等结局的表
-/// 随进程没了，启动收尾也只认「运行中」），但 Agent 进程没跟着退出，子任务照常跑完、完成通知照常写进会话文件
-/// （2026-12-09 实拍：22:56 派出，22:59:40 Meowo 重装重启，22:59:50 通知到达，对话里一直是已中断）。
-/// 这里列出这类条目，交给 `chat::reconcile_delegations` 去会话文件里找结局。
-pub(crate) fn stranded_delegations(sid: i64) -> Vec<String> {
-    let Ok(mut h) = host().lock() else { return Vec::new() };
-    let Ok(store) = h.store() else { return Vec::new() };
-    let Ok(rows) = store.all(sid) else { return Vec::new() };
-    rows.iter().filter_map(|row| stranded(row).map(|(call, _)| call)).collect()
+pub(crate) struct PendingDelegation {
+    pub item_id: String,
+    pub seq: i64,
+    pub locator: SubagentLocator,
+    pub running: bool,
 }
 
-/// 已中断、记着调用 id 的子任务委派：（调用 id, 条目正文）。
-fn stranded(row: &JournalRow) -> Option<(String, JournalBody)> {
+/// 回查期间同一条目可能已被新回执改写。只给原条目的原版本补结局。
+pub(crate) type RecoveredDelegations = HashMap<String, (i64, DelegationEnd)>;
+
+/// 记成「已中断」或仍在后台运行中的子任务委派。
+/// - Meowo 重启时后台子任务会被收成已中断，但 Agent 进程没退出，子任务照常跑完并把通知写进会话文件；
+/// - Antigravity 的 `invoke_subagent` 异步启动后在日志里标成 `Running + background`，结局同样落在会话库里。
+///
+/// 两种情况都交给 `chat::reconcile_delegations` 补齐结局。
+pub(crate) fn pending_delegations(sid: i64) -> Vec<PendingDelegation> {
+    let rows = {
+        let Ok(mut h) = host().lock() else { return Vec::new() };
+        let Ok(store) = h.store() else { return Vec::new() };
+        let Ok(rows) = store.all(sid) else { return Vec::new() };
+        rows
+    };
+    rows.into_iter().filter_map(|row| {
+        let (locator, body) = stranded(&row)?;
+        let running = matches!(body, JournalBody::ToolCall { state: JournalToolState::Running, .. });
+        Some(PendingDelegation { item_id: row.item_id, seq: row.seq, locator, running })
+    }).collect()
+}
+
+/// 与展开详情使用同一份定位。旧 Codex 日志只有子线程编号，不能要求必须有调用编号。
+fn stranded(row: &JournalRow) -> Option<(SubagentLocator, JournalBody)> {
     if row.kind != "tool_call" {
         return None;
     }
     let mut body: JournalBody = serde_json::from_str(&row.body).ok()?;
     fill_legacy_subagent(&row.item_id, &mut body);
-    let JournalBody::ToolCall { tool_kind: ToolKind::Agent, state: JournalToolState::Interrupted, subagent: Some(loc), .. } = &body else {
+    let JournalBody::ToolCall { tool_kind: ToolKind::Agent, state, background, subagent: Some(loc), .. } = &body else {
         return None;
     };
-    let call = loc.call_id.clone()?;
-    Some((call, body))
+    let pending = *state == JournalToolState::Interrupted || (*state == JournalToolState::Running && *background);
+    if !pending {
+        return None;
+    }
+    if loc.call_id.as_deref().is_none_or(str::is_empty) && loc.threads.is_empty() {
+        return None;
+    }
+    Some((loc.clone(), body))
 }
 
 /// 找到结局的已中断委派改成终态，结论换成通知里的原文。
-pub(crate) fn settle_delegations(app: &tauri::AppHandle, sid: i64, ends: &HashMap<String, DelegationEnd>) {
-    let rows = {
+pub(crate) fn settle_delegations(app: &tauri::AppHandle, sid: i64, ends: &RecoveredDelegations) {
+    {
         let Ok(mut h) = host().lock() else { return };
         let Ok(store) = h.store() else { return };
         let Ok(rows) = store.all(sid) else { return };
-        rows
-    };
-    for (item_id, turn_id, body) in delegation_writes(&rows, ends) {
-        put(app, sid, item_id, turn_id.as_deref(), body);
+        if h.app.is_none() {
+            h.app = Some(app.clone());
+        }
+        for (item_id, turn_id, body) in delegation_writes(&rows, ends) {
+            // 60ms 合并窗口里已有主链回执时，不能用较早的侧车结果覆盖它。
+            if !h.pending.get(&sid).is_some_and(|items| items.iter().any(|(id, _)| *id == item_id)) {
+                h.queue(sid, item_id, turn_id, body);
+            }
+        }
     }
+    schedule_flush();
 }
 
-fn delegation_writes(rows: &[JournalRow], ends: &HashMap<String, DelegationEnd>) -> Vec<(String, Option<String>, JournalBody)> {
+fn delegation_writes(rows: &[JournalRow], ends: &RecoveredDelegations) -> Vec<(String, Option<String>, JournalBody)> {
     let mut out = Vec::new();
     for row in rows {
-        let Some((call, mut body)) = stranded(row) else { continue };
-        let Some(end) = ends.get(&call) else { continue };
+        let Some((seq, end)) = ends.get(&row.item_id) else { continue };
+        if *seq != row.seq { continue; }
+        let Some((_, mut body)) = stranded(row) else { continue };
         if let JournalBody::ToolCall { state, output, background, .. } = &mut body {
+            if *state == end.state { continue; }
             *state = end.state;
             *background = false;
             if !end.text.is_empty() {
@@ -661,14 +802,18 @@ pub(crate) fn from_chat_items(items: &[ChatItem], fallback_at: i64) -> Vec<Impor
                     at(timestamp),
                 ));
             }
-            ChatItem::ToolResult { tool_use_id, text, is_error, exit_code, interrupted, .. } => {
+            ChatItem::ToolResult { tool_use_id, text, is_error, exit_code, interrupted, subagent, .. } => {
                 let Some(&i) = tool_use_id.as_ref().and_then(|t| tools.get(t)) else { continue };
                 if let JournalBody::ToolCall { output, state, exit_code: code, .. } = &mut out[i].2 {
                     *output = Some(text.clone()).filter(|t| !t.is_empty());
-                    *state = if *interrupted {
+                    // 一次性导入没有旧进程的订阅。仅有启动回执时沿用失联任务的中断语义，
+                    // 后面同一调用若还有结局回执，仍由它定稿。
+                    *state = if *interrupted || subagent.as_ref().is_some_and(|o| o.interrupted) {
                         JournalToolState::Interrupted
-                    } else if *is_error {
+                    } else if *is_error || subagent.as_ref().is_some_and(|o| o.failed > 0) {
                         JournalToolState::Failed
+                    } else if subagent.as_ref().is_some_and(|o| o.running > 0) {
+                        JournalToolState::Interrupted
                     } else {
                         JournalToolState::Completed
                     };
@@ -678,7 +823,7 @@ pub(crate) fn from_chat_items(items: &[ChatItem], fallback_at: i64) -> Vec<Impor
             ChatItem::Meta { id, timestamp, kind, .. } => {
                 let presentation = match kind.as_str() {
                     "compact" => "compaction",
-                    "interrupted" => "interrupted",
+                    "interrupted" | "delegated" | "reassigned" | "delegationFailed" | "delegationUnconfirmed" => kind.as_str(),
                     _ => continue,
                 };
                 out.push((
@@ -695,7 +840,12 @@ pub(crate) fn from_chat_items(items: &[ChatItem], fallback_at: i64) -> Vec<Impor
 }
 
 /// 一次工具调用在旧时间线里是两条：调用（ToolUse）和结果（ToolResult，跑完才有）。
-fn tool_items(out: &mut Vec<ChatItem>, item: &JournalItem, use_: (String, ToolKind, String, Option<ToolDetail>), result: Option<(String, JournalToolState, Option<i64>)>) {
+fn tool_items(
+    out: &mut Vec<ChatItem>,
+    item: &JournalItem,
+    use_: (String, ToolKind, String, Option<ToolDetail>),
+    result: Option<(String, JournalToolState, Option<i64>, bool)>,
+) {
     tool_items_with_plan(out, item, use_, result, None);
 }
 
@@ -703,7 +853,7 @@ fn tool_items_with_plan(
     out: &mut Vec<ChatItem>,
     item: &JournalItem,
     use_: (String, ToolKind, String, Option<ToolDetail>),
-    result: Option<(String, JournalToolState, Option<i64>)>,
+    result: Option<(String, JournalToolState, Option<i64>, bool)>,
     plan: Option<String>,
 ) {
     let timestamp = Some(ms_stamp(item.created_at));
@@ -720,7 +870,9 @@ fn tool_items_with_plan(
         plan,
     });
     // 后台子代理在跑时已经有启动回执（同前端 journal.ts、journalSteps.ts）：照样给回执，由 mark_delegation 记成在跑。
-    if let Some((text, state, exit_code)) = result.filter(|(text, state, _)| *state != JournalToolState::Running || (delegation && !text.is_empty())) {
+    if let Some((text, state, exit_code, _)) = result.filter(|(text, state, _, bg)| {
+        *state != JournalToolState::Running || (delegation && (*bg || !text.is_empty()))
+    }) {
         out.push(ChatItem::ToolResult {
             id: format!("{}:result", item.id),
             // 回执的时间是条目最后一次更新（跑完那一刻）：和调用同一时刻的话耗时恒为 0，工具行不显示耗时。
@@ -832,7 +984,7 @@ pub(crate) fn to_chat_items(items: &[JournalItem]) -> Vec<ChatItem> {
                     item,
                     // 修好之前写进库的 ACP 编辑详情是整份文件全文（一次 1.6MB），读出时剥成改动段。
                     (name.clone(), *tool_kind, title.clone(), detail.clone().map(crate::acp::acp_journal::slim_detail)),
-                    Some((output.clone().unwrap_or_default(), *state, *exit_code)),
+                    Some((output.clone().unwrap_or_default(), *state, *exit_code, *background)),
                 );
                 if *tool_kind == ToolKind::Agent {
                     mark_delegation(&mut out[from..], title, subagent.as_ref().map_or(1, SubagentLocator::count), *state);
@@ -845,18 +997,19 @@ pub(crate) fn to_chat_items(items: &[JournalItem]) -> Vec<ChatItem> {
                 let kind = if !files.is_empty() && files.iter().all(|f| f.op == "add") { ToolKind::Write } else { ToolKind::Edit };
                 let summary = files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>().join(", ");
                 let detail = (!files.is_empty()).then(|| ToolDetail::Patch { files: files.clone() });
-                tool_items(&mut out, item, ("apply_patch".into(), kind, summary, detail), Some((String::new(), *state, None)));
+                tool_items(&mut out, item, ("apply_patch".into(), kind, summary, detail), Some((String::new(), *state, None, false)));
             }
             JournalBody::Status { presentation, text, label } => match presentation.as_str() {
                 "compaction" => out.push(ChatItem::Meta { id, timestamp, kind: "compact".into(), compaction: None }),
-                "interrupted" => out.push(ChatItem::Meta { id, timestamp, kind: "interrupted".into(), compaction: None }),
+                "interrupted" | "delegated" | "reassigned" | "delegationFailed" | "delegationUnconfirmed" =>
+                    out.push(ChatItem::Meta { id, timestamp, kind: presentation.clone(), compaction: None }),
                 "error" => out.push(ChatItem::TurnError { id, timestamp, label: label.clone().unwrap_or_default(), text: text.clone() }),
                 // 计划：做成带计划正文的工具卡，底栏「计划」面板和 Claude/Kimi 的计划走同一个入口（latestPlan）。
                 "plan" => tool_items_with_plan(
                     &mut out,
                     item,
                     ("update_plan".into(), ToolKind::Other, plan_title(text), None),
-                    Some((String::new(), JournalToolState::Completed, None)),
+                    Some((String::new(), JournalToolState::Completed, None, false)),
                     Some(text.clone()),
                 ),
                 // 正在重试：分隔行，meta 只有 kind 一个字段，标签和原因编进去（同 handoff: 前缀的做法）。
@@ -888,6 +1041,50 @@ pub(crate) fn request_kind(body: &JournalBody) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_commands_follow_item_identity_and_host_lifetime() {
+        use crate::acp::adapter::{background_counts, bind, unbind, Kind};
+        let busy_shells = |id| background_counts(id).shells;
+        use JournalToolState::{Completed, Failed, Interrupted, Running};
+        let sid = -94539;
+        let mut host = Host::default();
+        let mut put = |id: &str, tool_kind, state, background| {
+            host.queue(sid, id.into(), None, JournalBody::ToolCall {
+                name: "shell".into(), tool_kind, detail: None, title: "cmd".into(), input: None,
+                output: None, state, exit_code: None, background, subagent: None,
+            });
+        };
+        bind(sid, Kind::Codex);
+        put("fg", ToolKind::Run, Running, false);
+        put("agent", ToolKind::Agent, Running, true);
+        assert_eq!(busy_shells(sid), 0);
+        for id in ["a", "a", "b", "c", "d"] {
+            put(id, ToolKind::Run, Running, true);
+        }
+        assert_eq!(busy_shells(sid), 4);
+        assert_eq!(busy_shells(sid - 1), 0);
+        for (id, state) in [("a", Completed), ("b", Failed), ("c", Interrupted)] {
+            put(id, ToolKind::Run, state, false);
+        }
+        unbind(sid, Kind::Claude);
+        assert_eq!(busy_shells(sid), 1);
+        unbind(sid, Kind::Codex);
+        put("late", ToolKind::Run, Running, true);
+        assert_eq!(busy_shells(sid), 0);
+        bind(sid, Kind::Codex);
+        assert_eq!(busy_shells(sid), 0);
+        unbind(sid, Kind::Codex);
+        bind(sid, Kind::KimiKap);
+        put("agent", ToolKind::Agent, Running, true);
+        put("agent", ToolKind::Agent, Running, true);
+        let counts = background_counts(sid);
+        assert!(counts.busy());
+        assert_eq!((counts.subagents, counts.shells), (1, 0));
+        put("agent", ToolKind::Agent, Completed, false);
+        assert!(!background_counts(sid).busy());
+        unbind(sid, Kind::KimiKap);
+    }
 
     /// 对话模式写进库的工具输出带着 CLI 另存截图的路径（2026-12-08 kimi-cu 截图实测，已写进库的旧条目
     /// 也是这样）：读出时这一行改成普通文字，前端不会拿它去加载；指向 Meowo 图片目录的引用行原样保留。
@@ -960,6 +1157,21 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_delegation_can_have_only_a_thread_id() {
+        let row = |threads: Vec<String>| JournalRow {
+            item_id: "codex:t:subagent-child".into(), ord: 1, seq: 5, kind: "tool_call".into(),
+            turn_id: Some("t".into()), created_at: 1, updated_at: 5,
+            body: serde_json::to_string(&JournalBody::ToolCall {
+                name: "spawn_agent".into(), tool_kind: ToolKind::Agent, detail: None,
+                title: "核对".into(), input: None, output: None, state: JournalToolState::Interrupted,
+                exit_code: None, background: false, subagent: Some(SubagentLocator { call_id: None, threads }),
+            }).unwrap(),
+        };
+        assert!(stranded(&row(vec!["child".into()])).is_some());
+        assert!(stranded(&row(vec![])).is_none());
+    }
+
+    #[test]
     fn stranded_delegation_takes_the_found_end() {
         let row = |id: &str, body: &JournalBody| JournalRow {
             item_id: id.into(), ord: 0, seq: 0, kind: kind_of(body).into(), turn_id: Some("t".into()),
@@ -975,9 +1187,10 @@ mod tests {
             row("claude:tool:b", &agent(JournalToolState::Completed, "b")),
             row("claude:tool:c", &agent(JournalToolState::Interrupted, "c")),
         ];
-        let ends: HashMap<String, DelegationEnd> = [
-            ("a".to_string(), DelegationEnd { state: JournalToolState::Completed, text: "完成".into() }),
-            ("b".to_string(), DelegationEnd { state: JournalToolState::Failed, text: "不该动".into() }),
+        let ends: RecoveredDelegations = [
+            ("claude:tool:a".to_string(), (0, DelegationEnd { state: JournalToolState::Completed, text: "完成".into() })),
+            ("claude:tool:b".to_string(), (0, DelegationEnd { state: JournalToolState::Failed, text: "不该动".into() })),
+            ("claude:tool:c".to_string(), (1, DelegationEnd { state: JournalToolState::Completed, text: "版本已变".into() })),
         ]
         .into();
         let writes = delegation_writes(&rows, &ends);
@@ -1041,6 +1254,18 @@ mod tests {
     }
 
     #[test]
+    fn delegation_handover_and_user_interrupt_survive_history_conversion() {
+        for kind in ["delegated", "reassigned", "delegationFailed", "delegationUnconfirmed", "interrupted"] {
+            let status = JournalItem {
+                id: "status".into(), ord: 2, seq: 3, created_at: 1, updated_at: 2, turn_id: Some("t".into()),
+                body: JournalBody::Status { text: String::new(), label: None, presentation: kind.into() },
+            };
+            let items = to_chat_items(&[status]);
+            assert!(matches!(items.as_slice(), [ChatItem::Meta { kind: shown, .. }] if shown == kind), "{kind}: {items:?}");
+        }
+    }
+
+    #[test]
     fn plan_and_retry_reach_the_timeline() {
         let item = |id: &str, body: JournalBody| JournalItem { id: id.into(), ord: 1, seq: 1, created_at: 0, updated_at: 0, turn_id: None, body };
         let out = to_chat_items(&[
@@ -1075,6 +1300,25 @@ mod tests {
         }
         let out = to_chat_items(&[bg]);
         assert!(matches!(&out[1], ChatItem::ToolResult { subagent: Some(o), .. } if o.running == 1 && o.completed == 0 && !o.interrupted));
+    }
+
+    #[test]
+    fn parity_old_opencode_tools_recover_only_from_their_own_input() {
+        let read = |id: &str, input: &str| {
+            let body = JournalBody::ToolCall {
+                name: "write".into(), tool_kind: ToolKind::Edit, detail: None, title: "a.txt".into(),
+                input: Some(input.into()), output: None, state: JournalToolState::Completed, exit_code: None,
+                background: false, subagent: None,
+            };
+            to_item(&JournalRow {
+                item_id: id.into(), ord: 0, seq: 0, kind: kind_of(&body).into(), turn_id: Some("t".into()),
+                body: serde_json::to_string(&body).unwrap(), created_at: 1, updated_at: 5,
+            }).unwrap().body
+        };
+        let input = r#"{"filePath":"a.txt","content":"hi"}"#;
+        assert!(matches!(read("oc:tool:t", input), JournalBody::ToolCall { tool_kind: ToolKind::Write, detail: Some(_), .. }));
+        assert!(matches!(read("other:t", input), JournalBody::ToolCall { tool_kind: ToolKind::Edit, detail: None, .. }));
+        assert!(matches!(read("oc:tool:t", "{bad"), JournalBody::ToolCall { detail: None, .. }));
     }
 
     /// 记子任务定位之前写进库的派子代理工具卡：读出时补上定位。导入条目按导入前缀认，
@@ -1118,6 +1362,15 @@ mod tests {
         let out = to_chat_items(&[item(JournalToolState::Running, true)]);
         assert_eq!(out.len(), 2);
         assert!(matches!(&out[1], ChatItem::ToolResult { subagent: Some(o), interrupted: false, is_error: false, .. } if o.running == 1));
+        let history = from_chat_items(&out, 0);
+        assert!(matches!(history[0].2, JournalBody::ToolCall {
+            state: JournalToolState::Interrupted, background: false, ..
+        }), "旧进程的后台启动回执不能算成功或挂到新进程上");
+        let mut finished = out;
+        finished.push(to_chat_items(&[item(JournalToolState::Completed, false)]).remove(1));
+        assert!(matches!(from_chat_items(&finished, 0)[0].2, JournalBody::ToolCall {
+            state: JournalToolState::Completed, background: false, ..
+        }));
         assert_eq!(to_chat_items(&[item(JournalToolState::Running, false)]).len(), 1, "流式输出中的命令不算后台");
         let out = to_chat_items(&[item(JournalToolState::Completed, false)]);
         assert!(matches!(&out[1], ChatItem::ToolResult { subagent: None, interrupted: false, .. }));
@@ -1167,5 +1420,69 @@ mod tests {
         assert!(matches!(&back[1], ChatItem::ToolUse { kind: ToolKind::Run, detail: Some(ToolDetail::Command { .. }), .. }));
         assert!(matches!(&back[2], ChatItem::ToolResult { is_error: true, exit_code: Some(1), .. }));
         assert!(matches!(&back[3], ChatItem::AssistantText { text, .. } if text == "好了"));
+    }
+
+    /// 长回合超过一页时，首屏尾部页的 `items` 里不含回合行，`turns` 必须补回该回合的回合行，
+    /// 并且 `items` 的起始 `ord` 保持分页下沿不变（不把回合行混进 items 破坏向上翻页）。
+    #[test]
+    fn live_background_is_pinned_across_long_pages_without_moving_the_floor() {
+        use crate::acp::adapter::{bind, unbind, Kind};
+        for (sid, kind) in [(-4021, Kind::Codex), (-4022, Kind::KimiKap)] {
+            bind(sid, kind);
+            let mut host = Host { store: Some(JournalStore::open_in_memory().unwrap()), ..Host::default() };
+            let command = |state, background| JournalBody::ToolCall {
+                name: "shell".into(), tool_kind: ToolKind::Run, detail: None, title: "cmd".into(),
+                input: None, output: None, state, exit_code: None, background, subagent: None,
+            };
+            host.queue(sid, "long".into(), Some("previous".into()), command(JournalToolState::Running, true));
+            for i in 0..=PAGE_ITEMS {
+                host.queue(sid, format!("n{i}"), Some("next".into()), command(JournalToolState::Completed, false));
+            }
+            host.flush_session(sid).unwrap();
+            let store = host.store().unwrap();
+            let first = page_in(store, sid, None, PAGE_ITEMS).unwrap();
+            assert_eq!(first.items.len(), PAGE_ITEMS);
+            assert_eq!(first.items[0].id, "n1");
+            assert_eq!(first.turns.iter().filter(|t| t.id == "long").count(), 1);
+            let earlier = page_in(store, sid, Some(first.items[0].ord), PAGE_ITEMS).unwrap();
+            assert_eq!(earlier.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["long", "n0"]);
+            assert!(earlier.turns.is_empty());
+            host.queue(sid, "long".into(), None, command(JournalToolState::Failed, false));
+            host.flush_session(sid).unwrap();
+            assert!(page_in(host.store().unwrap(), sid, None, PAGE_ITEMS).unwrap().turns.is_empty());
+            unbind(sid, kind);
+        }
+    }
+
+    #[test]
+    fn page_carries_cropped_turn_rows_without_shifting_floor() {
+        use meowo_protocol::journal::JournalTurnState;
+        let store = JournalStore::open_in_memory().unwrap();
+        let write = |id: &str, turn: &str, body: JournalBody, at: i64| JournalWrite {
+            item_id: id.into(),
+            kind: kind_of(&body).into(),
+            turn_id: Some(turn.into()),
+            body: serde_json::to_string(&body).unwrap(),
+            at,
+        };
+        store
+            .write(
+                7,
+                &[
+                    write("turn:t0", "t0", JournalBody::Turn { turn_id: "t0".into(), state: JournalTurnState::Completed, started_at: Some(100), completed_at: Some(200) }, 100),
+                    write("u0", "t0", JournalBody::Message { role: JournalRole::User, text: "旧".into(), state: Some(JournalItemState::Completed) }, 101),
+                    write("turn:t1", "t1", JournalBody::Turn { turn_id: "t1".into(), state: JournalTurnState::Running, started_at: Some(1000), completed_at: None }, 1000),
+                    write("u1", "t1", JournalBody::Message { role: JournalRole::User, text: "继续".into(), state: Some(JournalItemState::Completed) }, 1001),
+                    write("a1", "t1", JournalBody::Message { role: JournalRole::Assistant, text: "第一步".into(), state: Some(JournalItemState::Completed) }, 2000),
+                    write("a2", "t1", JournalBody::Message { role: JournalRole::Assistant, text: "第二步".into(), state: Some(JournalItemState::Completed) }, 3000),
+                ],
+            )
+            .unwrap();
+        let batch = page_in(&store, 7, None, 2).unwrap();
+        assert!(batch.has_more);
+        assert_eq!(batch.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["a1", "a2"]);
+        assert_eq!(batch.turns.len(), 1);
+        assert_eq!(batch.turns[0].id, "turn:t1");
+        assert!(matches!(batch.turns[0].body, JournalBody::Turn { state: JournalTurnState::Running, started_at: Some(1000), .. }));
     }
 }

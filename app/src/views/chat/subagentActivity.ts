@@ -32,7 +32,7 @@ export function useSubagentStep(sessionId: number, id: string): SubagentStepDto 
 }
 
 /// 把一次探测的结果记下来（停靠栏这一路和子任务面板那一路共用）。
-export function recordSubagentSteps(sessionId: number, probes: Record<string, SubagentProbeDto>) {
+export function recordSubagentSteps(sessionId: number, probes: Record<string, Pick<SubagentProbeDto, "activity">>) {
   const next = new Map<string, SubagentStepDto>();
   const prev = steps.get(sessionId);
   for (const [id, probe] of Object.entries(probes)) {
@@ -45,32 +45,48 @@ export function recordSubagentSteps(sessionId: number, probes: Record<string, Su
   publish(sessionId, next);
 }
 
+/** 只提交最新到达过的轮次。慢查询即使在面板关闭或转交停靠栏后才返回，也不能回写。 */
+export function watchSubagentProbes<T>(read: () => Promise<T>, apply: (value: T) => void, interval?: number) {
+  let active = true;
+  let started = 0;
+  let applied = 0;
+  const load = () => {
+    if (document.visibilityState === "hidden") return;
+    const seq = ++started;
+    void read().then((value) => {
+      if (!active || seq <= applied) return;
+      applied = seq;
+      apply(value);
+    }).catch(() => { /* 探测失败保留已有记录 */ });
+  };
+  load();
+  const timer = interval ? window.setInterval(load, interval) : undefined;
+  document.addEventListener("visibilitychange", load);
+  return () => {
+    active = false;
+    if (timer !== undefined) window.clearInterval(timer);
+    document.removeEventListener("visibilitychange", load);
+  };
+}
+
 /// 探测间隔：子任务一步通常几秒，3 秒够跟上又不至于频繁读盘。
 const PROBE_MS = 3_000;
 
 /// 停靠栏调用：有子任务在跑、窗口可见时，每 3 秒问一次侧车它们此刻在做什么。没有在跑的就停，并清空这一会话的记录。
 /// `paused`：子任务面板开着，由面板那一路探测并记录，这里不再重复问（记录保留）。
 export function useSubagentStepProbe(sessionId: number, runningIds: readonly string[], paused: boolean) {
-  const key = runningIds.join("|");
+  const key = JSON.stringify(runningIds);
   useEffect(() => {
-    const ids = key ? key.split("|") : [];
+    const ids: string[] = JSON.parse(key);
     if (ids.length === 0) {
       publish(sessionId, EMPTY);
       return;
     }
     if (paused) return;
-    let alive = true;
-    const tick = () => {
-      if (document.visibilityState === "hidden") return;
-      probeSubagentStates(sessionId, ids)
-        .then((probes) => { if (alive) recordSubagentSteps(sessionId, probes); })
-        .catch(() => { /* 查不到就不显示 */ });
-    };
-    tick();
-    const timer = window.setInterval(tick, PROBE_MS);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
+    return watchSubagentProbes(
+      () => probeSubagentStates(sessionId, ids),
+      (probes) => recordSubagentSteps(sessionId, probes),
+      PROBE_MS,
+    );
   }, [sessionId, key, paused]);
 }

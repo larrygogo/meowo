@@ -21,7 +21,8 @@ export function usePanelEsc(collapsed: boolean, onCollapse: () => void): Mutable
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest(".shell-term, .browser-pane-url")) return;
       if (document.querySelector(".chat-modal-overlay, .chat-lightbox, .chat-view.is-zoomed, .chat-sheet")) return;
-      if (document.querySelector('.chat-diff-panel [role="menu"]')) return;
+      // 对话链接的右键菜单挂在 body 下，Esc 应先关菜单，别顺带收起面板。
+      if (document.querySelector('.chat-diff-panel [role="menu"], .ctx-menu[role="menu"]')) return;
       event.stopPropagation();
       if (overrideRef.current) overrideRef.current();
       else onCollapse();

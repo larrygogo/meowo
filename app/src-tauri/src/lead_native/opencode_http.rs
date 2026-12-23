@@ -597,9 +597,8 @@ fn scoped(path: String, directory: &Option<String>) -> String {
     }
 }
 
-/// 沿 parentID 找到主会话（H3）。.owner 由 Lead 插件在 `tool.execute.after` 里按工具调用所在会话
-/// 记录——子代理（task 工具派出的子会话，1.19.5 Session schema 的 parentID 非空）改了 .lead 时
-/// 记下的就是子会话。答复若投进子会话，TUI 主视图看不到、主 agent 也不会接着干；所以一律投给
+/// 沿 parentID 找到主会话（H3）。新版 Lead 插件在认领时已解析父链，旧版 .owner 仍可能
+/// 记录执行工具的子会话。答复若投进子会话，TUI 主视图看不到、主 agent 也不会接着干；所以一律投给
 /// 最上层的主会话。父链断了（父会话被删）或成环就失败并说明，不猜。返回（主会话 id，主会话 info）。
 fn root_session(
     client: &Client,

@@ -250,8 +250,9 @@ impl Store {
     /// v35: （只在开发分支用过的回填，已作废；v36 的补列对 v35 库同样生效。）
     /// v36: sessions 加 origin_known 列（这条会话由认得 created_in_meowo 的版本写入，来源可信）。
     /// v37: 加 session_profile_history 表（会话换账号前在哪个账号、用到什么时候）。
-    /// v38: 加 items / item_sessions / item_ledger 表（工作区事项主线、主从会话关联、AI 进展台账）。
-    const USER_VERSION: i64 = 38;
+    /// v38: 加 session_bindings 表（一条对话先后用过的原生会话，对话里换引擎用）。
+    /// v39: 加 items / item_sessions / item_ledger 表（工作区事项主线、主从会话关联、AI 进展台账）。
+    const USER_VERSION: i64 = 39;
 
     /// 一次性建表 + 迁移 + 建索引，用 `PRAGMA user_version` 门控：已是最新版直接返回，
     /// 避免 statusline/hook 每次 open 都重跑 DDL 与注定失败的 ALTER（hot-path 浪费）。
@@ -266,6 +267,7 @@ impl Store {
         }
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(crate::managed::SCHEMA)?;
+        conn.execute_batch(crate::bindings::SCHEMA)?;
         if version == 29 {
             let tx = ImmediateTx::begin(conn)?;
             tx.conn.execute_batch(
@@ -557,7 +559,8 @@ impl Store {
         // 「等待你回复」通知对每个外来新会话空响一次（watch.rs 的 waiting_fingerprint）。
         tx.execute(
             "INSERT INTO sessions (project_id, cc_session_id, status, started_at, last_event_at, origin_known)
-             VALUES (?1, ?2, 'running', ?3, ?3, 1)
+             SELECT ?1, ?2, 'running', ?3, ?3, 1
+             WHERE NOT EXISTS (SELECT 1 FROM session_bindings WHERE native_id = ?2)
              ON CONFLICT(cc_session_id) DO UPDATE SET
                  status = CASE WHEN sessions.status = 'ended' THEN 'waiting' ELSE sessions.status END,
                  last_event_at = excluded.last_event_at,
@@ -1476,6 +1479,16 @@ impl Store {
         Ok(())
     }
 
+    /// 账号切换成功后只清理本次跳过的旧模型，保留重启期间另选的模型和其他设置。
+    pub fn clear_launch_model_if(&self, session_id: i64, model: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE sessions SET launch_args = json_remove(launch_args, '$.model')
+             WHERE id = ?1 AND json_valid(launch_args) AND json_extract(launch_args, '$.model') = ?2",
+            rusqlite::params![session_id, model],
+        )?;
+        Ok(())
+    }
+
     /// 读会话的启动选项选择 map（JSON 对象）。NULL/行不存在 → None。
     pub fn session_launch_args(&self, session_id: i64) -> Result<Option<String>, StoreError> {
         use rusqlite::OptionalExtension;
@@ -1500,22 +1513,37 @@ impl Store {
     /// 旧守卫（`last_event_at <= now`）会把整次收尾静默丢掉,而 end 是**唯一没有自愈**的
     /// 转换,丢一次卡片就永远活着。误杀方向有自愈:resume 复活走 revive_for_resume/
     /// revive_if_ended,新活动走 revive_if_ended_running。last_event_at 取 MAX 防时钟倒退。
-    /// 对话界面重新打开时换了新的原生会话 id（原会话没交换过回合、CLI 没存下来，只能新开）：
-    /// 同一行改指新 id，左侧仍是这一行。新 id 已被别的行占用时报错，不并行。
-    pub fn rebind_session_id(&self, session_id: i64, new_cc_session_id: &str) -> Result<(), StoreError> {
-        self.conn.execute(
-            "UPDATE sessions SET cc_session_id=?2 WHERE id=?1",
-            rusqlite::params![session_id, new_cc_session_id],
-        )?;
-        Ok(())
-    }
-
     pub fn end_session(&self, session_id: i64, now_ms: i64) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE sessions SET status = 'ended', pending_review = NULL, pid = NULL, \
                  ended_at = ?1, last_event_at = MAX(last_event_at, ?1) WHERE id = ?2",
             rusqlite::params![now_ms, session_id],
         )?;
+        Ok(())
+    }
+
+    /// 跨服务商分叉与未存盘的空会话重开都可能换原生 id。会话行与按原生 id 查的上下文一起换，
+    /// 否则换完会话仍在，底栏的用量却空了。新 id 已被占用时整笔回滚。
+    pub fn rebind_session_id(&self, session_id: i64, new_cc_session_id: &str) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        // 跨服务商分叉也会收到原线程迟到的上报，和换引擎一样保留其归属。它不再用于恢复。
+        self.reclaim_native(session_id, new_cc_session_id)?;
+        tx.execute(
+            "INSERT INTO session_bindings (native_id, session_id, provider, profile, launch_args, seen, left_at)
+             SELECT cc_session_id, id, COALESCE(provider, ?3), profile, launch_args, ?4, ?5
+             FROM sessions WHERE id=?1 AND cc_session_id<>?2",
+            rusqlite::params![session_id, new_cc_session_id, crate::models::DEFAULT_PROVIDER, i64::MIN, crate::now_ms()],
+        )?;
+        tx.execute(
+            "UPDATE session_context SET cc_session_id=?2 WHERE cc_session_id=(
+                 SELECT cc_session_id FROM sessions WHERE id=?1)",
+            rusqlite::params![session_id, new_cc_session_id],
+        )?;
+        tx.execute(
+            "UPDATE sessions SET cc_session_id=?2 WHERE id=?1",
+            rusqlite::params![session_id, new_cc_session_id],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -1785,6 +1813,7 @@ impl Store {
 
     /// 接续链成对写入的事务体（调用方持有事务）：set_session_lineage 与 supersede_session 共用。
     fn link_lineage_in_tx(&self, new_sid: i64, old_sid: i64) -> Result<(), StoreError> {
+        self.delegate_check_replacement(old_sid)?;
         let claimed = self.conn.execute(
             "UPDATE sessions SET superseded_by = ?1 \
              WHERE id = ?2 AND superseded_by IS NULL",
@@ -1820,6 +1849,18 @@ impl Store {
         new_sid: i64,
         now_ms: i64,
     ) -> Result<(), StoreError> {
+        self.supersede_session_with_args(old_sid, new_sid, now_ms, None)
+    }
+
+    /// 对话里的 /clear 会起新进程，切账号时启动参数可能已变。把实际生效的存档与接续链
+    /// 一起写入，避免旧账号的模型被复制回来。终端原进程换段仍沿用旧存档。
+    pub fn supersede_session_with_args(
+        &self,
+        old_sid: i64,
+        new_sid: i64,
+        now_ms: i64,
+        launch_args: Option<&str>,
+    ) -> Result<(), StoreError> {
         if new_sid == old_sid {
             return Err(StoreError::InvalidInput(
                 "接续链不允许自环（new_sid == old_sid）".into(),
@@ -1844,7 +1885,9 @@ impl Store {
                 .optional()?
                 .flatten())
         };
-        if let Some(old) = args(old_sid)? {
+        if let Some(launch_args) = launch_args {
+            self.set_session_launch_args(new_sid, launch_args)?;
+        } else if let Some(old) = args(old_sid)? {
             let new_cleared = args(new_sid)?.is_some_and(|json| has_cleared_marker(&json));
             let merged = match serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&old) {
                 Ok(mut map) => {
@@ -1964,6 +2007,26 @@ impl Store {
         now_ms: i64,
     ) -> Result<(), StoreError> {
         let tx = self.conn.unchecked_transaction()?;
+        Self::set_profile_in(&tx, session_id, profile, now_ms)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 会话里换账号：账号和启动选择在同一笔事务里写，恢复时不会读到新账号配旧模型。
+    pub fn set_session_source(&self, session_id: i64, profile: Option<&str>, launch_args: &str, now_ms: i64) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        Self::set_profile_in(&tx, session_id, profile, now_ms)?;
+        tx.execute("UPDATE sessions SET launch_args = ?1 WHERE id = ?2", rusqlite::params![launch_args, session_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn set_profile_in(
+        tx: &rusqlite::Transaction<'_>,
+        session_id: i64,
+        profile: Option<&str>,
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
         let row = tx.query_row(
             "SELECT profile, started_at FROM sessions WHERE id = ?1",
             [session_id],
@@ -1986,7 +2049,6 @@ impl Store {
             "UPDATE sessions SET profile = ?1 WHERE id = ?2",
             rusqlite::params![profile, session_id],
         )?;
-        tx.commit()?;
         Ok(())
     }
 
@@ -2468,12 +2530,52 @@ pub fn provisional_title(prompt: &str) -> String {
     truncate_chars(&sanitize_prompt(prompt), 60)
 }
 
-/// 清洗 prompt：剔除附件注入指令 + <system>…</system> 段 + 图片标记 + 折叠空白 + 去首尾空白。
+/// 清洗 prompt：剔除附件注入指令 + <system>…</system> 段 + 图片标记 + 末尾裸附件路径 + 折叠空白 + 去首尾空白。
 fn sanitize_prompt(s: &str) -> String {
-    strip_image_markers(&strip_system_segments(&strip_attachment_instruction(s)))
+    let step1 = strip_attachment_instruction(s);
+    let step2 = strip_system_segments(&step1);
+    let step3 = strip_image_markers(&step2);
+    strip_trailing_attachment_paths(&step3)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// 整行就是一个本地绝对路径（Windows 盘符或至少两段的 Unix 路径，与前端 Message.tsx 的 ABS_PATH 同口径）。
+fn is_standalone_abs_path(line: &str) -> bool {
+    let s = line.trim();
+    if s.is_empty() || s.ends_with(['/', '\\']) {
+        return false;
+    }
+    let bytes = s.as_bytes();
+    if bytes.len() >= 4
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+    {
+        return true;
+    }
+    if let Some(rest) = s.strip_prefix('/') {
+        if let Some((first, tail)) = rest.split_once('/') {
+            return !first.is_empty()
+                && !first.chars().any(char::is_whitespace)
+                && !tail.is_empty();
+        }
+    }
+    false
+}
+
+/// 对话窗发图/发文件按「正文 + 每行一个裸路径」拼接（PromptInput::to_plain_text，不含指令头）：
+/// 只剥末尾连续的整行绝对路径，不让 `%TEMP%\meowo-paste\…` 进临时标题和最近消息；正文里手写提到的路径保留。
+fn strip_trailing_attachment_paths(s: &str) -> String {
+    let mut lines: Vec<&str> = s.lines().collect();
+    while lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+    }
+    while lines.last().is_some_and(|l| is_standalone_abs_path(l)) {
+        lines.pop();
+    }
+    lines.join("\n")
 }
 
 /// meowo 自己的附件注入（promptWithAttachments → i18n attachmentInstruction，zh/en 两文）：
@@ -2861,6 +2963,17 @@ mod profile_rehome_tests {
         assert_eq!(store.rehome_profile_sessions("claude", "account").unwrap(), 0);
         assert!(store.profile_sessions_since("claude", "account", 0).unwrap().is_empty(), "历史里的旧账号改成了默认账号");
         assert_eq!(store.session_profile(b).unwrap().as_deref(), Some("account"), "别家同名账号不动");
+    }
+
+    #[test]
+    fn account_handoff_keeps_context_on_the_same_row() {
+        let store = Store::open_in_memory().unwrap();
+        let project = store.upsert_project_by_root("C:/root", "root", 100).unwrap();
+        let (sid, _) = store.start_session(project, "before", 100).unwrap();
+        store.set_session_context("before", Some(18), Some(1000), Some("demo"), 101).unwrap();
+        store.rebind_session_id(sid, "after").unwrap();
+        assert_eq!(store.session_context("after").unwrap().used_pct, Some(18));
+        assert_eq!(store.find_session_id_pub("after").unwrap(), Some(sid));
     }
 
     /// 按账号统计 token 用的会话清单：只要这一家、这个账号、窗口内有动静的。
@@ -3282,5 +3395,21 @@ mod session_context_noop_tests {
         );
         drop((writer, watcher));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod item_migration_tests {
+    use super::*;
+
+    #[test]
+    fn upgrade_from_v38_keeps_bindings_and_creates_items() {
+        let db = Store::open_in_memory().unwrap();
+        db.conn.execute_batch("DROP TABLE item_ledger; DROP TABLE item_sessions;
+            DROP TABLE items; PRAGMA user_version=38;").unwrap();
+        Store::init(&db.conn).unwrap();
+        for table in ["session_bindings", "items", "item_sessions", "item_ledger"] {
+            db.conn.prepare(&format!("SELECT 1 FROM {table}")).unwrap();
+        }
     }
 }

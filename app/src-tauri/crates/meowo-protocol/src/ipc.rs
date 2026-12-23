@@ -226,8 +226,20 @@ pub enum ToolKind {
     /// agent 主动发给用户的图（Meowo MCP 的 `send_image`）。对话页把它显示成一条图片消息，
     /// 不是收起的工具行：图片路径在回执的 `[Image: source: …]` 引用行里，说明在 detail 里。
     Image,
+    /// agent 向用户提问并等待作答（Claude `AskUserQuestion`、agy `ask_question`、qwen `ask_user_question`、
+    /// OpenCode `question` 等）。对话页把它画成提问回执，而不是折叠进工作过程的普通工具行。
+    Ask,
     #[default]
     Other,
+}
+
+/// 一道提问的题目与回答（[`ToolDetail::Ask`] 用）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+pub struct AskAnswerPair {
+    pub question: String,
+    pub answer: String,
 }
 
 /// 一次补丁里对单个文件的改动（codex 的 `apply_patch` 一次可以改多个文件）。
@@ -306,6 +318,14 @@ pub enum ToolDetail {
     Image {
         source: String,
         caption: Option<String>,
+    },
+    /// 向用户提问（[`ToolKind::Ask`]）：结构化题目列表，以及（若能从回执/宿主拿到）问答对。
+    /// 前端优先读这里的题目和问答，不再依赖 Claude 专属的 `AskUserQuestion` 名称和英文回执正则。
+    Ask {
+        questions: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        answers: Option<Vec<AskAnswerPair>>,
     },
 }
 
@@ -469,6 +489,27 @@ pub struct CompactionDetail {
     pub summary: Option<String>,
 }
 
+/// 对话协议收到回合中输入后的处理时机。宿主代排队时不填。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub enum ChatMidTurnDelivery {
+    CurrentTurn,
+    /// 立即交给 Agent，由它安排处理。
+    Agent,
+}
+
+/// 对话协议原位撤回的影响范围。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub enum ChatUndoScope {
+    Conversation,
+    Workspace,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
@@ -593,6 +634,10 @@ pub struct ChatModelDto {
     pub label: String,
     /// 这个模型可选的思考档（Claude 每个模型各报一份）。
     pub efforts: Vec<String>,
+    /// 切换模型时，原来的档位不适用就采用该模型声明的默认档。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub default_effort: Option<String>,
 }
 
 /// 已停用的「Meowo 托管」会话的对话页提示。
@@ -741,9 +786,21 @@ pub struct ChatHistoryDto {
     /// 对话会话回合进行中能直接收话（Claude、Codex、Kimi KAP、OpenCode HTTP）。false 的（通用 ACP）回合中发的话进宿主排队卡片。
     #[serde(default)]
     pub chat_mid_turn_input: bool,
+    /// 对话中直接发送时的处理方式，和终端的按键行为分开。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub chat_mid_turn_delivery: Option<ChatMidTurnDelivery>,
+    /// 宿主能在同一次调用中领取对话队列、交给适配器并结算，旧宿主由页面分步处理。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub chat_queue_dispatch: Option<bool>,
     /// 对话会话支持原位撤回上一轮（Kimi KAP `:undo`、OpenCode `/revert`、Codex `thread/rollback`）。
     #[serde(default)]
     pub chat_undo: bool,
+    /// 撤回是否可能改动工作区，供客户端在发起前确认。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub chat_undo_scope: Option<ChatUndoScope>,
     /// 对话会话支持中断/失败后原位继续上一轮（Kimi KAP `:continue`）。
     #[serde(default)]
     pub chat_continue: bool,
@@ -801,6 +858,14 @@ pub struct ChatHistoryDto {
     /// 向被接替的会话续话会让接续链分叉。
     #[cfg_attr(test, ts(type = "number | null"))]
     pub superseded_by: Option<i64>,
+    // 协调权限跟随整条会话，进程退出后仍不能分叉、改权限或切换终端。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub coordinator: Option<bool>,
+    // 手动新建委派也要遵守协调会话创建时的写入上限。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub coordinator_write: Option<bool>,
 }
 
 /// `copy_session_to_provider` 的返回：新会话的临时负 id（前端拿它走既有的 binding
@@ -1704,6 +1769,73 @@ pub struct GitFileDiffDto {
     pub diff: String,
     /// diff 文本超过上限被截断时为 true（前端据此显示截断提示）。
     pub truncated: bool,
+}
+
+/// 本地提交历史，保留完整对象名，避免短哈希冲突或翻页时漂移。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct GitHistoryEntryDto {
+    pub oid: String,
+    pub subject: String,
+    pub author: String,
+    pub date: String,
+}
+
+/// 翻页使用同一版文件，不能拿第一行的来源提交当成整份文件的版本。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct GitBlamePageDto {
+    pub revision: String,
+    pub lines: Vec<GitBlameLineDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct GitBlameLineDto {
+    pub oid: String,
+    pub author: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct GitBranchDto {
+    pub name: String,
+    pub current: bool,
+    pub upstream: String,
+    pub remote: bool,
+    pub occupied: bool,
+}
+
+/// 大文件分页只传每段的字节范围和校验值，不为每个打开的窗口常驻一份原文。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceTextPageDto {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub start: u64,
+    pub bytes: u32,
+    pub digest: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceTextIndexDto {
+    pub pages: Vec<WorkspaceTextPageDto>,
+    pub text: String,
+    pub gbk: bool,
+    pub revision: String,
 }
 
 /// 「文件」页签目录树的一个条目（list_dir_entries 的返回元素）。

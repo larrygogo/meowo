@@ -44,6 +44,15 @@ const teamSwitch = () => screen.findByRole<HTMLButtonElement>("switch", { name: 
 
 const gateRow = () => screen.queryByRole("switch", { name: `${zh.settings.keepAwakeGroup} · ${zh.settings.keepAwakeLeadGate}` });
 
+it("通用设置不要求先开启委派，不改动已有 Lead 开关", async () => {
+  api.leadWorkflowInstalled.mockResolvedValue(false);
+  render(<GeneralSection />);
+  await teamSwitch();
+  expect(screen.queryByRole("switch", { name: /会话委派/ })).toBeNull();
+  expect(api.setSettings).not.toHaveBeenCalled();
+  expect(api.setTeamWorkflow).not.toHaveBeenCalled();
+});
+
 describe("「防止电脑休眠」组：关卡那一行跟着 Lead 是否装着", () => {
   it("Claude Code 和其他 CLI 都没装 Lead：组里只有「有会话在运行时」一个子开关", async () => {
     api.leadWorkflowInstalled.mockResolvedValue(false);
@@ -71,11 +80,11 @@ describe("「防止电脑休眠」组：关卡那一行跟着 Lead 是否装着"
 });
 
 describe("网络代理在通用页最后", () => {
-  it("分组顺序：（首卡）→ 运行 → Lead 工作流 → 网络；网络代理不在首卡", async () => {
+  it("分组顺序：（首卡）→ 运行 → Lead 工作流 → 公共规则 → 网络；网络代理不在首卡", async () => {
     api.leadWorkflowInstalled.mockResolvedValue(false);
     const { container } = render(<GeneralSection />);
     const modeRow = (await screen.findByText(zh.proxy.mode)).closest(".row-card")!;
-    expect(Array.from(container.querySelectorAll(".sec-caption")).map((el) => el.textContent)).toEqual([zh.settings.runGroup, zh.settings.leadGroup, zh.settings.networkGroup]);
+    expect(Array.from(container.querySelectorAll(".sec-caption")).map((el) => el.textContent)).toEqual([zh.settings.runGroup, zh.settings.leadGroup, zh.settings.sharedRules.title, zh.settings.networkGroup]);
     const cards = Array.from(container.querySelectorAll(":scope > .row-card"));
     expect(cards.at(-1)).toBe(modeRow);
     expect(cards[0]!.textContent).toContain(zh.settings.autoUpdate);
@@ -89,6 +98,8 @@ describe("团队一行", () => {
     api.leadWorkflowInstalled.mockResolvedValue(false);
     render(<GeneralSection />);
     expect((await teamSwitch()).disabled).toBe(true);
+    expect(zh.settings.leadWorkflow).toContain("Claude Code");
+    expect(zh.settings.teamNeedsLead).toContain("Claude Code");
     expect(screen.getByText(zh.settings.teamNeedsLead)).toBeTruthy();
     expect(screen.getByText(zh.settings.teamDesc)).toBeTruthy();
   });

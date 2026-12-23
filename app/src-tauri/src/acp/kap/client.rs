@@ -80,15 +80,18 @@ pub(crate) struct KapHttp {
     agent: ureq::Agent,
     origin: String,
     token: String,
+    pub(super) env_model: Option<meowo_agent::RelayModel>,
 }
 
 impl KapHttp {
-    pub(crate) fn new(ep: &KapEndpoint) -> Self {
+    pub(super) fn new(ep: &KapEndpoint, env: &[(String, String)]) -> Self {
+        // 只连 127.0.0.1：显式不走代理，避免系统 HTTP(S)_PROXY 截走本机控制流量。
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(5))
             .timeout(HTTP_TIMEOUT)
+            .try_proxy_from_env(false)
             .build();
-        Self { agent, origin: ep.origin.clone(), token: ep.token.clone() }
+        Self { agent, origin: ep.origin.clone(), token: ep.token.clone(), env_model: env_model(env) }
     }
 
     pub(crate) fn get(&self, path: &str) -> Result<Value, KapError> {
@@ -157,6 +160,7 @@ impl KapHttp {
         let short = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_millis(500))
             .timeout(SHUTDOWN_TIMEOUT)
+            .try_proxy_from_env(false)
             .build();
         let url = format!("{}/api/v1/shutdown", self.origin);
         let _ = short
@@ -203,8 +207,45 @@ pub(crate) fn unwrap_envelope(body: Value, status: u16) -> Result<Value, KapErro
     Err(KapError { code, http_status: Some(status), message })
 }
 
+// Kimi 2.10.1 的环境变量模型在 /models 里只有内部别名。映射跟着进程走，避免切账号影响原会话。
+pub(super) const ENV_ALIAS: &str = "__kimi_env_model__";
+
+fn env_model(env: &[(String, String)]) -> Option<meowo_agent::RelayModel> {
+    let get = |key: &str| env.iter().rev().find(|(k, _)| k == key).map(|(_, value)| value.trim());
+    let name = get("KIMI_MODEL_NAME").filter(|name| !name.is_empty())?;
+    let cached = get(crate::profile::PROFILE_ENV)
+        .and_then(|id| crate::profile::api_of(meowo_agent::id::KIMI.as_str(), id))
+        .filter(|api| api.model == name)
+        .and_then(|api| api.models.into_iter().find(|m| m.id == name));
+    Some(cached.unwrap_or_else(|| meowo_agent::RelayModel::new(name, name)))
+}
+
+pub(super) fn kap_model_id<'a>(model: &'a str, env_model: Option<&meowo_agent::RelayModel>) -> &'a str {
+    if env_model.is_some_and(|m| m.id == model) { ENV_ALIAS } else { model }
+}
+
+pub(super) fn restore_env_model(response: &mut Value, model: &meowo_agent::RelayModel) {
+    let Some(items) = response.get_mut("items").and_then(Value::as_array_mut) else { return };
+    let Some(row) = items.iter_mut().find(|row| row["model"] == ENV_ALIAS) else { return };
+    row["model"] = json!(model.id);
+    row["display_name"] = json!(model.label);
+    if model.efforts_disabled {
+        row["support_efforts"] = json!([]);
+        row["default_effort"] = Value::Null;
+    } else if !model.efforts.is_empty() {
+        row["support_efforts"] = json!(model.efforts);
+        row["default_effort"] = json!(model.default_effort);
+        if model.always_thinking {
+            row["capabilities"] = json!(["always_thinking"]);
+        }
+    }
+}
+
 /// 启动选择 → KAP `agent_config` 对象。空时返回 None。
-pub(crate) fn selections_to_agent_config(selections: &HashMap<String, String>) -> Option<Value> {
+pub(super) fn selections_to_agent_config(
+    selections: &HashMap<String, String>,
+    env_model: Option<&meowo_agent::RelayModel>,
+) -> Option<Value> {
     let mut cfg = Map::new();
     if let Some(perm) = selections.get("permission").filter(|p| matches!(p.as_str(), "manual" | "yolo" | "auto")) {
         cfg.insert("permission_mode".into(), json!(perm));
@@ -217,7 +258,7 @@ pub(crate) fn selections_to_agent_config(selections: &HashMap<String, String>) -
         }
     }
     if let Some(model) = selections.get("model").filter(|m| !m.trim().is_empty()) {
-        cfg.insert("model".into(), json!(model));
+        cfg.insert("model".into(), json!(kap_model_id(model, env_model)));
     }
     if let Some(effort) = selections.get("effort").filter(|e| !e.trim().is_empty()) {
         cfg.insert("thinking".into(), json!(effort));
@@ -241,7 +282,7 @@ pub(crate) fn build_create_session_body(http: &KapHttp, cwd: &str, selections: &
     } else {
         body.insert("workspace_root".into(), json!(cwd));
     }
-    if let Some(cfg) = selections_to_agent_config(selections) {
+    if let Some(cfg) = selections_to_agent_config(selections, http.env_model.as_ref()) {
         body.insert("agent_config".into(), cfg);
     }
     Value::Object(body)
@@ -270,6 +311,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn relay_review_kimi_maps_only_the_env_default() {
+        let mut picks = HashMap::from([("model".into(), "my-test".into()), ("effort".into(), "low".into())]);
+        let mut model = env_model(&[("KIMI_MODEL_NAME".into(), "my-test".into())]).unwrap();
+        model.efforts = vec!["low".into(), "high".into()];
+        let mut response = json!({"items":[{"model":ENV_ALIAS},{"model":"other"}]});
+        restore_env_model(&mut response, &model);
+        let opts = crate::acp::options::kap_models(&response, None, None).unwrap();
+        assert_eq!(opts.models[0].id, "my-test");
+        assert_eq!(opts.models[0].efforts, ["off", "low", "high"]);
+        assert_eq!(selections_to_agent_config(&picks, None).unwrap()["model"], "my-test");
+        let config = selections_to_agent_config(&picks, Some(&model)).unwrap();
+        assert_eq!(config["model"], "__kimi_env_model__");
+        assert_eq!(config["thinking"], "low");
+        picks.insert("model".into(), "other".into());
+        assert_eq!(selections_to_agent_config(&picks, Some(&model)).unwrap()["model"], "other");
+    }
+
+    #[test]
     fn envelope_maps_occupied_and_not_continuable_errors() {
         let err = unwrap_envelope(json!({"code": CODE_SESSION_OCCUPIED, "msg": "session locked"}), 409).unwrap_err();
         assert_eq!(err.code, Some(CODE_SESSION_OCCUPIED));
@@ -288,7 +347,7 @@ mod tests {
             ("model".into(), "kimi-code/k3".into()),
             ("effort".into(), "high".into()),
         ]);
-        let cfg = selections_to_agent_config(&map).unwrap();
+        let cfg = selections_to_agent_config(&map, None).unwrap();
         assert_eq!(cfg["permission_mode"], "yolo");
         assert_eq!(cfg["plan_mode"], true);
         assert_eq!(cfg["model"], "kimi-code/k3");

@@ -19,6 +19,14 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("useSettingsState", () => {
+  it("保存默认 Agent 后清除上次选择", async () => {
+    localStorage.setItem("meowo-last-agent", "kimi");
+    api.getSettings.mockResolvedValue(SETTINGS_DEFAULTS);
+    const hook = renderHook(() => useSettingsState());
+    await act(async () => { await hook.result.current[1]({ default_agent: "codex" }); });
+    expect(localStorage.getItem("meowo-last-agent")).toBeNull();
+  });
+
   it("首读失败后缓存被清空：随后的 patch 重新拉取并正常保存，不报误导性错误", async () => {
     api.getSettings
       .mockRejectedValueOnce(new Error("ipc down"))

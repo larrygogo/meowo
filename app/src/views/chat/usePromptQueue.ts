@@ -1,15 +1,21 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { promptQueueList, type PromptQueueChangedDto, type QueuedPromptDto } from "../../api";
 import { useTauriEvent } from "../../hooks/useTauriEvent";
 import { remoteUi } from "../../remoteMode";
 
 export function usePromptQueue(sessionId: number) {
+  const revision = useRef(0);
   const [items, setItems] = useState<readonly QueuedPromptDto[]>([]);
   const upsert = useCallback((item: QueuedPromptDto) => {
-    setItems((current) => [...current.filter((entry) => entry.id !== item.id), item].sort((a, b) => a.id - b.id));
+    revision.current++;
+    setItems(current => current.some(entry => entry.id === item.id)
+      ? current.map(entry => entry.id === item.id ? item : entry)
+      : [...current, item]);
   }, []);
   const refresh = useCallback(async () => {
+    const request = ++revision.current;
     const next = await promptQueueList(sessionId);
+    if (request !== revision.current) return;
     // 新手机页面可能连着旧宿主；不支持队列时保持空表，不把整页打挂。
     if (!Array.isArray(next)) return;
     setItems((current) => JSON.stringify(current) === JSON.stringify(next) ? current : next);

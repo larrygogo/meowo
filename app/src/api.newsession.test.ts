@@ -40,6 +40,14 @@ describe("new-session api", () => {
     });
   });
 
+  it("新建时明确选系统默认账号，和不传账号分开", () => {
+    const source = { id: null, relay: false };
+    newSession("C:/p", "codex", { model: "shared" }, source);
+    expect(invokeMock).toHaveBeenCalledWith("new_session", {
+      cwd: "C:/p", provider: "codex", options: { model: "shared" }, source,
+    });
+  });
+
   it("newSession 透传 invoke 返回值：远程桥回临时负 id，桌面回 null", async () => {
     invokeMock.mockResolvedValue(-7);
     await expect(newSession("C:/p", "claude")).resolves.toBe(-7);

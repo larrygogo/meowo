@@ -1,7 +1,9 @@
 mod account;
 mod typed_input;
+mod shared_memory;
 mod agent_launch;
 mod acp;
+mod delegation;
 mod agent_state_rules;
 mod agent_updates;
 #[cfg(any(target_os = "macos", test))]
@@ -14,6 +16,7 @@ mod browser_pane;
 mod browser_permission;
 mod chat;
 mod chat_choices;
+mod chat_copy;
 mod chat_forms;
 mod chat_views;
 mod chat_files;
@@ -45,6 +48,8 @@ mod lead;
 mod lead_conversation;
 mod lead_native;
 mod lead_runtime;
+mod mcp_receipts;
+mod model_sources;
 mod memory_scope;
 mod team;
 mod team_personal;
@@ -109,10 +114,12 @@ use chat::{
 };
 use chat_search::search_chat_transcripts;
 use fsutil::{
+    workspace_entry, open_workspace_text, read_workspace_page, save_workspace_pages, save_workspace_text,
     file_mention_candidates, list_dir_entries, list_file_openers, open_path_with, read_file_text,
     read_image_preview, reveal_path_in_file_manager, reveal_terminal_path, search_project_files, terminal_paths_exist,
 };
 use git::{
+    git_history, git_history_files, git_history_diff, git_blame, git_branches, git_branch_action,
     git_changes_overview, git_commit, git_diff_summary, git_discard, git_file_diff, git_ignore_dir,
     git_pull_request, git_pull_request_by_url, git_stage, git_unstage, git_untracked_dir_files,
 };
@@ -331,6 +338,7 @@ async fn check_update_inner(
     {
         let handle = app.clone();
         builder = builder.on_before_exit(move || {
+            remote::direct::mapping::shutdown(&handle);
             // Codex app-server 不在 TUI 的进程树里，收托管终端杀不到它（做空 R1）。
             lead_native::codex_app_server::retire_all();
             crate::acp::retire_all();
@@ -1765,7 +1773,7 @@ pub fn run() {
     // debug 构建豁免——本机开发的常态是「安装版自启 + dev 版并行」，同 identifier 的
     // single-instance 会把 dev 实例当二次启动当场掐死，开发流程整个断掉；双开的已知
     // 代价（discovery 文件互覆、双份轮询）由开发环境自担。线上则根治整类双实例问题：
-    // 双击第二次 = 把已有实例的看板带到前台，而不是两个进程互抢 approval-broker.json、
+    // 双击第二次 = 把已有实例的对话窗带到前台，而不是两个进程互抢 approval-broker.json、
     // 对同一会话各拉一个 agent（CLI 报 already in use 秒退）。
     // cfg! 而非 #[cfg]：两个分支都要过编译——release 专属代码若只在 release 编译，
     // dev 的 clippy/CI 全绿也发现不了它坏了（平台专属代码的同款教训，见 CLAUDE.md）。
@@ -1773,10 +1781,7 @@ pub fn run() {
         builder
     } else {
         builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            window::bring_chat_to_front(app);
         }))
     };
     // E2E 构建（cargo --features e2e）才注入 WDIO 内嵌 WebDriver 服务器 + execute/mock/日志桥；
@@ -1895,6 +1900,7 @@ pub fn run() {
             dismiss_interactive_question,
             awaiting_interaction_sessions,
             stop_managed_terminal,
+            watch::mark_session_read,
             register_terminal_viewer,
             unregister_terminal_viewer,
             register_approval_consumer,
@@ -1915,8 +1921,19 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             macos::notify::open_notification_settings,
             git_diff_summary,
+            git_history,
+            git_history_files,
+            git_history_diff,
+            git_blame,
+            git_branches,
+            git_branch_action,
             git_changes_overview,
             lead_task_snapshot,
+            delegation::delegation_capabilities,
+            delegation::delegation_get,
+            delegation::delegation_history,
+            delegation::delegation_session_links,
+            delegation::delegation_act,
             answer_lead_gate,
             retry_lead_gate_delivery,
             lead_workflow_installed,
@@ -1970,6 +1987,8 @@ pub fn run() {
             prompt_queue::prompt_queue_edit,
             prompt_queue::prompt_queue_cancel,
             prompt_queue::prompt_queue_claim,
+            prompt_queue::prompt_queue_claim_batch,
+            prompt_queue::prompt_queue_dispatch_chat,
             prompt_queue::prompt_queue_finish,
             prompt_queue::prompt_queue_reorder,
             prompt_queue::prompt_queue_retry,
@@ -1984,6 +2003,8 @@ pub fn run() {
             list_dir_entries,
             read_file_text,
             read_image_preview,
+            fsutil::can_preview_file,
+            fsutil::open_chat_file,
             search_project_files,
             diaglog::diag_log,
             island::island_layout,
@@ -1995,6 +2016,11 @@ pub fn run() {
             island::island_set_visible,
             island::set_menubar_status,
             diaglog::export_diag_log,
+            workspace_entry,
+            open_workspace_text,
+            read_workspace_page,
+            save_workspace_pages,
+            save_workspace_text,
             file_mention_candidates,
             list_file_openers,
             open_path_with,
@@ -2041,6 +2067,14 @@ pub fn run() {
             get_sticker_window_state,
             set_sticker_window_state,
             remote::remote_access_info,
+            remote::direct::direct_config,
+            remote::direct::mapping::direct_port_open,
+            remote::direct::mapping::direct_port_close,
+            remote::direct::direct_request,
+            remote::direct::direct_upload,
+            remote::direct::relay::direct_relay,
+            remote::direct::relay::direct_relay_address,
+            remote::direct::relay::set_direct_relay,
             remote::regenerate_remote_token,
             push::test_bark_push,
             mark_onboarding_seen,
@@ -2085,6 +2119,11 @@ pub fn run() {
             session_settings::agent_launch_defaults,
             session_settings::agent_dynamic_mode_choices,
             session_settings::apply_session_settings,
+            model_sources::model_sources,
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            terminal::source::switch_session_source,
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            terminal::engine::switch_session_engine,
             session_settings::session_live_settings,
             session_settings::record_session_settings,
             session_settings::queue_session_settings,
@@ -2124,6 +2163,18 @@ pub fn run() {
             hide_workspace,
             pin_workspace,
             workspace::workspace_list,
+            workspace::shared_rules_load,
+            shared_memory::shared_memory_list,
+            shared_memory::pending_memory_count,
+            shared_memory::recalled_memories,
+            shared_memory::maintenance::edit_recalled_memory,
+            shared_memory::memory_reaction,
+            shared_memory::automation::memory_automation,
+            shared_memory::shared_memory_approve,
+            shared_memory::shared_memory_forget,
+            shared_memory::batch::shared_memory_batch,
+            workspace::shared_rules_status,
+            workspace::shared_rules_save,
             workspace::workspace_create,
             workspace::workspace_update,
             items::item_list,
@@ -2142,7 +2193,10 @@ pub fn run() {
             open_latest_chat
         ])
         .setup(move |app| {
+            let boot = crate::settings::load_settings();
+            island::set_enabled(boot.island_visible);
             crate::acp::prewarm_versions();
+            crate::shared_memory::start();
             // hook 事件服务先于任何托管终端启动：之后拉起的终端才拿得到端口（hook_server.rs）。
             hook_server::start();
             // 【临时测试后门，验证外部终端恢复链路，测完删除】
@@ -2186,10 +2240,7 @@ pub fn run() {
                 // 先探一次刘海：菜单栏图标第一次画的时候就要知道该画迷你岛还是徽章。
                 crate::macos::notch::refresh();
                 crate::macos::menubar::setup_tray(app.handle())?;
-                {
-                    let boot = crate::load_settings();
-                    crate::macos::menubar::setup_app_menu(app.handle(), crate::ui_lang(&boot))?;
-                }
+                crate::macos::menubar::setup_app_menu(app.handle(), crate::ui_lang(&boot))?;
                 crate::macos::notify::init(app.handle());
             }
             #[cfg(not(target_os = "macos"))]
@@ -2289,15 +2340,8 @@ pub fn run() {
             worktree::spawn_auto_clean(app.handle().clone());
             // 对话图片的持久目录：asset 协议放行 + 后台按总量上限回收（见 chat_images::init）。
             chat_images::init(app.handle());
-            // 首次启动（新装 / 老用户升级后第一次）自动弹使用引导。延迟一拍让贴纸先画出来，
-            // 引导窗口叠在已成型的应用上；看完/关闭时前端置 onboarding_seen=true，之后只手动打开。
-            if !crate::settings::load_settings().onboarding_seen {
-                let handle = app.handle().clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(600));
-                    window::open_onboarding_window(&handle);
-                });
-            }
+            // 首次启动直接进入对话，使用引导留在托盘和设置里，避免挡住输入框。
+            window::open_startup_chat(app.handle(), boot.onboarding_seen);
             Ok(())
         })
         .build({
@@ -2321,6 +2365,7 @@ pub fn run() {
             // 一并残留）。同时删掉 approval-broker.json，否则下一个 reporter 会拿着已失效的
             // 端点去连一个可能已被回收的端口。
             if matches!(event, tauri::RunEvent::Exit) {
+                remote::direct::mapping::shutdown(app);
                 // Codex app-server 由 Meowo 直接 spawn、不在 ConPTY 里：不收就会带着正在跑的回合在后台
                 // 无人看着继续（做空 R1）。
                 lead_native::codex_app_server::retire_all();

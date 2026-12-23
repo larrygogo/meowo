@@ -240,6 +240,8 @@ describe("GitDiffView 远程头行", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: /logo\.png/ }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("read_image_preview", { cwd: "C:/repo-wt", rel: "logo.png", sessionCwd: "C:/repo" }));
+    fireEvent.click(await screen.findByAltText("logo.png"), { detail: 1 });
+    expect(screen.getByRole("dialog", { name: "logo.png" })).toBeTruthy();
   });
 });
 
@@ -275,6 +277,39 @@ describe("GitDiffView 列表 / 树形（对照 Kimi 改动面板）", () => {
 });
 
 describe("GitDiffView 文件页：树与预览同时在场（对照 Kimi）", () => {
+  it("桌面双击侧栏图片查看大图，Esc 只关闭大图，保留选中和焦点", async () => {
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      if (command === "list_dir_entries") return [{ name: "shot.png", relPath: "shot.png", isDir: false }];
+      if (command === "read_image_preview") return { dataUrl: "data:image/png;base64,AA==", tooLarge: false };
+      return [];
+    });
+    const onCollapse = vi.fn();
+    render(<GitDiffView cwd="C:/repo" summary={summary} width={420} collapsed={false} maximized={false}
+      onCollapse={onCollapse} onToggleMaximize={() => {}} comments={[]} onAddComment={() => {}} onRemoveComment={() => {}}
+      touchedPaths={[]} activeTab="files" />);
+    fireEvent.click(await screen.findByText("shot.png"));
+    const image = await screen.findByAltText("shot.png");
+    fireEvent.click(image, { detail: 1 });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.doubleClick(image);
+    const dialog = screen.getByRole("dialog", { name: "shot.png" });
+    expect(within(dialog).getByAltText("shot.png").getAttribute("src")).toBe(image.getAttribute("src"));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onCollapse).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByAltText("shot.png")).toBe(image);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: /查看大图/ }));
+  });
+
+  it("无法预览的文件显示文件提示，不提示查看二进制差异", async () => {
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      if (command === "read_file_text") return { relPath: "data.bin", text: "", truncated: false, binary: true };
+      return [];
+    });
+    render(<FilesView cwd="C:/repo" reveal={{ rel: "data.bin", nonce: 1 }} />);
+    expect(await screen.findByText("无法预览此文件")).toBeTruthy();
+  });
+
   it("点文件后树仍挂着并标出当前文件，宽面板由 CSS 并排、窄面板只显示预览", async () => {
     vi.mocked(invoke).mockImplementation(async (command: string) => {
       if (command === "list_dir_entries") return [

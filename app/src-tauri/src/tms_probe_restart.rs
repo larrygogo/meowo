@@ -456,8 +456,11 @@ fn kimi_ready(s: &str) -> bool {
 }
 
 fn kimi_pass_trust(tui: &Tui) -> bool {
-    let ok = tui.wait("kimi 启动", 40, |s| s.contains("Trust this folder") || kimi_ready(s));
-    if tui.screen().contains("Trust this folder") {
+    // Kimi 2.10 改了提示文案，把 folder 换成 project。两种版本都要在探针里确认，
+    // 否则新版会一直停在信任页，后续的恢复矩阵根本没有机会运行。
+    let trust_prompt = |s: &str| s.contains("Trust this folder") || s.contains("Trust this project");
+    let ok = tui.wait("kimi 启动", 40, |s| trust_prompt(s) || kimi_ready(s));
+    if trust_prompt(&tui.screen()) {
         tui.send("\r");
     }
     ok && tui.wait("kimi 输入框", 30, kimi_ready)

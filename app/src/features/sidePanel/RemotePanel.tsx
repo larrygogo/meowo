@@ -5,8 +5,9 @@ import { icChevronLeft, icCollapse, icExpand, icGitBranch, icList, icSidebarRigh
 import { icFolder } from "../../icons/glyphs";
 import { useRemotePhone } from "../../views/chat/useMediaQuery";
 import { ItemProgressPanel } from "../items/ItemProgressPanel";
-import { changeReposOf, hasChanges, type SessionPanelModel } from "./model";
-import { ChangesTab, FilesTab, SessionPanelProviders, useSessionFileRoots } from "./tabs";
+import type { PanelReveal } from "../../views/chat/panelTabs";
+import { changeReposOf, hasChanges, useSessionFileRoots, type SessionPanelModel } from "./model";
+import { ChangesTab, FilesTab, SessionPanelProviders } from "./tabs";
 import { usePanelEsc } from "./usePanelEsc";
 
 export type RemotePanelTab = "changes" | "files" | "item";
@@ -19,7 +20,7 @@ export type RemotePanelTab = "changes" | "files" | "item";
  * memo：折叠只是 display:none 不卸载，不隔断的话 ChatWindow 每次击键都要对面板里
  * 可能上千行的文件 DOM 做全量 reconcile；model 由 useSessionPanelModel 稳住引用。
  */
-export const RemotePanel = memo(function RemotePanel({ model, width, collapsed, maximized, onCollapse, onToggleMaximize, activeTab, onTabChange }: {
+export const RemotePanel = memo(function RemotePanel({ model, width, collapsed, maximized, onCollapse, onToggleMaximize, activeTab, onTabChange, reveal, onRevealed }: {
   model: SessionPanelModel;
   /** 停靠宽度（px）；最大化时忽略（面板占满整宽）。 */
   width: number;
@@ -32,6 +33,8 @@ export const RemotePanel = memo(function RemotePanel({ model, width, collapsed, 
   /** ChatWindow 顶栏直达入口需要受控切页；独立使用时保留内部状态。 */
   activeTab?: RemotePanelTab;
   onTabChange?: (tab: RemotePanelTab) => void;
+  reveal?: PanelReveal | null;
+  onRevealed?: (nonce: number) => void;
 }) {
   const t = useT();
   const phone = useRemotePhone();
@@ -141,7 +144,7 @@ export const RemotePanel = memo(function RemotePanel({ model, width, collapsed, 
           )
           : showingChanges && repos
           ? <ChangesTab model={model} repos={repos} escOverrideRef={escOverrideRef} visible={!collapsed} />
-          : <FilesTab model={model} files={files} live={!collapsed} />}
+          : <FilesTab model={model} files={files} live={!collapsed} reveal={reveal} onRevealed={onRevealed} />}
       </SessionPanelProviders>
     </aside>
   );

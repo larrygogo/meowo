@@ -4,6 +4,8 @@ import type { ItemProgressPanelActions } from "../items/ItemProgressPanel";
 import type { ReviewComment } from "../../views/chat/diffComments";
 import type { LeadTaskState } from "../../views/chat/LeadPanel";
 import { singleRepo } from "../../views/chat/diffShared";
+import { useWorkspaces, workspaceOf } from "../../workspaces";
+import { workspaceFileRootModel } from "../workspace/fileRoots";
 
 export type SessionItemPanelData = {
   item: ItemDto;
@@ -62,6 +64,16 @@ export function useSessionPanelModel(model: SessionPanelModel): SessionPanelMode
     sessionId, cwd, summary, repos, selectedRoot, onSelectRoot, onChanged, comments, onAddComment, onRemoveComment,
     touchedPaths, turnTouchedPaths, browserSuggestions, onMention, onInsertPrompt, lead, itemData,
   ]);
+}
+
+/** 对话链接在面板加载前也要知道文件树能切换到哪些目录，不能依赖懒加载的页签组件。 */
+export function useSessionFileRoots({ cwd, selectedRoot, repos }: Pick<SessionPanelModel, "cwd" | "selectedRoot" | "repos">) {
+  useWorkspaces();
+  const dirs = workspaceOf(cwd)?.dirs;
+  return useMemo(() => {
+    const extra = (repos ?? []).map((repo) => ({ path: repo.root, name: repo.name, isCwdRepo: repo.isCwdRepo }));
+    return workspaceFileRootModel(cwd, selectedRoot, dirs ?? [], extra);
+  }, [cwd, selectedRoot, dirs, repos]);
 }
 
 /** 「更改」用的仓库清单：多仓库清单没到时按单仓库摘要显示；都没有为 null。 */

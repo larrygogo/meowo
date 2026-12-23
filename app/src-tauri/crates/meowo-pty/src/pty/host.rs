@@ -37,6 +37,9 @@ pub trait RemoteLaunch: Send {
     fn abort(self: Box<Self>);
 }
 
+/// 随托管 PTY 会话生灭的附加资源守卫（例如本机网关代理），会话收尾或启动失败时 drop。
+pub trait SessionGuard: Send + Sync {}
+
 pub trait PtyHost: Send + Sync {
     // ── 启动装配（start_spawned 里按这个顺序调用）──
 
@@ -60,6 +63,13 @@ pub trait PtyHost: Send + Sync {
     fn lead_launch_args(&self, provider: &str, env: &[(String, String)], session: Option<McpSession<'_>>) -> Vec<String>;
     /// 统一记忆：单仓库工作区的会话把自动记忆指到所属仓库的启动参数（宿主 memory_scope）。
     fn memory_launch_args(&self, provider: &str, env: &[(String, String)], cwd: Option<&str>, argv: &[String]) -> Vec<String>;
+    /// 为托管终端挂载会话级本机代理（如 Antigravity OpenAI 网关档位还原）；不需要时返回 Ok(None)。
+    fn attach_gateway(
+        &self,
+        provider: &str,
+        env: &[(String, String)],
+        command: &mut CommandBuilder,
+    ) -> Result<Option<Box<dyn SessionGuard>>, String>;
     /// Lead 原生续跑（Codex）：条件满足时改写 command 走每会话服务端；否则 None、原样启动。
     fn prepare_remote_launch(
         &self,
@@ -79,6 +89,8 @@ pub trait PtyHost: Send + Sync {
     fn close_session_panels(&self, app: &tauri::AppHandle, session_id: i64);
     /// 通知用户 CLI 意外退出。
     fn notify_unexpected_exit(&self, app: &tauri::AppHandle, session_id: i64, code: u32);
+    /// 结束本次 PTY 尚未完成的恢复确认。
+    fn cancel_resume(&self, _token: &str) {}
     /// 看板需要刷新。
     fn board_changed(&self, app: &tauri::AppHandle, reason: &'static str);
     /// 会话换号：排队中的提示词跟过去。pty 的调用点带 cfg(not(any(test, feature = "test-support")))（单测不碰真实提示词队列），
@@ -109,6 +121,8 @@ pub trait PtyHost: Send + Sync {
     fn chat_window_in_view(&self, app: &tauri::AppHandle) -> bool;
     /// 不抢焦点地打开对话窗到指定会话。
     fn open_chat_window_quiet(&self, app: tauri::AppHandle, session_id: i64);
+    /// 宿主当前生效主题是否为浅色（含 system 跟随系统解析结果），用于启动 PTY 时写入 `COLORFGBG`。
+    fn terminal_is_light(&self, app: &tauri::AppHandle) -> bool;
 
     // ── 面板终端（shell_terminal，不经 broker）──
 
@@ -173,6 +187,14 @@ impl PtyHost for NoopHost {
     fn memory_launch_args(&self, _: &str, _: &[(String, String)], _: Option<&str>, _: &[String]) -> Vec<String> {
         Vec::new()
     }
+    fn attach_gateway(
+        &self,
+        _: &str,
+        _: &[(String, String)],
+        _: &mut CommandBuilder,
+    ) -> Result<Option<Box<dyn SessionGuard>>, String> {
+        Ok(None)
+    }
     fn prepare_remote_launch(&self, _: i64, _: &str, _: &[(String, String)], _: &mut CommandBuilder) -> Option<Box<dyn RemoteLaunch>> {
         None
     }
@@ -199,6 +221,9 @@ impl PtyHost for NoopHost {
         false
     }
     fn open_chat_window_quiet(&self, _: tauri::AppHandle, _: i64) {}
+    fn terminal_is_light(&self, _: &tauri::AppHandle) -> bool {
+        false
+    }
     /// 不注入 claude 函数，只做宿主注入失败时的那条退路：非 PowerShell 一律按登录 shell（`-l`）起。
     /// 这样 shell_terminal 的单测起的 shell 和产品里注入失败时同形，也不在测试里写账号指针和包装脚本。
     fn prepare_shell_command(&self, command: &mut CommandBuilder, shell: &str) {

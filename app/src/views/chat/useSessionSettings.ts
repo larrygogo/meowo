@@ -337,6 +337,8 @@ export function useSessionSettings(deps: SessionSettingsDeps) {
       switch (outcome.kind) {
         case "applied":
         case "restarted":
+          setNextOpen(null);
+          setInfo(null);
           optimistic(request);
           // Codex 会话内首次切进要沙箱的档：后端带沙箱参数重开了会话（第五轮 P3），说清楚为什么重开。
           if (outcome.kind === "restarted" && outcome.reason === "settings/sandbox_reopen") setInfo({ sessionId, text: t.chat.settingsSandboxReopen(request.label) });
@@ -349,7 +351,7 @@ export function useSessionSettings(deps: SessionSettingsDeps) {
           // TUI 对话框路线：回车后底栏没认出新值（终端太窄被截断等）不算失败，下一条消息再核对。
           if (outcome.kind === "applied" && !outcome.confirmed) {
             logChatEvent(sessionId, { kind: "switch_unconfirmed", reason: "tui_value_not_seen", detail: { what: request.model ? "model" : "mode" } });
-            depsRef.current.setSendError(t.chat.settingsUnconfirmed);
+            setInfo({ sessionId, text: t.chat.settingsUnconfirmed });
           }
           break;
         case "reopened":
@@ -442,6 +444,8 @@ export function useSessionSettings(deps: SessionSettingsDeps) {
     else if (payload.kind === "needs_new_session") depsRef.current.setSendError(t.chat.settingsNeedsNewSession);
     else if ((payload.kind === "failed" || payload.kind === "not_now") && payload.reason) depsRef.current.setSendError(formatBackendError(payload.reason, t.locale));
     else if (payload.kind === "applied" || payload.kind === "restarted") {
+      setNextOpen(null);
+      setInfo(null);
       if (payload.reason === "settings/sandbox_reopen") setInfo({ sessionId: payload.sessionId, text: t.chat.settingsSandboxReopen(pendingLabelRef.current ?? "") });
       void syncLiveRef.current();
     }

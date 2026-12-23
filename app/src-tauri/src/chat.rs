@@ -10,6 +10,12 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tauri::State;
 
+mod delegations;
+mod history_model;
+
+use delegations::probe_delegation;
+pub(crate) use delegations::reconcile_delegations;
+
 /// 每个会话的 transcript（mtime, path）：用来发现长度不变的重写，以及 transcript 在不同账号目录之间的搬迁。
 #[derive(Default)]
 pub(crate) struct ChatMtimes {
@@ -19,7 +25,7 @@ pub(crate) struct ChatMtimes {
     samples: std::collections::HashMap<i64, (i64, TranscriptSample)>,
 }
 
-/// 对话窗从 transcript 分析器取的两样东西,一起节流。
+/// 对话窗从同一次 transcript 分析中读取这些状态，避免轮询时分别扫描。
 #[derive(Clone, Default)]
 struct TranscriptSample {
     errored: bool,
@@ -30,6 +36,8 @@ struct TranscriptSample {
     /// agent 自己起的标题(claude 的 ai-title / custom-title)。None = 还没起或该 agent 不从
     /// transcript 取标题,此时顶栏用 DB 标题。
     title: Option<String>,
+    last_reply_model: Option<String>,
+    turn_model: Option<meowo_agent::transcript::TurnModel>,
     /// 累计 token 去向（见 ChatHistoryDto::token_usage）。
     tokens: Option<meowo_agent::TokenTotals>,
     /// 采样时 DB 里的标题。DB 标题一变(改名)缓存立刻作废:改名会往 transcript 追加
@@ -227,6 +235,12 @@ fn load_chat_history(
         },
         super::now_ms(),
     );
+    let caps = crate::acp::adapter::capabilities(&header.provider);
+    let selections = crate::session_settings::stored_selections(&store, session_id);
+    let chat_session = selections.get(crate::terminal::CHAT_SESSION_MARKER).is_some_and(|ui| ui == "chat");
+    let coordinator = crate::delegation::coordinator::marked(&selections);
+    let chat_mid_turn_delivery = caps.and_then(|c| c.mid_turn_delivery);
+    let chat_undo_scope = caps.and_then(|c| c.undo_scope);
     let mut history = ChatHistory {
         retired_managed: None,
         session_id,
@@ -302,30 +316,28 @@ fn load_chat_history(
             store.launched_by_meowo(session_id).unwrap_or(false),
         ),
         acp: crate::acp::is_active(session_id),
-        acp_fixed_modes: if crate::acp::is_active(session_id) {
+        coordinator: coordinator.then_some(true),
+        coordinator_write: crate::delegation::coordinator::writable(&selections).then_some(true),
+        acp_fixed_modes: if coordinator {
+            Some(vec!["permission".into(), "work".into()])
+        } else if crate::acp::is_active(session_id) {
             Some(crate::acp::fixed_modes(&header.provider)).filter(|modes| !modes.is_empty())
         } else {
             None
         },
         acp_failure: crate::acp::failure::current(session_id),
         acp_commands: crate::acp::commands(session_id),
-        acp_options: crate::acp::is_active(session_id)
-            .then(|| crate::acp::chat_options(session_id, &crate::session_settings::stored_selections_of(session_id)))
-            .flatten(),
-        acp_fork: crate::acp::can_fork(session_id),
-        chat_mid_turn_input: crate::acp::adapter::capabilities(&header.provider)
-            .is_some_and(|c| c.mid_turn_input),
-        chat_undo: crate::acp::adapter::capabilities(&header.provider)
-            .is_some_and(|c| c.undo_turn),
-        chat_continue: crate::acp::adapter::capabilities(&header.provider)
-            .is_some_and(|c| c.continue_turn),
-        chat_takeover: crate::acp::adapter::capabilities(&header.provider)
-            .is_some_and(|c| c.takeover),
-        cleared_context: crate::session_settings::stored_selections_of(session_id)
-            .contains_key(crate::terminal::CHAT_CLEARED_MARKER),
-        chat_session: crate::session_settings::stored_selections_of(session_id)
-            .get(crate::terminal::CHAT_SESSION_MARKER)
-            .is_some_and(|ui| ui == "chat"),
+        acp_options: crate::acp::chat_options(session_id, &selections),
+        acp_fork: !coordinator && crate::acp::can_fork(session_id, chat_session, &header.provider, &header.cc_session_id),
+        chat_mid_turn_input: chat_mid_turn_delivery.is_some(),
+        chat_mid_turn_delivery,
+        chat_queue_dispatch: chat_session.then_some(true),
+        chat_undo: chat_undo_scope.is_some(),
+        chat_undo_scope,
+        chat_continue: caps.is_some_and(|c| c.continue_turn),
+        chat_takeover: !coordinator && caps.is_some_and(|c| c.takeover),
+        cleared_context: selections.contains_key(crate::terminal::CHAT_CLEARED_MARKER),
+        chat_session,
         journal: false,
         archived: header.archived,
         cwd_missing: false,
@@ -336,9 +348,6 @@ fn load_chat_history(
         predecessor_id: header.predecessor_id,
         superseded_by: header.superseded_by,
     };
-    // 刚切成功、还没有新回复的模型以宿主存档为准（最终做空 P1/P2）：对话页、手机、换会话回来、重启
-    // Meowo 后读到的都是它，不再靠前端内存里的钉子。
-    history.model = super::session_settings::pinned_history_model(&store, session_id, history.model.take());
     // 已停用的「Meowo 托管」会话（PR #172 删除托管路线）：照常走原生记录读取——绑定过原生 id 的，
     // cc_session_id 就是 CLI 自己的会话 id，对话页能看到 CLI 落盘的记录；前端据此换门卡文案。
     let running = view.alive;
@@ -349,7 +358,7 @@ fn load_chat_history(
             let recorded = store.session_origin_root(session_id).ok().flatten();
             history.origin_root = crate::wtnew::origin::origin_for_missing(recorded.as_deref(), cwd);
             history.origin_continue =
-                history.origin_root.is_some() && crate::terminal::can_resume_elsewhere(&header.provider);
+                !coordinator && history.origin_root.is_some() && crate::terminal::can_resume_elsewhere(&header.provider);
         }
     }
     history.retired_managed = retired_marker(
@@ -382,6 +391,8 @@ fn load_chat_history(
                     busy_subagents: info.as_ref().map_or(0, |info| info.busy_subagents),
                     busy_shells: info.as_ref().map_or(0, |info| info.busy_shells),
                     tokens: info.as_ref().and_then(|info| info.tokens),
+                    last_reply_model: info.as_ref().and_then(|info| info.last_reply_model.clone()),
+                    turn_model: info.as_ref().and_then(|info| info.turn_model.clone()),
                     title: info
                         .and_then(|info| info.title)
                         .filter(|_| super::agent_resolves_transcript_title(&history.provider)),
@@ -396,6 +407,7 @@ fn load_chat_history(
         history.errored = sample.errored;
         history.busy_subagents = sample.busy_subagents;
         history.busy_shells = sample.busy_shells;
+        history_model::restore(&store, &mut history, sample.last_reply_model, sample.turn_model);
         history.token_usage = sample.tokens.map(|t| meowo_protocol::ipc::TokenUsageDto {
             input: t.input,
             cache_read: t.cache_read,
@@ -412,6 +424,8 @@ fn load_chat_history(
             history.title = title;
         }
     }
+    // 日志更新不改变 transcript 的 mtime，必须在缓存之外取当前宿主的后台任务数。
+    crate::acp::adapter::background_counts(session_id).merge(&mut history.busy_shells, &mut history.busy_subagents);
     // CLI 会话（终端会话）的界面只有终端画面，轮询只要上面这些状态，不再读对话记录画对话页（2026-12-04 用户决定
     // 取消「终端会话套对话页」）。标题、出错徽标、后台子任务数上面已经取过（侧栏和看板要用）。整份读取（full）
     // 照旧：对话会话的接续链要把前面那段 CLI 会话的内容接在前面显示。只给终端画面的条件见 cli_terminal_only，
@@ -426,8 +440,7 @@ fn load_chat_history(
         return Ok(history);
     };
     history.supported = true;
-    let cwd = history.cwd.clone();
-    let locate = || spec.resolve_transcript_path(None, cwd.as_deref(), &header.cc_session_id);
+    let locate = || session_transcript_path(spec, &header);
     // 对话会话、适配器写日志的：内容以日志为准（旧会话第一次打开时从会话文件导入一次）。
     if history.chat_session && writes_journal(&history.provider) {
         // 已有日志的不再定位会话文件（OpenCode、Antigravity 的定位就是一次数据库导出）。
@@ -472,7 +485,8 @@ fn load_chat_history(
     // 导出缓存换代（antigravity /rewind 后整份重导到新文件）或跨账号恢复后，旧页的字节上界同样失效；不能先按before读取再检查路径。
     let path_changed = prev.as_ref().is_some_and(|entry| entry.path != path);
     if let Some(end) = before.filter(|_| !path_changed) {
-        if let Some(window) = meowo_agent::read_chat_window(spec, &path, end, FIRST_PAGE_ITEMS) {
+        if let Some(mut window) = meowo_agent::read_chat_window(spec, &path, end, FIRST_PAGE_ITEMS) {
+            crate::mcp_receipts::upgrade_chat_items(session_id, &mut window.items);
             history.items = window.items;
             history.has_more = window.has_more;
             history.earliest = window.start;
@@ -520,7 +534,8 @@ fn load_chat_history(
             value: mode.value,
         })
         .collect();
-    let items = delta.items;
+    let mut items = delta.items;
+    crate::mcp_receipts::upgrade_chat_items(session_id, &mut items);
     // hasMore/earliest 只在整读（首读或 reset 重读）里有意义：首屏被裁成尾部一屏时，
     // start 指向保留窗口的首行字节（>0 = 前面还有更早历史），它就是向上翻页的上界。
     // 增量响应里这两字段前端不采信（earliest 恒置 0 防误用）。
@@ -607,6 +622,15 @@ pub(crate) fn writes_journal(provider: &str) -> bool {
     crate::acp::adapter::writes_journal(provider)
 }
 
+/// 搜索和交接与对话页读同一份历史。终端会话切换过通道后，旧日志可能已经过时。
+pub(crate) fn uses_journal_history(provider: &str, session_id: i64) -> bool {
+    writes_journal(provider)
+        && crate::journal::imported(session_id)
+        && crate::session_settings::stored_selections_of(session_id)
+            .get(crate::terminal::CHAT_SESSION_MARKER)
+            .is_some_and(|ui| ui == "chat")
+}
+
 /// 还没有日志的对话会话：从 CLI 会话文件整份导入一次。没有会话文件（新会话）就不导，
 /// 适配器写第一条时日志自然就有了。
 pub(crate) fn ensure_journal(session_id: i64, spec: &dyn meowo_agent::TranscriptSpec, path: Option<&Path>) {
@@ -633,104 +657,27 @@ pub(crate) fn ensure_journal_for(session_id: i64) {
         .and_then(|agent| agent.telemetry())
         .and_then(|telemetry| telemetry.transcript());
     let Some(spec) = spec.filter(|spec| spec.supports_chat()) else { return };
-    let path = spec.resolve_transcript_path(None, header.cwd.as_deref(), &header.cc_session_id);
+    let path = session_transcript_path(spec, &header);
     ensure_journal(session_id, spec, path.as_deref());
 }
 
-/// 对话日志里「已中断」的后台子任务，去 CLI 会话文件里找它后来到达的完成通知，找到就把结局补回日志
-/// （来由见 [`crate::journal::stranded_delegations`]）。对话页首开时在后台跑一次，改动照常推给界面。
-///
-/// 只读含这些调用 id 的行再交给插件解析，不整份解析；会话文件没变长就不重读（没找到结局的条目每次首开都还在）。
-/// 认结局只看插件给出的子任务结局：`running == 0` 才是结局，派出时的回执是 `running == 1`。
-pub(crate) fn reconcile_delegations(app: &tauri::AppHandle, session_id: i64) {
-    use std::collections::{HashMap, HashSet};
-    use std::sync::{Mutex, OnceLock};
-    static SCANNED: OnceLock<Mutex<HashMap<i64, u64>>> = OnceLock::new();
-
-    let calls: HashSet<String> = crate::journal::stranded_delegations(session_id).into_iter().collect();
-    if calls.is_empty() {
-        return;
+/// 跨账号恢复后同一原生 id 可以有多份记录。主链、导入、展开和探测要认同一份，不能按最近写入
+/// 到另一个账号找委派。纯环境变量账号共享记录，沿用插件自己的定位。
+fn session_transcript_path(
+    spec: &dyn meowo_agent::TranscriptSpec,
+    header: &meowo_store::store::SessionHeader,
+) -> Option<std::path::PathBuf> {
+    let agent = meowo_agent::by_id(&header.provider)?;
+    let cwd = header.cwd.as_deref();
+    if spec.subagents().is_none() || agent.profile().is_none() {
+        return spec.resolve_transcript_path(None, cwd, &header.cc_session_id);
     }
-    let Ok(store) = super::open_store(&super::db_path()) else { return };
-    let Ok(header) = store.session_header(session_id) else { return };
-    let Some(spec) = meowo_agent::by_id(&header.provider)
-        .and_then(|agent| agent.telemetry())
-        .and_then(|telemetry| telemetry.transcript())
-    else {
-        return;
-    };
-    let Some(path) = spec.resolve_transcript_path(None, header.cwd.as_deref(), &header.cc_session_id) else { return };
-    let len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-    let scanned = SCANNED.get_or_init(Default::default);
-    if scanned.lock().ok().and_then(|m| m.get(&session_id).copied()) == Some(len) {
-        return;
+    let profile = header.profile.as_deref();
+    if profile.is_some_and(|id| crate::profile::slug(id) != id) {
+        return None;
     }
-    let Ok(text) = std::fs::read(&path) else { return };
-    let text = String::from_utf8_lossy(&text);
-    let ends = delegation_ends(spec, &text, &calls);
-    if let Ok(mut m) = scanned.lock() {
-        m.insert(session_id, len);
-    }
-    if !ends.is_empty() {
-        crate::journal::settle_delegations(app, session_id, &ends);
-    }
-}
-
-/// 会话文件里这些委派的最后一个结局。
-///
-/// 被打断的子任务常被主 agent 用 SendMessage 续上（2026-12-09 实拍 4 个全是）：「被打断」的通知只带子代理 id，
-/// 续跑段的结局通知挂在 SendMessage 那次调用下。所以先从派出回执里认出每个委派的子代理 id（插件给的
-/// `task_id`），再把按调用 id 或子代理 id 挂上的结局都归给原委派，按出现顺序取最后一个。终端会话的界面
-/// 按同一个 `task_id` 归属（见 claude 插件 task_notification_result）。
-fn delegation_ends(
-    spec: &dyn meowo_agent::transcript::TranscriptSpec,
-    text: &str,
-    calls: &std::collections::HashSet<String>,
-) -> std::collections::HashMap<String, crate::journal::DelegationEnd> {
-    use meowo_agent::transcript::TranscriptEvent;
-    use meowo_protocol::journal::JournalToolState;
-    let results = |keys: &dyn Fn(&str) -> bool| -> Vec<(String, String, meowo_protocol::ipc::SubagentOutcome)> {
-        text.lines()
-            .filter(|line| keys(line))
-            .flat_map(|line| spec.parse_transcript_line(line))
-            .filter_map(|event| match event {
-                TranscriptEvent::ToolResult { tool_call_id: Some(call), text, subagent: Some(outcome), .. } => Some((call, text, outcome)),
-                _ => None,
-            })
-            .collect()
-    };
-    // 子代理 id → 原委派的调用 id。
-    let mut owner: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    for (call, _, outcome) in results(&|line| calls.iter().any(|c| line.contains(c.as_str()))) {
-        if let Some(task) = outcome.task_id.filter(|_| calls.contains(&call)) {
-            owner.insert(task, call);
-        }
-    }
-    let mut ends = std::collections::HashMap::new();
-    let mentioned = |line: &str| calls.iter().chain(owner.keys()).any(|k| line.contains(k.as_str()));
-    for (call, text, outcome) in results(&mentioned) {
-        if outcome.running > 0 {
-            continue;
-        }
-        let delegation = if calls.contains(&call) {
-            call
-        } else if let Some(c) = outcome.task_id.as_ref().and_then(|t| owner.get(t)) {
-            c.clone()
-        } else {
-            continue;
-        };
-        let state = if outcome.failed > 0 {
-            JournalToolState::Failed
-        } else if outcome.interrupted {
-            JournalToolState::Interrupted
-        } else {
-            JournalToolState::Completed
-        };
-        ends.insert(delegation, crate::journal::DelegationEnd { state, text });
-    }
-    // 最后仍是「被打断」的不用改：日志里本来就是已中断。
-    ends.retain(|_, end| end.state != JournalToolState::Interrupted);
-    ends
+    let inst = crate::account::installation_for_profile(agent.id(), profile)?;
+    spec.resolve_transcript_for_installation(&inst, cwd, &header.cc_session_id)
 }
 
 /// 不走 [`load_chat_history`] 的增量路径：侧车流是已经写完的独立文件，整读一次即可，
@@ -748,11 +695,15 @@ fn load_subagent_transcript(
         .and_then(|agent| agent.telemetry())
         .and_then(|telemetry| telemetry.transcript())
         .ok_or("该 Agent 不提供结构化会话记录")?;
-    let path = spec.resolve_transcript_path(None, header.cwd.as_deref(), &header.cc_session_id);
-    let locator = journal_locator(session_id, tool_use_id).unwrap_or_default();
+    let path = session_transcript_path(spec, &header);
+    // 有独立账号目录时不能退回全局查找。只共享一个会话库的插件仍可仅凭子线程 id 定位。
+    if path.is_none() && meowo_agent::by_id(&header.provider).and_then(|a| a.profile()).is_some() {
+        return Err("找不到会话记录文件".into());
+    }
+    let locator = probe_locators(session_id, &[tool_use_id.to_owned()]).remove(tool_use_id).unwrap_or_default();
     // 子任务是独立的子会话（日志里记着子会话 id）：直接按 id 读，不回主会话文件里认委派。
     let runs = if !locator.threads.is_empty() {
-        meowo_agent::transcript::read_subagent_threads(spec, path.as_deref(), &locator.threads)
+        meowo_agent::transcript::read_subagent_delegation(spec, path.as_deref(), &locator.threads, locator.call_id.as_deref())
     } else {
         let path = path.ok_or("找不到会话记录文件")?;
         // 日志条目 id 和会话文件里的调用 id 不同时，定位里记着原始 id（不认的话对话会话里展开子任务
@@ -766,60 +717,43 @@ fn load_subagent_transcript(
     Ok(runs)
 }
 
-/// 日志里这条工具卡记下的子任务定位（写日志的适配器按自家协议填的，见 `SubagentLocator`）。
-/// 不是日志会话、找不到这条、没记的返回 None。
-fn journal_locator(session_id: i64, tool_use_id: &str) -> Option<meowo_protocol::journal::SubagentLocator> {
-    journal_locators(session_id).remove(tool_use_id)
-}
-
-/// 探测用的定位：在跑的子任务每几秒探测一次，不能每次都把整段日志读出来（长对话几千条、还要持日志库的锁）。
-/// 定位在派活时就写定、之后不变，所以按（会话, 条目 id）记住；只有问到没记过的 id 时才读一次日志。
-/// 读过一次仍没有定位的 id 也记下（记成 None），免得它每次探测都触发整份重读。
+/// 委派的子会话 id 可能比调用晚到。只读上次游标之后的改动，避免反复读整段日志或永久缓存空定位。
 fn probe_locators(
     session_id: i64,
     ids: &[String],
 ) -> std::collections::HashMap<String, meowo_protocol::journal::SubagentLocator> {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    type Cache = HashMap<i64, HashMap<String, Option<meowo_protocol::journal::SubagentLocator>>>;
-    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
-    let lookup = |cache: &Cache| -> Option<HashMap<String, meowo_protocol::journal::SubagentLocator>> {
-        let session = cache.get(&session_id)?;
-        let mut out = HashMap::new();
-        for id in ids {
-            if let Some(locator) = session.get(id)? {
-                out.insert(id.clone(), locator.clone());
-            }
-        }
-        Some(out)
-    };
-    if let Some(hit) = lookup(&cache.lock().unwrap_or_else(|e| e.into_inner())) {
-        return hit;
-    }
-    let mut fresh: HashMap<String, Option<_>> = journal_locators(session_id).into_iter().map(|(id, l)| (id, Some(l))).collect();
-    for id in ids {
-        fresh.entry(id.clone()).or_insert(None);
-    }
-    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-    guard.insert(session_id, fresh);
-    lookup(&guard).unwrap_or_default()
-}
-
-/// 这条会话日志里所有派子代理工具卡的定位，按条目 id 索引。不是日志会话时为空。
-fn journal_locators(session_id: i64) -> std::collections::HashMap<String, meowo_protocol::journal::SubagentLocator> {
     if !crate::journal::imported(session_id) {
         return Default::default();
     }
-    let Ok(batch) = crate::journal::snapshot(session_id) else { return Default::default() };
-    batch
-        .items
-        .into_iter()
-        .filter_map(|item| match item.body {
-            meowo_protocol::journal::JournalBody::ToolCall { subagent: Some(locator), .. } => Some((item.id, locator)),
-            _ => None,
-        })
-        .collect()
+    probe_locators_with(session_id, ids, |cursor| crate::journal::since(session_id, cursor))
+}
+
+fn probe_locators_with(
+    session_id: i64,
+    ids: &[String],
+    load: impl FnOnce(i64) -> Result<meowo_protocol::journal::JournalBatch, String>,
+) -> std::collections::HashMap<String, meowo_protocol::journal::SubagentLocator> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type Cache = HashMap<i64, (i64, HashMap<String, meowo_protocol::journal::SubagentLocator>)>;
+    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let from = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&session_id).map_or(0, |c| c.0);
+    // 读日志时不持定位锁。较慢的旧批次返回时不能覆盖更晚的结果。
+    let Ok(batch) = load(from) else { return HashMap::new() };
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    let (cursor, locators) = guard.entry(session_id).or_default();
+    if batch.cursor > *cursor {
+        for item in batch.items {
+            if let meowo_protocol::journal::JournalBody::ToolCall { subagent: Some(locator), .. } = item.body {
+                locators.insert(item.id, locator);
+            } else {
+                locators.remove(&item.id);
+            }
+        }
+        *cursor = batch.cursor;
+    }
+    ids.iter().filter_map(|id| Some((id.clone(), locators.get(id)?.clone()))).collect()
 }
 
 /// 实测若干条**未结**委派此刻的状态（用户展开进度面板时按需调用）。
@@ -854,20 +788,27 @@ fn probe_subagents(
     else {
         return Ok(probes);
     };
-    let path = spec.resolve_transcript_path(None, header.cwd.as_deref(), &header.cc_session_id);
+    let path = session_transcript_path(spec, &header);
+    if path.is_none() && meowo_agent::by_id(&header.provider).and_then(|a| a.profile()).is_some() {
+        return Ok(probes);
+    }
     let locators = probe_locators(session_id, tool_use_ids);
     for tool_use_id in tool_use_ids {
         // 定位同展开子任务（load_subagent_transcript）：记着子会话 id 的按 id 读，其余按调用 id 在主会话文件里认。
-        let locator = locators.get(tool_use_id);
-        let probe = match locator.filter(|l| !l.threads.is_empty()) {
-            Some(l) => meowo_agent::transcript::probe_subagent_threads(spec, path.as_deref(), &l.threads),
-            None => {
-                let call_id = locator.and_then(|l| l.call_id.as_deref()).unwrap_or(tool_use_id);
-                path.as_deref().and_then(|p| meowo_agent::transcript::probe_subagent_state(spec, p, call_id))
-            }
+        let probe = match locators.get(tool_use_id).filter(|l| l.call_id.is_some() || !l.threads.is_empty()) {
+            Some(locator) => probe_delegation(spec, path.as_deref(), locator),
+            None => path.as_deref().and_then(|p| meowo_agent::transcript::probe_subagent_state(spec, p, tool_use_id)),
         };
         if let Some(probe) = probe {
             probes.insert(tool_use_id.clone(), probe);
+        }
+    }
+    // 侧车实测发现已有后台子任务进入终态：异步回写日志（补齐状态与汇报正文），不阻塞本次探测返回。
+    if probes.values().any(|p| matches!(p.status.as_str(), "completed" | "failed"))
+        && crate::journal::imported(session_id)
+    {
+        if let Some(app) = crate::journal::app_handle() {
+            tauri::async_runtime::spawn_blocking(move || reconcile_delegations(&app, session_id));
         }
     }
     Ok(probes)
@@ -1087,7 +1028,49 @@ use meowo_agent::fsutil::{paste_root, PASTE_MAX_BYTES};
 /// 既避免同名互踩，附件条上又能显示原始文件名。扩展名过白名单（见
 /// [`PASTE_EXT_ALLOWLIST`]）：名单外一律追加 `.bin`，杜绝可执行文件借「粘贴」落盘。
 /// 附件缩略图能预览的图片扩展名（与前端 drafts.ts 的 IMAGE_EXTENSIONS 同一口径）。
-const PREVIEW_IMAGE_EXTS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
+const PREVIEW_IMAGE_EXTS: [&str; 9] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "ico"];
+
+fn pasted_files_root() -> std::path::PathBuf {
+    meowo_agent::images::images_root().map(|root| root.with_file_name("attachments")).unwrap_or_else(paste_root)
+}
+
+fn reserve_paste(root: &Path, size: u64) -> Result<(), String> {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    use std::time::Instant;
+    type Usage = HashMap<std::path::PathBuf, (Instant, u64)>;
+    static CACHE: LazyLock<Mutex<Usage>> = LazyLock::new(Mutex::default);
+    let mut cache = CACHE.lock().map_err(|error| error.to_string())?;
+    let mut used = match cache.get(root) {
+        Some((stamp, used)) if stamp.elapsed().as_secs() < 300 => *used,
+        _ => {
+            std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
+            let mut total = 0;
+            for folder in std::fs::read_dir(root).map_err(|error| error.to_string())?.flatten() {
+                if folder.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    for file in std::fs::read_dir(folder.path()).into_iter().flatten().flatten() {
+                        total += file.metadata().map_or(0, |meta| meta.len());
+                    }
+                }
+            }
+            cache.insert(root.to_owned(), (Instant::now(), total));
+            total
+        }
+    };
+    used += size;
+    if used > 5 * 1024 * 1024 * 1024 {
+        cache.remove(root);
+        return Err("attachment/storage_full".into());
+    }
+    if let Some(entry) = cache.get_mut(root) {
+        entry.1 = used;
+    }
+    Ok(())
+}
+
+fn pasted_images_root() -> std::path::PathBuf {
+    meowo_agent::images::images_root().map(|root| root.join("pasted")).unwrap_or_else(paste_root)
+}
 
 /// 让这一张图能经 asset 协议预览：只放行这一个文件，不放开它所在的目录。
 ///
@@ -1174,6 +1157,10 @@ fn save_pasted_attachment_blocking(
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data_base64.as_bytes())
         .map_err(|e| e.to_string())?;
+    save_pasted_bytes_blocking(file_name, bytes)
+}
+
+pub(crate) fn save_pasted_bytes_blocking(file_name: String, bytes: Vec<u8>) -> Result<String, String> {
     if bytes.is_empty() {
         return Err("空附件".into());
     }
@@ -1197,7 +1184,10 @@ fn save_pasted_attachment_blocking(
     let safe = neutralize_paste_name(safe);
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = paste_root().join(format!("{}-{seq}", super::now_ms()));
+    let extension = Path::new(&safe).extension().and_then(|ext| ext.to_str()).unwrap_or_default().to_ascii_lowercase();
+    let root = if PREVIEW_IMAGE_EXTS.contains(&extension.as_str()) { pasted_images_root() } else { pasted_files_root() };
+    reserve_paste(&root, bytes.len() as u64)?;
+    let dir = root.join(format!("{}-{seq}", super::now_ms()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(safe);
     std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
@@ -1216,7 +1206,6 @@ const PASTE_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 
 /// 绝不阻塞启动、不打扰用户。
 pub(crate) fn spawn_paste_cleanup() {
     std::thread::spawn(|| {
-        cleanup_expired_under(&paste_root());
         cleanup_expired_under(&meowo_agent::fsutil::handoff_root());
         // 顺带扫掉数据目录里原子写留下的 tmp 残渣（`*.tmp.<pid>.<序号>`）。挂这条线程
         // 而不是另起一条:同为「启动期一次性的盘面回收」,跑完即散。只扫 ~/.meowo
@@ -1393,7 +1382,7 @@ fn capture_screen_region_blocking(generation: u64) -> Result<Option<String>, Str
 
 #[cfg(target_os = "macos")]
 fn capture_screen_region_blocking(_generation: u64) -> Result<Option<String>, String> {
-    let dir = paste_root().join(format!("{}-capture", super::now_ms()));
+    let dir = pasted_images_root().join(format!("{}-capture", super::now_ms()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join("screenshot.png");
     // -i 交互框选，-x 不放快门声；用户按 Esc 时退出码 0 但不出文件。
@@ -1404,6 +1393,10 @@ fn capture_screen_region_blocking(_generation: u64) -> Result<Option<String>, St
         .status()
         .map_err(|e| format!("无法打开截图：{e}"))?;
     if status.success() && path.is_file() {
+        if let Err(error) = reserve_paste(&pasted_images_root(), path.metadata().map_err(|error| error.to_string())?.len()) {
+            let _ = std::fs::remove_file(&path);
+            return Err(error);
+        }
         Ok(Some(path.to_string_lossy().into_owned()))
     } else {
         let _ = std::fs::remove_dir(&dir);
@@ -1423,9 +1416,10 @@ fn save_capture_png(width: u32, height: u32, rgba: Vec<u8>) -> Result<String, St
     image
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .map_err(|e| e.to_string())?;
-    let dir = paste_root().join(format!("{}-capture", super::now_ms()));
+    let dir = pasted_images_root().join(format!("{}-capture", super::now_ms()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join("screenshot.png");
+    reserve_paste(&pasted_images_root(), png.len() as u64)?;
     std::fs::write(&path, png).map_err(|e| e.to_string())?;
     Ok(path.to_string_lossy().into_owned())
 }
@@ -1466,38 +1460,27 @@ pub(crate) async fn clipboard_text() -> Result<Option<String>, String> {
 
 #[cfg(test)]
 mod tests {
-    /// 2026-12-09 实拍形状：后台派出 → 进程退出后补发 stopped（只带子代理 id）→ SendMessage 续上 →
-    /// 续跑段完成（tool-use-id 指向 SendMessage 那次调用）。结局要归回原委派。
     #[test]
-    fn delegation_end_follows_the_resumed_agent() {
-        use meowo_protocol::journal::JournalToolState;
-        let spec = meowo_agent::by_id("claude").and_then(|a| a.telemetry()).and_then(|t| t.transcript()).unwrap();
-        let notify = |uuid: &str, tool: Option<&str>, status: &str, summary: &str| {
-            let tool = tool.map(|t| format!("<tool-use-id>{t}</tool-use-id>\n")).unwrap_or_default();
-            let content = format!("<task-notification>\n<task-id>a0ag</task-id>\n{tool}<status>{status}</status>\n<summary>{summary}</summary>\n</task-notification>");
-            serde_json::json!({"type":"user","uuid":uuid,"isSidechain":false,"origin":{"kind":"task-notification"},
-                "message":{"role":"user","content":content}}).to_string()
+    fn parity_probe_refreshes_threads_arriving_after_the_call() {
+        use meowo_protocol::journal::{JournalBatch, JournalItem};
+        let probe = |seq, threads: Vec<&str>| {
+            super::probe_locators_with(-371, &["entry".into()], |from| {
+                assert_eq!(from, seq - 1);
+                let body = serde_json::from_value(serde_json::json!({
+                    "kind":"tool_call", "name":"task", "title":"检查构建", "state":"running",
+                    "subagent":{"callId":"call_1","threads":threads}
+                })).unwrap();
+                let item = JournalItem {
+                    id:"entry".into(), ord:1, seq, turn_id:None, created_at:0, updated_at:seq, body,
+                };
+                Ok(JournalBatch {
+                    session_id:-371, from, cursor:seq, items:vec![item], turns:vec![], reset:false, has_more:false,
+                })
+            })
         };
-        let launch = r#"{"type":"user","uuid":"l1","isSidechain":false,"message":{"role":"user","content":[{"tool_use_id":"toolu_orig","type":"tool_result","content":[{"type":"text","text":"Async agent launched successfully. (This tool result is internal metadata — never quote or paste any part of it, including the agentId below, into a user-facing reply.)\nagentId: a0ag (internal ID - do not mention to user.)"}]}]}}"#;
-        let calls: std::collections::HashSet<String> = ["toolu_orig".to_string()].into();
-
-        let stopped = [launch.to_string(), notify("n1", None, "stopped", "didn't finish")].join("\n");
-        assert!(super::delegation_ends(spec, &stopped, &calls).is_empty(), "只被打断过的维持已中断");
-
-        let resumed = [
-            launch.to_string(),
-            notify("n1", None, "stopped", "didn't finish"),
-            notify("n2", Some("toolu_send"), "completed", "Agent \"拆分地图\" finished"),
-        ]
-        .join("\n");
-        let ends = super::delegation_ends(spec, &resumed, &calls);
-        let end = ends.get("toolu_orig").expect("续跑段的结局归回原委派");
-        assert_eq!(end.state, JournalToolState::Completed);
-        assert_eq!(end.text, "Agent \"拆分地图\" finished");
-
-        // 别的子代理的通知不归过来。
-        let other = [launch.to_string(), notify("n3", Some("toolu_x"), "completed", "x").replace("a0ag", "zz99")].join("\n");
-        assert!(super::delegation_ends(spec, &other, &calls).is_empty());
+        assert!(probe(1, vec![])["entry"].threads.is_empty());
+        assert_eq!(probe(2, vec!["child"])["entry"].threads, ["child"]);
+        assert_eq!(probe(3, vec!["child", "next"])["entry"].threads, ["child", "next"]);
     }
 
     #[test]
@@ -1697,7 +1680,7 @@ mod tests {
         let path = save_pasted_attachment_blocking("shot.png".into(), data).unwrap();
         let path = std::path::PathBuf::from(path);
         assert_eq!(path.file_name().and_then(|n| n.to_str()), Some("shot.png"));
-        assert!(path.starts_with(std::env::temp_dir().join("meowo-paste")));
+        assert!(path.starts_with(meowo_agent::images::images_root().unwrap().join("pasted")));
         assert_eq!(std::fs::read(&path).unwrap(), b"png-bytes");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
@@ -1708,8 +1691,7 @@ mod tests {
         let data = base64::engine::general_purpose::STANDARD.encode(b"x");
         let path = save_pasted_attachment_blocking("..\\..\\evil.exe".into(), data).unwrap();
         let path = std::path::PathBuf::from(path);
-        // basename 化 + 过滤分隔符：无论名字长什么样，都只能落在 meowo-paste 里。
-        assert!(path.starts_with(std::env::temp_dir().join("meowo-paste")));
+        assert!(path.starts_with(super::pasted_files_root()));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
@@ -1800,12 +1782,9 @@ mod tests {
     fn transcript_sample_expires_on_time_or_when_db_title_changes() {
         let mut cache = ChatMtimes::default();
         let sample = TranscriptSample {
-            errored: false,
-            busy_subagents: 0,
-            busy_shells: 0,
-            tokens: None,
             title: Some("ai 起的".into()),
             db_title: Some("首条 prompt".into()),
+            ..Default::default()
         };
         cache.put_sample(7, 1_000, sample);
         let hit = cache.sample_cached(7, 1_000 + TRANSCRIPT_SAMPLE_MS - 1, Some("首条 prompt"));

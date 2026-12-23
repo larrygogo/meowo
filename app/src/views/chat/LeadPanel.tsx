@@ -29,19 +29,30 @@ const POLL_MS = 4000;
 /// 拉取会话 cwd 所在项目的 Lead 任务；没有任务为 null。cwd 为空（会话还没起来）时不请求。
 /// session：当前会话的 cc_session_id。还不知道（会话历史没到）时先不查，免得别的会话的任务闪一下。
 export function useLeadTask(cwd: string | null | undefined, session?: string | null): [LeadTaskDto | null, () => void, string | null] {
-  const key = JSON.stringify([cwd, session]);
+  // undefined 表示历史未到，null 表示已确认没有原生编号，后者仍能看到未认领任务。
+  const key = JSON.stringify([cwd, session, session === undefined]);
   const [state, setState] = useState<{ key: string; task: LeadTaskDto | null }>({ key, task: null });
   const [failure, setFailure] = useState<{ key: string; reason: string } | null>(null);
-  const seq = useRef(0);
+  const current = useRef<{ key: string; latest: number; pending: boolean } | null>(null);
+  useLayoutEffect(() => {
+    current.current = { key, latest: 0, pending: false };
+    return () => { current.current = null; };
+  }, [key]);
   const refresh = useCallback(() => {
-    const mine = ++seq.current;
+    // 切到另一会话后，旧卡片的作答回调不能作废新会话的快照。
+    const scope = current.current;
+    if (scope?.key !== key) return;
+    const mine = ++scope.latest;
     if (!cwd || session === undefined) {
       setState({ key, task: null });
+      setFailure(null);
       return;
     }
+    scope.pending = true;
     (session ? leadTaskSnapshot(cwd, session) : leadTaskSnapshot(cwd))
       .then((next) => {
-        if (mine !== seq.current) return;
+        if (scope !== current.current || mine !== scope.latest) return;
+        scope.pending = false;
         setFailure(null);
         setState((previous) => {
           const old = previous.key === key && previous.task?.slug === next?.slug ? previous.task : null;
@@ -55,7 +66,8 @@ export function useLeadTask(cwd: string | null | undefined, session?: string | n
         });
       })
       .catch(() => {
-        if (mine !== seq.current) return;
+        if (scope !== current.current || mine !== scope.latest) return;
+        scope.pending = false;
         setFailure({ key, reason: "lead/snapshot_stale" });
         setState((previous) => previous.key === key && previous.task
           ? { key, task: { ...previous.task, issues: [...new Set([...(previous.task.issues ?? []), "lead/snapshot_stale"])] } }
@@ -64,12 +76,16 @@ export function useLeadTask(cwd: string | null | undefined, session?: string | n
   }, [cwd, session, key]);
   useEffect(() => {
     refresh();
-  }, [cwd, refresh]);
+    if (!cwd || session === undefined) return;
+    window.addEventListener("online", refresh);
+    return () => window.removeEventListener("online", refresh);
+  }, [cwd, session, refresh]);
   // 窗口隐藏时不拉：关卡等的是 leader，看不见的时候拉了也没人看；重新可见那刻立即补一次。
   useVisibleInterval(() => {
-    if (cwd && session) refresh();
+    // 慢网下每轮重新作废上一轮会一直看不到任务。只有作答、重连等主动刷新可以抢先读取。
+    if (cwd && session !== undefined && !current.current?.pending) refresh();
   }, POLL_MS);
-  return [state.key === key ? state.task : null, refresh, cwd && session && failure?.key === key ? failure.reason : null];
+  return [state.key === key ? state.task : null, refresh, cwd && session !== undefined && failure?.key === key ? failure.reason : null];
 }
 
 /// 关卡是否在等 leader：只有 pending 需要作答；answered 表示已答、等 agent 接手。
@@ -341,10 +357,11 @@ export const LeadPanel = memo(function LeadPanel({ task, onClose, onOpenInPanel,
         </span>
       </div>
       <div className="lead-overview">
+        {/* 当前阶段和最近进展是打开面板后最先要确认的状态，放在迁移提示与错误信息之前。 */}
+        <LeadStages phase={task.phase} />
+        {latest && <p className="lead-latest lead-current" title={latest}><span className="lead-latest-label">{t.chat.leadLatest}</span>{latest}</p>}
         {(task.issues ?? []).map((issue) => <p key={issue} className="lead-gate-error" role="status">{formatBackendError(issue, t.locale)}</p>)}
         {task.legacyKept && <p className="lead-latest" title={task.legacyKept}>{t.chat.leadLegacyKept(task.legacyKept)}</p>}
-        <LeadStages phase={task.phase} />
-        {latest && <p className="lead-latest" title={latest}><span className="lead-latest-label">{t.chat.leadLatest}</span>{latest}</p>}
       </div>
       {task.delivery && task.gate?.status !== "pending" && (
         <div className="lead-delivery" role="status">

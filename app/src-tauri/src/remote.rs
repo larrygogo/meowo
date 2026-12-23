@@ -117,6 +117,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use tauri::Manager;
 
+pub(crate) mod direct;
+
 /// token 最短长度（十六进制字符数，= 16 字节熵）。手改 settings.json 塞短 token 属
 /// 自毁行为，这里拦下：门都不开，好过开一扇纸门。generate_token 产出 64 位。
 const MIN_TOKEN_LEN: usize = 32;
@@ -240,6 +242,8 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "prompt_queue_edit",
     "prompt_queue_cancel",
     "prompt_queue_claim",
+    "prompt_queue_claim_batch",
+    "prompt_queue_dispatch_chat",
     "prompt_queue_finish",
     "prompt_queue_reorder",
     "prompt_queue_retry",
@@ -259,6 +263,10 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     "agent_chat_ui",
     "agent_models",
     "agent_model_catalog",
+    "model_sources",
+    // 只在原对话里切换，复用桌面对来源、空闲状态和目标账号的复核。密钥和复制会话仍留在本机。
+    "switch_session_source",
+    "switch_session_engine",
     // 会话设置（任务 20261114-tui-model-switch）：读 CLI 配置的默认值、列自定义 agent、切模型/模式。
     // 切换的值只认插件清单里的 id，宿主不把用户输入拼进 argv；运行中/有审批时前端不调。
     "agent_launch_defaults",
@@ -370,6 +378,8 @@ pub(crate) struct RemoteRuntime {
 
 #[derive(Default)]
 struct RuntimeInner {
+    direct: Option<direct::DirectConfig>,
+    mappings: std::collections::HashMap<String, direct::mapping::Active>,
     running: Option<Running>,
     /// 最近一次启动失败原因（端口被占/token 缺失…），设置页（PR4）据此显示。
     last_error: Option<String>,
@@ -501,6 +511,7 @@ pub(crate) struct IpCandidate {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RemoteAccessInfo {
+    direct: Option<direct::DirectConfig>,
     enabled: bool,
     port: u32,
     /// 惰性生成并持久化的 token；二维码 URL = `http://<ip>:<port>/#token=<token>`。
@@ -528,15 +539,17 @@ pub(crate) async fn remote_access_info(app: tauri::AppHandle) -> Result<RemoteAc
     })
     .await
     .map_err(|e| e.to_string())??;
-    let (last_error, bound_port) = {
+    let (last_error, bound_port, direct) = {
         let runtime = app.state::<RemoteRuntime>();
         let inner = runtime.inner.lock().unwrap_or_else(|e| e.into_inner());
         (
             inner.last_error.clone(),
             inner.running.as_ref().map(|r| r.port),
+            inner.direct.clone(),
         )
     };
     Ok(RemoteAccessInfo {
+        direct,
         enabled: settings.remote_access_enabled,
         port: settings.remote_access_port,
         token: settings.remote_access_token,
@@ -551,6 +564,7 @@ pub(crate) async fn remote_access_info(app: tauri::AppHandle) -> Result<RemoteAc
 /// 凭据读走新值。纯函数,便于单测钉住这条安全语义。
 fn strip_remote_token(mut s: crate::settings::Settings) -> crate::settings::Settings {
     s.remote_access_token = String::new();
+    s.remote_direct_relay = String::new();
     // 代理地址可带 user:pass@,一并脱敏。持 token 者本就能执行命令,这不构成提权;但把
     // 「令牌泄露」的后果从「能操作这台机器」扩大到「顺手拿走一份可离线复用的代理凭据」
     // 是另一回事,与上面那条出口消毒的审计线也不一致。host/port 保留,远端仍看得出配了什么。
@@ -718,11 +732,15 @@ fn token_matches(expected: &str, provided: &str) -> bool {
 pub(crate) fn apply(app: &tauri::AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        // 读盘和切换放在同一把锁下，快速关开时避免较早读出的旧凭据最后生效。
+        let runtime = app.state::<RemoteRuntime>();
+        let _serial = runtime.apply_lock.lock().await;
         let Ok(settings) =
             tauri::async_runtime::spawn_blocking(crate::settings::load_settings).await
         else {
             return;
         };
+        direct::update(&app, &settings);
         apply_with(
             &app,
             settings.remote_access_enabled,
@@ -742,7 +760,6 @@ async fn apply_with(
     bind_mode: &str,
 ) {
     let runtime = app.state::<RemoteRuntime>();
-    let _serial = runtime.apply_lock.lock().await;
 
     let set_error = |error: Option<String>| {
         let mut inner = runtime.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -1037,7 +1054,7 @@ async fn gzip_if_accepted(resp: Response, req_headers: &HeaderMap) -> Response {
 
 tokio::task_local! {
     /// 本次 /rpc 请求的 Host 头（只给 preview_open 用；dispatch 的其余分支不看它）。
-    static REQUEST_HOST: Option<String>;
+    pub(crate) static REQUEST_HOST: Option<String>;
 }
 
 // 各臂参数结构体住在 meowo_protocol::bridge（camelCase + deny_unknown_fields 由那边的
@@ -1073,16 +1090,11 @@ fn related_repo_gate(session_cwd: &str, cwd: &str) -> Result<(), String> {
     }
 }
 
-/// 单文件 diff 的路径收口：必须逐字是改动清单里的一项；要读盘（untracked）的只认 U 条目。
+/// 单文件 diff 的路径必须逐字在当前清单里。只按工作区状态判断未跟踪，避免把冲突的 U 算进去。
 fn changed_file_listed(
-    summary: &meowo_protocol::ipc::GitDiffSummaryDto,
-    path: &str,
-    untracked: bool,
+    files: &[meowo_protocol::ipc::GitChangedFileDto], path: &str, untracked: bool,
 ) -> bool {
-    summary
-        .files
-        .iter()
-        .any(|f| f.path == path && (!untracked || f.status == "U"))
+    files.iter().any(|f| f.path == path && (!untracked || f.worktree_status.as_deref() == Some("U")))
 }
 
 /// git 只读命令的目录收口：只认会话自己的工作目录 / 附加目录（理由见模块头「例外」）。
@@ -1441,26 +1453,20 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
                     .await
                     .unwrap_or(false)
                 }
-                None => match crate::git::git_diff_summary(a.cwd.clone()).await {
-                    // 折叠目录里的文件不在摘要里（摘要只给一条 `dir/`），点开后看 diff 的要再问一次清单。
-                    Ok(summary)
-                        if !changed_file_listed(&summary, &a.path, a.untracked) && a.untracked =>
-                    {
-                        let (cwd, path) = (a.cwd.clone(), a.path.clone());
-                        tauri::async_runtime::spawn_blocking(move || {
-                            crate::git::untracked_file_listed(&cwd, &path)
-                        })
-                        .await
-                        .unwrap_or(false)
-                    }
-                    Ok(summary) => changed_file_listed(&summary, &a.path, a.untracked),
-                    Err(e) => return reply::<()>(Err(e)),
-                },
+                None => {
+                    let (cwd, path, untracked) = (a.cwd.clone(), a.path.clone(), a.untracked);
+                    tauri::async_runtime::spawn_blocking(move || {
+                        crate::git::diff_path_entries(&cwd, &path, untracked)
+                            .is_ok_and(|files| changed_file_listed(&files, &path, untracked))
+                    })
+                    .await
+                    .unwrap_or(false)
+                }
             };
             if !listed {
                 return reply::<()>(Err("remote/not_changed_file".into()));
             }
-            reply(crate::git::git_file_diff(a.cwd, a.path, a.untracked, a.base).await)
+            reply(crate::git::git_file_diff(a.cwd, a.path, a.untracked, a.base, a.staged).await)
         }
         // 写操作：目录收口同 git_file_diff；路径必须在改动清单里由命令自己校验。
         "git_stage" => {
@@ -1968,13 +1974,21 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
             let a = args!(PromptQueueEntryArgs);
             reply(crate::prompt_queue::prompt_queue_cancel(app.clone(), state, a.session_id, a.id))
         }
+        "prompt_queue_dispatch_chat" => {
+            let a = args!(PromptQueueDispatchChatArgs);
+            reply(crate::prompt_queue::prompt_queue_dispatch_chat(app.clone(), state, a.session_id, a.id, a.after_interrupt).await)
+        }
+        "prompt_queue_claim_batch" => {
+            let a = args!(SessionArg);
+            reply(crate::prompt_queue::prompt_queue_claim_batch(app.clone(), state, a.session_id))
+        }
         "prompt_queue_claim" => {
             let a = args!(PromptQueueEntryArgs);
             reply(crate::prompt_queue::prompt_queue_claim(app.clone(), state, a.session_id, a.id))
         }
         "prompt_queue_finish" => {
             let a = args!(PromptQueueFinishArgs);
-            reply(crate::prompt_queue::prompt_queue_finish(app.clone(), state, a.session_id, a.id, a.delivered))
+            reply(crate::prompt_queue::prompt_queue_finish(app.clone(), state, a.session_id, a.id, a.delivered, a.claimed_at))
         }
         "prompt_queue_reorder" => {
             let a = args!(PromptQueueReorderArgs);
@@ -2001,6 +2015,22 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
         "agent_model_catalog" => {
             let a = args!(AgentModelCatalogArgs);
             reply_ok(crate::agent_model_catalog(app.clone(), a.provider, a.session_id, a.cwd).await)
+        }
+        "model_sources" => {
+            let a = args!(AgentModelCatalogArgs);
+            reply(crate::model_sources::model_sources(a.provider, a.session_id, a.cwd).await)
+        }
+        "switch_session_source" => {
+            let a = args!(SwitchSessionSourceArgs);
+            reply(crate::terminal::source::switch_session_source(
+                app.clone(), a.session_id, a.provider, a.from, a.source, a.model,
+            ).await)
+        }
+        "switch_session_engine" => {
+            let a = args!(SwitchSessionEngineArgs);
+            reply(crate::terminal::engine::switch_session_engine(
+                app.clone(), a.session_id, a.from, a.provider, a.source, a.model,
+            ).await)
         }
         "record_session_settings" => {
             let a = args!(RecordSessionSettingsArgs);
@@ -2052,6 +2082,9 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
         }
         "new_session" => {
             let a = args!(NewSessionArgs);
+            if let Err(e) = crate::delegation::coordinator::reject_options(a.options.as_ref()) {
+                return reply::<i64>(Err(e));
+            }
             // 只启动托管 PTY，不 reveal（桌面命令的 reveal_session 会在宿主机弹窗/开
             // 外部终端——手机新建会话时桌面凭空开窗不可接受）。
             // 返回值与桌面契约刻意**不同**：桌面命令回 ()（reveal 即导航，前端无需句柄）；
@@ -2066,6 +2099,7 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
                     a.cwd,
                     a.provider,
                     a.options,
+                    a.source,
                 )
                 .await,
             )
@@ -2639,6 +2673,7 @@ fn mime_for(ext: &str) -> &'static str {
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
+        "avif" => "image/avif",
         "ico" => "image/x-icon",
         "woff2" => "font/woff2",
         _ => "application/octet-stream",
@@ -2930,6 +2965,30 @@ Connection: close
     }
 
     #[test]
+    fn direct_pairing_tracks_access_and_never_reuses_http_credentials() {
+        let token = "ab".repeat(32);
+        let origin = "https://p2p.meowo.io";
+        let key = |enabled, url: &str, secret: &str| {
+            direct::config(enabled, url, secret).map(|c| c.key)
+        };
+        assert_eq!(key(false, origin, &token), None);
+        for url in ["", "http://insecure.workers.dev", "https://u@x.y.workers.dev", "https://x.y.workers.dev.evil", "https://x.y.workers.dev/path"] {
+            assert_eq!(key(true, url, &token), None);
+        }
+        assert_eq!(key(true, origin, ""), None);
+        let first = key(true, origin, &token).unwrap();
+        assert_eq!(key(true, "https://p2p.meowo.io.example.com", &token), None);
+        assert!(key(true, "https://meowo.example.workers.dev", &token).is_some());
+        assert_eq!(first.len(), 64);
+        assert_ne!(first, token);
+        assert_ne!(key(true, origin, &"cd".repeat(32)), Some(first.clone()));
+        assert_ne!(key(true, "https://new.example.workers.dev", &token), Some(first));
+        for name in ["direct_request", "direct_config", "direct_port_open", "direct_port_close", "remote_access_info", "regenerate_remote_token", "direct_relay", "direct_relay_address", "set_direct_relay"] {
+            assert!(!BRIDGED_COMMANDS.contains(&name));
+        }
+    }
+
+    #[test]
     fn token_compare_rejects_mismatch_and_empty() {
         assert!(token_matches("abcd", "abcd"));
         assert!(!token_matches("abcd", "abce"));
@@ -2998,8 +3057,10 @@ Connection: close
             "save_delivered_file",
             // 终端路径定位不限 cwd，更不能让手机端触发。
             "reveal_terminal_path",
-            // 探宿主磁盘上任意路径在不在，同理只给桌面（手机端正文里的路径本来就不做成链接）。
+            // 任意路径探测只给桌面。手机点对话链接时通过已校验会话目录的文件接口读取。
             "terminal_paths_exist",
+            "can_preview_file",
+            "open_chat_file",
             "open_attached_terminal",
             "open_chat_window",
             "confirm_dialog",
@@ -3080,6 +3141,9 @@ Connection: close
             "list_profiles",
             "set_active_profile",
             "apply_active_profile_to_sessions",
+            "model_sources",
+            "switch_session_source",
+            "switch_session_engine",
         ] {
             assert!(BRIDGED_COMMANDS.contains(&cmd), "{cmd} 应在白名单");
         }
@@ -3091,12 +3155,14 @@ Connection: close
     fn strip_remote_token_blanks_only_the_token() {
         let s = crate::settings::Settings {
             remote_access_token: "1f1325d4deadbeef".into(),
+            remote_direct_relay: "turn://relaysecretfeedface00@203.0.113.5:3478".into(),
             remote_access_port: 18621,
             remote_access_enabled: true,
             ..Default::default()
         };
         let out = strip_remote_token(s);
         assert_eq!(out.remote_access_token, "");
+        assert_eq!(out.remote_direct_relay, "");
         assert_eq!(out.remote_access_port, 18621);
         assert!(out.remote_access_enabled);
     }
@@ -3106,6 +3172,7 @@ Connection: close
     #[test]
     fn remote_access_info_serializes_camel_case() {
         let info = RemoteAccessInfo {
+            direct: None,
             enabled: true,
             port: 18620,
             token: "tok".into(),
@@ -3440,27 +3507,18 @@ Connection: close
     /// 与 every_bridged_command_has_a_dispatch_arm 同思路。
     #[test]
     fn changed_file_listed_only_admits_listed_paths() {
-        use meowo_protocol::ipc::{GitChangedFileDto, GitDiffSummaryDto};
-        let file = |path: &str, status: &str| GitChangedFileDto {
+        use meowo_protocol::ipc::GitChangedFileDto;
+        let file = |path: &str, status: &str, work: &str| GitChangedFileDto {
             path: path.into(),
             status: status.into(),
             additions: None,
             deletions: None,
             index_status: None,
-            worktree_status: None,
+            worktree_status: Some(work.into()),
             untracked_files: None,
         };
-        let summary = GitDiffSummaryDto {
-            git_available: true,
-            is_repo: true,
-            branch: None,
-            ahead: None,
-            behind: None,
-            files: vec![file("src/a.ts", "M"), file("notes.md", "U")],
-            upstream: None,
-            unpushed: None,
-            push_target: None,
-        };
+        let summary = [file("src/a.ts", "M", "M"), file("notes.md", "U", "U"), file("merge.txt", "U", "!")];
+        assert!(!changed_file_listed(&summary, "merge.txt", true));
         assert!(changed_file_listed(&summary, "src/a.ts", false));
         assert!(changed_file_listed(&summary, "notes.md", true));
         // 读盘分支只认未跟踪条目；清单外的路径（含 ../ 与绝对路径）一律拒。
@@ -3620,7 +3678,7 @@ Connection: close
             "sidebar_git_badges" => parse::<SidebarGitBadgesArgs>(br#"{"cwds":["C:/repo","C:/repo-wt"]}"#).map(|_| ()),
             // api.ts:507（gitFileDiff）
             "git_file_diff" => parse::<GitFileDiffArgs>(
-                br#"{"cwd":"C:/repo-wt","path":"src/a.ts","untracked":false,"base":"0123abcd","sessionCwd":"C:/repo"}"#,
+                br#"{"cwd":"C:/repo-wt","path":"src/a.ts","untracked":false,"staged":true,"sessionCwd":"C:/repo"}"#,
             )
             .map(|_| ()),
             // api.ts（getGitChangesOverview）
@@ -3813,7 +3871,11 @@ Connection: close
             .and_then(|()| parse::<ResolveChatImageArgs>(br#"{"src":"a.png"}"#).map(|_| ())),
             "prompt_queue_orphans" => Ok(()),
             "prompt_queue_restore_orphan" => parse::<PromptQueueEntryArgs>(br#"{"sessionId":-1,"id":1}"#).map(|_| ()),
-            "prompt_queue_list" => parse::<SessionArg>(br#"{"sessionId":42}"#).map(|_| ()),
+            "prompt_queue_list" | "prompt_queue_claim_batch" => parse::<SessionArg>(br#"{"sessionId":42}"#).map(|_| ()),
+            "prompt_queue_dispatch_chat" => {
+                parse::<PromptQueueDispatchChatArgs>(br#"{"sessionId":42,"id":1,"afterInterrupt":false}"#)?;
+                parse::<PromptQueueDispatchChatArgs>(br#"{"sessionId":42,"id":null,"afterInterrupt":true}"#).map(|_| ())
+            }
             "checkpoint_turns" => parse::<SessionArg>(br#"{"sessionId":42}"#).map(|_| ()),
             "checkpoint_turn_detail" => parse::<CheckpointTurnArgs>(br#"{"sessionId":42,"turn":1}"#).map(|_| ()),
             "checkpoint_file_diff" => parse::<CheckpointFileArgs>(br#"{"sessionId":42,"turn":1,"repoRoot":"C:/repo","path":"src/a.ts"}"#).map(|_| ()),
@@ -3830,7 +3892,7 @@ Connection: close
             }
             "prompt_queue_release" => parse::<SessionArg>(br#"{"sessionId":42}"#).map(|_| ()),
             "prompt_queue_finish" => {
-                parse::<PromptQueueFinishArgs>(br#"{"sessionId":42,"id":1,"delivered":true}"#).map(|_| ())
+                parse::<PromptQueueFinishArgs>(br#"{"sessionId":42,"id":1,"delivered":true,"claimedAt":123}"#).map(|_| ())
             }
             "prompt_queue_reorder" => {
                 parse::<PromptQueueReorderArgs>(br#"{"sessionId":42,"ids":[3,1,2]}"#).map(|_| ())
@@ -3845,11 +3907,20 @@ Connection: close
                 parse::<AgentModelsArgs>(br#"{"provider":"claude","sessionId":41}"#).map(|_| ())
             }
             // api.ts agentModelCatalog（sessionId 可 null）
-            "agent_model_catalog" => {
+            "agent_model_catalog" | "model_sources" => {
                 parse::<AgentModelCatalogArgs>(br#"{"provider":"kimi","sessionId":41}"#)
                     .and_then(|_| parse::<AgentModelCatalogArgs>(br#"{"provider":"opencode","sessionId":null,"cwd":"C:/repo"}"#))
                     .map(|_| ())
             }
+            "switch_session_source" => parse::<SwitchSessionSourceArgs>(
+                br#"{"sessionId":5,"provider":"kimi","from":{"id":null,"relay":false},"source":{"id":"work","relay":true},"model":"k3"}"#,
+            ).map(|_| ()),
+            "switch_session_engine" => parse::<SwitchSessionEngineArgs>(
+                br#"{"sessionId":5,"from":"kimi","provider":"codex","source":{"id":"work","relay":true},"model":"gpt"}"#,
+            )
+            .and_then(|_| parse::<SwitchSessionEngineArgs>(br#"{"sessionId":5,"from":"kimi","provider":"codex","source":null,"model":null}"#))
+            .and_then(|_| parse::<SwitchSessionEngineArgs>(br#"{"sessionId":5,"from":"kimi","provider":"codex"}"#))
+            .map(|_| ()),
             "session_live_settings" => parse::<SessionArg>(br#"{"sessionId":42}"#).map(|_| ()),
             "record_session_settings" => parse::<RecordSessionSettingsArgs>(br#"{"sessionId":42,"model":"kimi-code/k3","modes":{"permission":"manual"}}"#).map(|_| ()),
             "queue_session_settings" => parse::<QueueSessionSettingsArgs>(br#"{"sessionId":42,"request":{"modes":{"work":"plan"},"label":"x"}}"#).map(|_| ()),
@@ -3888,6 +3959,7 @@ Connection: close
             "new_session" => parse::<NewSessionArgs>(
                 br#"{"cwd":"C:/repo","provider":"claude","options":{"permissionMode":"default"},"extraDirs":["C:/other"]}"#,
             )
+            .and_then(|_| parse::<NewSessionArgs>(br#"{"cwd":"C:/repo","provider":"codex","options":{"model":"shared"},"source":{"id":null,"relay":false}}"#))
             .map(|_| ()),
             // api.ts refreshUsage
             "refresh_usage" => parse::<RefreshUsageArgs>(br#"{"provider":"claude"}"#).map(|_| ()),

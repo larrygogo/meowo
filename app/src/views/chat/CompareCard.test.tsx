@@ -45,6 +45,14 @@ describe("对照回执", () => {
     // 摘要坏了或丢了：照样给两张图，摘要为 null（Codex 转义输出时只还原了引用行）。
     expect(parseCompareReceipt(`[Image: source: ${DIR}a.png]\n[Image: source: ${DIR}b.png]\n[Image compare: {坏了]`)?.summary).toBeNull();
   });
+
+  it("对照回执里的解析代码不会产生图片引用", () => {
+    const text = [
+      `let path = text.split("[Image: source: ").nth(1).and_then((rest) => rest.strip_suffix(']'));`,
+      `[Image compare: ${JSON.stringify(CHANGED)}]`,
+    ].join("\n");
+    expect(parseCompareReceipt(text)).toBeNull();
+  });
 });
 
 describe("对照卡", () => {
@@ -79,15 +87,36 @@ describe("对照卡", () => {
     expect(document.querySelector(".chat-compare-img")?.getAttribute("src")).toBe(`asset://local/${DIR}diff.png`);
   });
 
-  it("点一下（不拖）打开大图，三张可翻：改前、改后、差异", () => {
+  it("点击左右侧切换整图，双击打开大图", () => {
     render(<ToolActivity item={call("c3")} result={result("c3", receipt(CHANGED))} />);
     loadAll();
     const stage = document.querySelector(".chat-compare-stage")!;
+    Object.defineProperty(stage, "getBoundingClientRect", { value: () => ({ left: 0, width: 100 }) });
     fireEvent.pointerDown(stage, { button: 0, pointerId: 1, clientX: 10 });
-    fireEvent.pointerUp(stage, { pointerId: 1, clientX: 11 });
+    fireEvent.pointerUp(stage, { pointerId: 1, clientX: 10 });
+    expect(screen.getByRole("slider").getAttribute("aria-valuenow")).toBe("100");
+    expect((document.querySelector(".chat-compare-after") as HTMLElement).style.clipPath).toBe("inset(0 0 0 100%)");
+    fireEvent.pointerDown(stage, { button: 0, pointerId: 2, clientX: 90 });
+    fireEvent.pointerUp(stage, { pointerId: 2, clientX: 90 });
+    expect(screen.getByRole("slider").getAttribute("aria-valuenow")).toBe("0");
+    expect((document.querySelector(".chat-compare-after") as HTMLElement).style.clipPath).toBe("inset(0 0 0 0%)");
+    fireEvent.click(stage, { clientX: 10 });
+    expect(screen.getByRole("slider").getAttribute("aria-valuenow")).toBe("100");
+    fireEvent.doubleClick(stage);
     expect(document.querySelector(".chat-lightbox")).toBeTruthy();
-    expect(screen.getByText("1 / 3")).toBeTruthy();
+    expect(document.querySelector(".chat-lightbox-count")?.textContent).toBe("1 / 3");
     expect(document.querySelector(".chat-lightbox-caption")?.textContent).toBe("改前");
+  });
+
+  it("拖动后不被浏览器随后派发的点击改成整图", () => {
+    render(<ToolActivity item={call("c11")} result={result("c11", receipt(CHANGED))} />);
+    const stage = document.querySelector(".chat-compare-stage")!;
+    Object.defineProperty(stage, "getBoundingClientRect", { value: () => ({ left: 0, width: 100 }) });
+    fireEvent.pointerDown(stage, { button: 0, pointerId: 1, clientX: 50 });
+    fireEvent.pointerMove(stage, { pointerId: 1, clientX: 60 });
+    fireEvent.pointerUp(stage, { pointerId: 1, clientX: 60 });
+    fireEvent.click(stage, { clientX: 60 });
+    expect(screen.getByRole("slider").getAttribute("aria-valuenow")).toBe("60");
   });
 
   it("没有变化：写「没有变化」，不给差异切换和红框", () => {

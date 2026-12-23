@@ -1238,6 +1238,7 @@ const LOOP_STOPPED_PREFIX: &str = "Loop stopped";
 struct ParseState {
     custom: Option<String>,
     ai: Option<String>,
+    last_reply_model: Option<String>,
     last_text: Option<(String, bool)>, // (正文, model 是否 <synthetic>)
     /// 最近一条正文之后会话又往前走了（用户发了新的一句、模型又出了 thinking/工具调用）。
     /// 错误只认「停在末尾」的那一条：CC 把 API 错误写成一条 synthetic 正文就结束回合，
@@ -1391,6 +1392,15 @@ impl ParseState {
                 }
             }
             Some("assistant") => {
+                if v.get("isSidechain").and_then(|x| x.as_bool()) != Some(true) {
+                    if let Some(model) = v.pointer("/message/model")
+                        .and_then(|value| value.as_str())
+                        .map(str::trim)
+                        .filter(|model| !model.is_empty() && *model != "<synthetic>")
+                    {
+                        self.last_reply_model = Some(model.to_owned());
+                    }
+                }
                 // 上下文已用量：每条 assistant（含纯 tool_use）都带 usage，取最新一条。
                 if let Some(u) = v.get("message").and_then(|m| m.get("usage")) {
                     let g = |k: &str| u.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
@@ -1614,6 +1624,8 @@ impl ParseState {
         });
         TranscriptInfo {
             title: self.custom.clone().or_else(|| self.ai.clone()),
+            last_reply_model: self.last_reply_model.clone(),
+            turn_model: None,
             error,
             context_tokens: self.last_usage,
             context_pct,
@@ -1949,9 +1961,16 @@ pub fn transcript_path_in(
 /// 不依赖 cwd，直接在 ~/.claude/projects/*/ 下按 `<session_id>.jsonl` 找 transcript。
 /// transcript 文件名即 session_id（全局唯一），对 cwd 缺失/编码不一致都免疫。
 pub fn find_transcript_by_session(session_id: &str) -> Option<std::path::PathBuf> {
-    let file = format!("{session_id}.jsonl");
     let mut projects = vec![projects_dir()?];
     projects.extend(managed_projects_dirs());
+    find_transcript_in_projects(projects, session_id)
+}
+
+fn find_transcript_in_projects(
+    projects: impl IntoIterator<Item = std::path::PathBuf>,
+    session_id: &str,
+) -> Option<std::path::PathBuf> {
+    let file = format!("{session_id}.jsonl");
     let candidates = projects
         .into_iter()
         .flat_map(|projects| {
@@ -2376,6 +2395,7 @@ impl SubagentSpec for ClaudeSubagents {
             .or_else(|| Self::locate_by_agent_id(main_transcript, tool_use_id))
             .map(|path| {
                 vec![SubagentStream {
+                    time_window_ms: None,
                     label: None,
                     // claude 的 meta.json 只记身份不记结局，没有可靠的状态信号。
                     status: None,
@@ -2974,6 +2994,22 @@ impl TranscriptSpec for ClaudeTranscript {
         resolve_path(transcript_path, cwd, session_id)
     }
 
+    fn resolve_transcript_for_installation(
+        &self,
+        installation: &crate::Installation,
+        cwd: Option<&str>,
+        session_id: &str,
+    ) -> Option<std::path::PathBuf> {
+        let data_dir = &installation.data_dir;
+        if let Some(path) = cwd.and_then(|cwd| {
+            let path = transcript_path_in(data_dir, cwd, session_id);
+            path.exists().then_some(path)
+        }) {
+            return Some(path);
+        }
+        find_transcript_in_projects([data_dir.join("projects")], session_id)
+    }
+
     fn resolve_transcript_path_polled(
         &self,
         cwd: Option<&str>,
@@ -3062,6 +3098,19 @@ fn structured_patch(v: &serde_json::Value) -> Option<Vec<DiffHunk>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn last_reply_model_comes_from_the_main_conversation() {
+        let mut state = super::ParseState::default();
+        for line in [
+            r#"{"type":"assistant","isSidechain":false,"message":{"model":"older"}}"#,
+            r#"{"type":"assistant","isSidechain":false,"message":{"model":"claude-opus-5-5","content":[{"type":"tool_use"}]}}"#,
+            r#"{"type":"assistant","isSidechain":true,"message":{"model":"subagent"}}"#,
+            r#"{"type":"assistant","message":{"model":"<synthetic>"}}"#,
+        ] {
+            state.fold_line(line);
+        }
+        assert_eq!(state.to_info().last_reply_model.as_deref(), Some("claude-opus-5-5"));
+    }
     use super::*;
 
     // 实拍形状（2.1.311，f3686466 末两行）：cost-state 之后紧跟 continued-in。

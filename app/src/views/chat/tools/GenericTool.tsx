@@ -1,3 +1,5 @@
+import { delegationTool, replyLabel } from "../../../features/delegation/toolLabel";
+import { OutputBlock } from "../terminalText";
 import { memo, useContext } from "react";
 import { useT } from "../../../i18n";
 import { ToolDisclosure } from "../ToolDisclosure";
@@ -20,6 +22,7 @@ export const GenericTool = memo(function GenericTool({ item, result }: { item: T
   const cwd = useContext(ChatCwdContext);
   const kind = item.kind;
   const summary = toolSummary(item, cwd);
+  const task = kind === "other" ? delegationTool(item.name) : undefined;
   // 命中条数优先用后端给的真实数字：回执可能被截断，或整包是一行 JSON（数正文恒为 1）。
   const count = kind === "search" && result && !result.is_error && !result.interrupted
     ? result.count ?? outputLines(result.text).length
@@ -38,7 +41,7 @@ export const GenericTool = memo(function GenericTool({ item, result }: { item: T
       result={result}
       summary={
         <>
-          <span className="chat-tool-verb" data-kind={kind}>{toolShortName(item.name, kind, t)}</span>
+          <span className="chat-tool-verb" data-kind={kind}>{task === "reply" ? replyLabel(item.summary, t) : toolShortName(item.name, kind, t)}</span>
           <span className="chat-tool-summary">
             {searchFile
               ? <>{searchFile.pattern && `${searchFile.pattern} `}<FileTarget path={searchFile.path!}>{relativize(searchFile.path!, cwd)}</FileTarget></>
@@ -51,6 +54,7 @@ export const GenericTool = memo(function GenericTool({ item, result }: { item: T
       }
       body={
         <>
+          {task && item.summary && <OutputBlock text={item.summary} lang="json" />}
           <div className="chat-tool-result">
             <span className="chat-tool-elbow" aria-hidden="true">⎿</span>
             <ToolResultLine item={item} result={result} kind={kind} detail={item.detail ?? null} patch={null} />

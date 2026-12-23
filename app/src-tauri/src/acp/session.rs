@@ -24,6 +24,7 @@ use serde_json::{json, Map, Value};
 
 use super::failure::{self, Kind};
 use super::peer::{AcpError, Incoming, Peer};
+use super::unapplied::Setting;
 
 /// 握手、建会话这类短请求的等待上限。kimi 冷启动（含加载 MCP）实测数秒。
 const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
@@ -59,6 +60,7 @@ const PROVIDER_ERROR_NAMES: &[&str] = &[
 ];
 
 struct AcpSession {
+    _gateway: Option<super::agy_gateway::Gateway>,
     peer: Arc<Peer>,
     child: Mutex<Child>,
     acp_session_id: String,
@@ -67,7 +69,7 @@ struct AcpSession {
     /// 本回合 agent 回复的正文累积（agent_message_chunk），回合结束时写进 last_ai_text。
     reply: Mutex<String>,
     /// 还没答的权限请求、提问 id，中断或退出时撤卡。
-    open_requests: Mutex<Vec<String>>,
+    open_requests: super::OpenRequests,
     /// 撤卡要经审批表（中断时用）。
     broker: crate::pty::PtyBroker,
     /// 完全访问且这家声明由宿主答权限请求：直接允许，不弹卡。
@@ -77,6 +79,7 @@ struct AcpSession {
     /// 用户主动结束（[`stop`]）：进程退出不算意外，不报错。
     stopping: AtomicBool,
     /// `session/new|resume|load` 的回包：会话进行中改权限档时据它决定写 configOption 还是 set_mode。
+    current_model: Mutex<Option<String>>,
     opened: Value,
     /// 对话里不给用的命令（插件声明），不进命令目录。
     withheld: &'static [&'static str],
@@ -237,6 +240,7 @@ pub(crate) fn surface_of<'a>(settings: &'a crate::settings::Settings, agent_id: 
 
 /// 已拉起、握过手的子进程，还没挂到会话表上。
 struct Launched {
+    gateway: Option<super::agy_gateway::Gateway>,
     child: Child,
     pid: u32,
     peer: Arc<Peer>,
@@ -434,6 +438,8 @@ fn launch(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
+    let gateway = super::agy_gateway::attach(super::acp_dialect::of(spec.dialect), env, &mut cmd)
+        .map_err(|err| StartError::plain(err.to_string()))?;
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
@@ -478,6 +484,7 @@ fn launch(
     let _ = peer_cell.set(peer.clone());
 
     let mut launched = Launched {
+        gateway,
         child,
         pid,
         peer,
@@ -536,8 +543,10 @@ fn register(
     }
     super::commands::forget(sid);
     super::options::forget(sid);
-    let config: Vec<Value> = opened["configOptions"].as_array().cloned().unwrap_or_default();
-    match super::options::acp_options(&config, &opened["models"]) {
+    let dialect = super::acp_dialect::of(dialect);
+    let mut config: Vec<Value> = opened["configOptions"].as_array().cloned().unwrap_or_default();
+    let gateway = prefer_gateway_models(&mut config, &opened["models"], dialect, &env);
+    match super::options::acp_options(&config, &opened["models"], gateway) {
         Some(options) => super::options::set(sid, options),
         None => super::options::forget(sid),
     }
@@ -547,23 +556,25 @@ fn register(
         }
     }
     let session = Arc::new(AcpSession {
+        _gateway: launched.gateway,
         peer: peer.clone(),
         child: Mutex::new(child),
         acp_session_id: acp_id,
         name,
         reply: Mutex::default(),
-        open_requests: Mutex::default(),
+        open_requests: Default::default(),
         broker: broker.clone(),
         auto_allow,
         stderr,
         stopping: AtomicBool::new(false),
+        current_model: Mutex::default(),
         opened,
         withheld,
         config: Mutex::new(config),
         plan_option,
         forkable,
-        journal: Mutex::new(super::acp_journal::AcpJournal::new(super::acp_dialect::of(dialect))),
-        dialect: super::acp_dialect::of(dialect),
+        journal: Mutex::new(super::acp_journal::AcpJournal::new(dialect)),
+        dialect,
         launch_env: env,
         mcp_token,
         outbox: Mutex::default(),
@@ -578,12 +589,13 @@ fn register(
     let _ = slot.set(sid);
     // 挂上之前进程就退了：读线程的 Closed 因为槽还空被跳过，这里补一次收尾（收尾只对表里的会话生效一次）。
     if peer.is_closed() {
-        on_closed(app, broker, sid);
+        on_closed(app, broker, sid, &peer);
     }
     crate::watch::emit_board_changed(app, "acp-start");
 }
 
 /// 拉起 ACP 子进程、握手、建会话，返回 sessions 表的行 id。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn start(
     app: tauri::AppHandle,
     broker: crate::pty::PtyBroker,
@@ -592,8 +604,9 @@ pub(crate) fn start(
     cwd: &str,
     env: &[(String, String)],
     tier: Option<AcpTier>,
+    adopt: Option<&super::adapter::Adopt>,
 ) -> Result<i64, String> {
-    open_new(app, broker, provider, exe, cwd, env, tier, None)
+    open_new(app, broker, provider, exe, cwd, env, tier, None, adopt)
 }
 
 /// 对话里 `/fork`：拉起新进程，`session/fork` 从 `from_acp_id` 分出一个新会话，建新会话行。
@@ -609,7 +622,7 @@ pub(crate) fn fork(
     tier: Option<AcpTier>,
     from_acp_id: &str,
 ) -> Result<i64, String> {
-    open_new(app, broker, provider, exe, cwd, env, tier, Some(from_acp_id))
+    open_new(app, broker, provider, exe, cwd, env, tier, Some(from_acp_id), None)
 }
 
 /// 这条对话会话能不能 `/fork`（进程在跑且这家声明了分叉能力）。
@@ -648,6 +661,7 @@ fn open_new(
     env: &[(String, String)],
     tier: Option<AcpTier>,
     fork_from: Option<&str>,
+    adopt: Option<&super::adapter::Adopt>,
 ) -> Result<i64, String> {
     let agent = meowo_agent::registry::by_id(provider).ok_or("未知 agent")?;
     let spec = agent.acp().ok_or("这个 agent 没有对话界面")?;
@@ -677,7 +691,7 @@ fn open_new(
         launched.kill();
         return Err(e);
     }
-    let sid = match create_row(provider, cwd, &acp_id, launched.pid, env) {
+    let sid = match claim_row(provider, cwd, &acp_id, launched.pid, env, adopt) {
         Ok(sid) => sid,
         Err(e) => {
             launched.kill();
@@ -746,7 +760,7 @@ pub(crate) fn reopen(
     }
     let (acp_id, opened, rebound) = match reopened {
         Ok(v) => (prior_acp_id.to_string(), v, false),
-        Err(e) => match reopen_verdict(&e, prior_acp_id, || exchanged_turns(sid)) {
+        Err(e) => match reopen_verdict(&e, prior_acp_id, || super::runtime::exchanged_turns(sid)) {
             ReopenVerdict::StartNew => {
                 let created = match launched.peer.request(
                     "session/new",
@@ -780,8 +794,13 @@ pub(crate) fn reopen(
         return Err(fail(StartError::plain(format!("会话没能恢复：{e}"))));
     }
     failure::clear(sid);
-    // 恢复的会话：agent 自己的记录里有标题、或库里的标题已经不是首句（起过、用户改过），就不再起。
-    let titled = super::title::agent_has_title(provider, cwd, &acp_id) || !super::title::still_provisional(sid);
+    // 恢复的会话：agent 自己的记录里已有标题时顺手补同步一次（首轮没走到 Stop 就结束的旧会话
+    // 标题仍停在首句截断，见 2026-12-12 Antigravity 实拍）；已有标题或用户改过名就不再起。
+    let agent_title = super::title::agent_title(provider, cwd, &acp_id);
+    if let Some(title) = agent_title.as_deref() {
+        super::title::adopt(&app, sid, title);
+    }
+    let titled = agent_title.is_some() || !super::title::still_provisional(sid);
     register(&app, &broker, launched, sid, acp_id, name, full_access && spec.full_access_answers_requests, opened, titled);
     Ok(())
 }
@@ -837,14 +856,6 @@ fn reopen_verdict(e: &AcpError, prior_acp_id: &str, exchanged: impl FnOnce() -> 
     } else {
         ReopenVerdict::Fail
     }
-}
-
-/// 这条会话交换过回合没有：发过一句或收过回复。读不到会话行时按交换过算，不悄悄换掉。
-fn exchanged_turns(sid: i64) -> bool {
-    crate::open_store(&crate::db_path())
-        .ok()
-        .and_then(|store| store.session_header(sid).ok())
-        .is_none_or(|h| h.last_user_text.is_some() || h.last_ai_text.is_some())
 }
 
 /// 权限档在界面上的名字（出错提示用）。
@@ -967,6 +978,30 @@ fn write_mode(
     Ok(())
 }
 
+/// 新的原生会话建好了：另建一条会话行，或接到 `adopt` 指定的已有对话上。
+pub(crate) fn claim_row(
+    provider: &str,
+    cwd: &str,
+    native_id: &str,
+    pid: u32,
+    env: &[(String, String)],
+    adopt: Option<&super::adapter::Adopt>,
+) -> Result<i64, String> {
+    let Some(adopt) = adopt else { return create_row(provider, cwd, native_id, pid, env) };
+    let next = meowo_store::bindings::Binding {
+        native_id: native_id.into(),
+        provider: provider.into(),
+        profile: profile_in_env(env).map(str::to_owned),
+        launch_args: Some(adopt.launch_args.clone()),
+        seen: 0,
+    };
+    crate::open_store(&crate::db_path())?
+        .switch_binding(adopt.sid, &adopt.expected, &next, adopt.seen, crate::now_ms())
+        .map_err(|e| e.to_string())?;
+    super::revive_row(adopt.sid, pid)?;
+    Ok(adopt.sid)
+}
+
 pub(crate) fn create_row(
     provider: &str,
     cwd: &str,
@@ -1002,7 +1037,7 @@ pub(crate) fn create_row(
     Ok(sid)
 }
 
-fn profile_in_env(env: &[(String, String)]) -> Option<&str> {
+pub(super) fn profile_in_env(env: &[(String, String)]) -> Option<&str> {
     env.iter()
         .find(|(key, _)| key == crate::profile::PROFILE_ENV)
         .map(|(_, value)| value.as_str())
@@ -1103,6 +1138,23 @@ fn drain(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64) {
             Turn::Closed => return,
             Turn::Finished => owed = None,
             Turn::Deferred(reply) => owed = Some(reply),
+            Turn::Unsent(text) => {
+                // 后面排着的用的是同一份设置，一起扣下：放着不管，下一句会接着用原来的模型发出。
+                // 先扣下再改回等待，界面看到空闲时队列已经暂停，不会自动续发。
+                let mut texts = vec![text];
+                texts.extend(take_pending(session));
+                hold_back(session, session_id, texts);
+                crate::prompt_queue::pause(app, session_id);
+                match owed.take() {
+                    Some(reply) => finish(app, session_id, &reply),
+                    None => {
+                        if let Ok(store) = crate::open_store(&crate::db_path()) {
+                            let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Waiting, crate::now_ms());
+                        }
+                        crate::watch::emit_board_changed(app, "acp-prompt-unsent");
+                    }
+                }
+            }
         }
     }
 }
@@ -1123,6 +1175,8 @@ enum Turn {
     Finished,
     /// 后面还排着，先不收尾（带着这回合的回复，排空时补收尾用）。
     Deferred(String),
+    /// 设置没写进去，这句话没有交给 Agent。
+    Unsent(String),
 }
 
 /// 回合收尾：会话写成等待、记下最后的回复。
@@ -1146,6 +1200,14 @@ fn run_turn(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64, 
     if let Ok(store) = crate::open_store(&crate::db_path()) {
         let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Running, crate::now_ms());
     }
+    // 先写设置再记日志：没写进去这句就不发，对话里不能留一条看起来已经发出的消息。
+    if let Err((setting, e)) = apply_selections(session, session_id) {
+        // 进程断开由 Closed 报原因，这里只把话退回去。
+        if e != Some(AcpError::Closed) {
+            super::unapplied::report_refusal(session_id, setting, &e.as_ref().map(error_words).unwrap_or_default());
+        }
+        return Turn::Unsent(text);
+    }
     if let Ok(mut reply) = session.reply.lock() {
         reply.clear();
     }
@@ -1155,10 +1217,12 @@ fn run_turn(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64, 
         .map(|mut j| j.begin_prompt(&text, crate::now_ms()))
         .unwrap_or_default();
     crate::journal::write_outs(app, session_id, outs);
-    apply_selections(session, session_id);
+    // 排队时上一句可能还没有答复。到真正投递时再看日志，避免重复带前文或把前文加到斜杠命令上。
+    let context = super::handoff_context::for_prompt(session_id, &text).unwrap_or_default();
+    let wire = format!("{context}{text}");
     let params = json!({
         "sessionId": session.acp_session_id,
-        "prompt": [{"type": "text", "text": text}],
+        "prompt": [{"type": "text", "text": wire}],
     });
     let result = send_prompt(
         || {
@@ -1209,6 +1273,10 @@ fn run_turn(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64, 
         }
     };
     crate::journal::write_outs(app, session_id, outs);
+    if session.dialect.async_subagent {
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || crate::chat::reconcile_delegations(&app, session_id));
+    }
     let reply = session.reply.lock().map(|r| r.clone()).unwrap_or_default();
     // 后面还排着消息就不收尾成等待：否则看板闪一下空闲、回合结束提醒提前发出。
     let more = session.outbox.lock().map(|o| !o.pending.is_empty()).unwrap_or(false);
@@ -1281,9 +1349,7 @@ pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
         .peer
         .notify("session/cancel", json!({"sessionId": session.acp_session_id}))
         .map_err(|e| e.to_string());
-    for request_id in session.open_requests.lock().map(|r| r.clone()).unwrap_or_default() {
-        session.broker.cancel_external_approval(&request_id);
-    }
+    session.open_requests.cancel_all(&session.broker, false);
     sent
 }
 
@@ -1370,7 +1436,7 @@ fn on_incoming(
                     mark_self_turn_running(app, sid);
                 }
             }
-            on_update(sid, &params);
+            on_update(app, sid, &params);
         }
         Incoming::Notification { .. } => {}
         Incoming::Request { id, method, params } => {
@@ -1380,29 +1446,39 @@ fn on_incoming(
                 return;
             }
             // 等人作答可能要很久，不能占着读线程。
-            let broker = broker.clone();
+            let Some(session) = get(sid).filter(|session| Arc::ptr_eq(&session.peer, &peer)) else { return };
+            let Some(key) = session.open_requests.reserve(None) else { return };
             let provider = provider.to_string();
             let _ = std::thread::Builder::new()
                 .name("acp-request".into())
                 .spawn(move || {
                     let reply = if method == "elicitation/create" {
-                        ask_form(&broker, &provider, sid, &params)
+                        ask_form(&session, &key, &provider, sid, &params)
                     } else {
-                        Ok(ask_permission(&broker, &provider, sid, &params))
+                        Ok(ask_permission(&session, &key, &provider, sid, &params))
                     };
+                    session.open_requests.release(&key);
                     let _ = peer.respond(id, reply);
                 });
         }
-        Incoming::Closed => on_closed(app, broker, sid),
+        Incoming::Closed => {
+            if let Some(peer) = peer.get() {
+                on_closed(app, broker, sid, peer);
+            }
+        }
     }
 }
 
 /// 进程退出：撤卡、收尾会话行。不是用户结束的，把 stderr 末尾作为原因显示出来。只对还在会话表里的会话做一次。
-fn on_closed(app: &tauri::AppHandle, broker: &crate::pty::PtyBroker, sid: i64) {
-    let Some(session) = sessions().lock().ok().and_then(|mut s| s.remove(&sid)) else {
+fn on_closed(app: &tauri::AppHandle, broker: &crate::pty::PtyBroker, sid: i64, peer: &Arc<Peer>) {
+    let Some(session) = sessions().lock().ok().and_then(|mut sessions| {
+        if !Arc::ptr_eq(&sessions.get(&sid)?.peer, peer) {
+            return None;
+        }
+        sessions.remove(&sid)
+    }) else {
         return;
     };
-    super::adapter::unbind(sid, super::adapter::Kind::Acp);
     hold_back(&session, sid, take_pending(&session));
     // 结束对话（或进程退出）同样不自动发：重新打开后由用户决定（Orca 关闭对话时同样撤回没发出的消息）。
     crate::prompt_queue::pause(app, sid);
@@ -1410,9 +1486,7 @@ fn on_closed(app: &tauri::AppHandle, broker: &crate::pty::PtyBroker, sid: i64) {
     crate::journal::write_outs(app, sid, outs);
     super::commands::forget(sid);
     super::options::forget(sid);
-    for request_id in session.open_requests.lock().map(|r| r.clone()).unwrap_or_default() {
-        broker.cancel_external_approval(&request_id);
-    }
+    session.open_requests.cancel_all(broker, true);
     if let Some(token) = &session.mcp_token {
         broker.revoke_chat_token(token);
     }
@@ -1432,16 +1506,48 @@ fn on_closed(app: &tauri::AppHandle, broker: &crate::pty::PtyBroker, sid: i64) {
     if let Ok(store) = crate::open_store(&crate::db_path()) {
         let _ = store.end_session(sid, crate::now_ms());
     }
+    super::adapter::unbind(sid, super::adapter::Kind::Acp);
     crate::watch::emit_board_changed(app, "acp-closed");
 }
 
 /// 整条消息是一条斜杠命令、且这家声明对话里不给用：返回命令名（带参数也算）。
 /// 下一条消息发出前，把存档里选的模型、思考档、计划写给 Agent（与 Agent 当前值相同的不写）。
-/// 写不进去的照实提示，这一轮按 Agent 原来的设置发出（选择留着，不拦这句话）。
-fn apply_selections(session: &AcpSession, sid: i64) {
+/// 写不进去时按 [`super::unapplied`] 的规则决定这句话还发不发（选择留着，下一句再试）。
+fn prefer_gateway_models(
+    config: &mut Vec<Value>,
+    models: &Value,
+    dialect: &super::acp_dialect::Dialect,
+    env: &[(String, String)],
+) -> bool {
+    if dialect.gateway_models
+        && env.iter().any(|(key, _)| key == "AGY_LLM_GATEWAY_MODELS")
+        && models["availableModels"].as_array().is_some_and(|list| !list.is_empty())
+    {
+        config.retain(|item| item["id"] != "model" && item["category"] != "model" && item["category"] != "thought_level");
+        return true;
+    }
+    false
+}
+
+fn selection_state(session: &AcpSession) -> (Vec<Value>, Value, bool) {
+    let mut config = session.config.lock().map(|cfg| cfg.clone()).unwrap_or_default();
+    let mut models = session.opened["models"].clone();
+    let gateway = prefer_gateway_models(&mut config, &models, session.dialect, &session.launch_env);
+    if let Some(model) = session.current_model.lock().ok().and_then(|model| model.clone()) {
+        models["currentModelId"] = Value::String(model);
+    }
+    (config, models, gateway)
+}
+
+fn apply_selections(session: &AcpSession, sid: i64) -> Result<(), (Setting, Option<AcpError>)> {
     let selections = crate::session_settings::stored_selections_of(sid);
-    let config = session.config.lock().map(|c| c.clone()).unwrap_or_default();
-    for (want, label) in pending_writes(&config, &session.opened["models"], &selections, session.plan_option) {
+    let (config, models, gateway) = selection_state(session);
+    let pending = pending_writes(&config, &models, &selections, session.plan_option, gateway).ok_or((Setting::Model, None))?;
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let writes = pending.into_iter().map(|(want, setting)| (setting, want));
+    let write = |want: Write| {
         let result = match &want {
             Write::Config { id, value } => session
                 .peer
@@ -1462,18 +1568,50 @@ fn apply_selections(session: &AcpSession, sid: i64) {
                     json!({"sessionId": session.acp_session_id, "modelId": model}),
                     Some(SETUP_TIMEOUT),
                 )
-                .map(|_| ()),
+                .map(|_| {
+                    if let Ok(mut current) = session.current_model.lock() {
+                        *current = Some(model.clone());
+                    }
+                }),
         };
-        if let Err(e) = result {
-            failure::report(
-                sid,
-                failure::classify(&e.to_string()),
-                format!("{} 没接受{label}的设置，这一轮按原来的设置发出：{e}", session.name),
-                Some(error_words(&e)),
-            );
+        if matches!(result, Err(AcpError::Timeout)) {
+            forget_current(session, &want);
+        }
+        result
+    };
+    let written = super::unapplied::write_all(writes, write, |e| super::unapplied::report_effort(sid, session.name, &error_words(&e)));
+    refresh_options(session, sid);
+    written.map_err(|(setting, error)| (setting, Some(error)))?;
+    // RPC 成功也可能仍返回旧值。使用合并后的配置确认，不能把旧模型当作切换成功。
+    let (config, models, gateway) = selection_state(session);
+    let remaining = pending_writes(&config, &models, &selections, session.plan_option, gateway)
+        .ok_or((Setting::Model, None))?;
+    if let Some((_, setting)) = remaining.into_iter().find(|(_, setting)| setting.holds_message()) {
+        return Err((setting, None));
+    }
+    Ok(())
+}
+
+/// 超时的写入可能稍后才生效，Agent 的当前值已经说不准：清掉，下一句一定重写一次。
+fn forget_current(session: &AcpSession, want: &Write) {
+    match want {
+        Write::Config { id, .. } => {
+            if let Ok(mut config) = session.config.lock() {
+                forget_option(&mut config, id);
+            }
+        }
+        Write::Model(_) => {
+            if let Ok(mut current) = session.current_model.lock() {
+                *current = Some(String::new());
+            }
         }
     }
-    refresh_options(session, sid);
+}
+
+fn forget_option(config: &mut [Value], id: &str) {
+    if let Some(option) = config.iter_mut().find(|option| option["id"] == id) {
+        option["currentValue"] = Value::Null;
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -1484,49 +1622,59 @@ enum Write {
     Model(String),
 }
 
-/// 存档与 Agent 当前值的差：要写的项和它在提示里的叫法。存的值不在 Agent 报的可选值里就不写。
+/// None 表示目标模型已不在清单中。此时跳过设置继续发送，会把排队的消息发给旧模型。
 fn pending_writes(
     config: &[Value],
     models_state: &Value,
     selections: &HashMap<String, String>,
     plan_option: Option<&str>,
-) -> Vec<(Write, &'static str)> {
+    gateway: bool,
+) -> Option<Vec<(Write, Setting)>> {
     use super::options::{config_option, select_choices};
     let mut out = Vec::new();
-    let mut config_write = |category: &str, wanted: Option<&String>, label: &'static str| {
+    let mut config_write = |category: &str, wanted: Option<&String>, setting: Setting| {
         let Some(option) = config_option(config, category) else { return false };
         if let Some(wanted) = wanted {
             let offered = select_choices(option).iter().any(|(value, _)| value == wanted);
             if offered && option["currentValue"].as_str() != Some(wanted.as_str()) {
                 let id = option["id"].as_str().unwrap_or(category).to_string();
-                out.push((Write::Config { id, value: wanted.clone() }, label));
+                out.push((Write::Config { id, value: wanted.clone() }, setting));
             }
         }
         true
     };
-    let model = selections.get("model");
-    let has_model_config = config_write("model", model, "模型");
-    config_write("thought_level", selections.get("effort"), "思考档");
+    let variant = gateway.then(|| super::agy_gateway::selected_variant(models_state, selections)).flatten();
+    let model = variant.as_ref().or_else(|| selections.get("model"));
+    let has_model_config = config_write("model", model, Setting::Model);
+    config_write("thought_level", selections.get("effort"), Setting::Effort);
     if let Some(option) = plan_option {
-        config_write("mode", selections.get(option), "计划");
+        config_write("mode", selections.get(option), Setting::Mode);
     }
-    if !has_model_config {
-        if let Some(model) = model {
+    if let Some(model) = model.filter(|m| !m.is_empty()) {
+        if has_model_config {
+            let option = config_option(config, "model")?;
+            if option["currentValue"] != model.as_str() && !out.iter().any(|(_, s)| *s == Setting::Model) {
+                return None;
+            }
+        } else {
             let offered = models_state["availableModels"]
                 .as_array()
                 .is_some_and(|list| list.iter().any(|m| m["modelId"] == model.as_str()));
-            if offered && models_state["currentModelId"].as_str() != Some(model.as_str()) {
-                out.push((Write::Model(model.clone()), "模型"));
+            if models_state["currentModelId"].as_str() != Some(model.as_str()) {
+                if !offered {
+                    return None;
+                }
+                out.push((Write::Model(model.clone()), Setting::Model));
             }
         }
     }
-    out
+    Some(out)
 }
 
 /// 配置项变了：重算推给前端的模型、思考档清单。
 fn refresh_options(session: &AcpSession, sid: i64) {
-    let config = session.config.lock().map(|c| c.clone()).unwrap_or_default();
-    match super::options::acp_options(&config, &session.opened["models"]) {
+    let (config, models, gateway) = selection_state(session);
+    match super::options::acp_options(&config, &models, gateway) {
         Some(options) => super::options::set(sid, options),
         None => super::options::forget(sid),
     }
@@ -1537,8 +1685,34 @@ fn withheld_command<'a>(text: &'a str, withheld: &[&str]) -> Option<&'a str> {
     withheld.iter().any(|w| w.eq_ignore_ascii_case(name)).then_some(name)
 }
 
-fn on_update(sid: i64, params: &Value) {
+fn on_update(app: &tauri::AppHandle, sid: i64, params: &Value) {
+    apply_update(sid, params, |title| {
+        if let Some(session) = get(sid) {
+            session.titled.mark_done();
+        }
+        super::title::adopt(app, sid, title);
+    });
+}
+
+/// ACP `session_info_update` 携带的新标题（Antigravity 在首句后约 2s 推送；实测 2026-12-12
+/// `acp-server-*.log`: `Sending session_info_update ... title=...`）。不含 title、空串或 OpenCode
+/// 占位标题一律忽略。
+fn session_info_title(update: &Value) -> Option<String> {
+    if update["sessionUpdate"] != "session_info_update" {
+        return None;
+    }
+    update["title"]
+        .as_str()
+        .and_then(super::title::clean)
+        .filter(|t| !t.starts_with("New session - "))
+}
+
+fn apply_update(sid: i64, params: &Value, on_title: impl FnOnce(&str)) {
     let update = &params["update"];
+    if let Some(title) = session_info_title(update) {
+        on_title(&title);
+        return;
+    }
     if update["sessionUpdate"] == "available_commands_update" {
         let withheld = get(sid).map(|s| s.withheld).unwrap_or_default();
         if let Some(list) = super::commands::acp_available(update, withheld) {
@@ -1565,29 +1739,16 @@ fn on_update(sid: i64, params: &Value) {
 }
 
 /// 一张卡挂到审批表上等人作答，记进 open_requests 以便中断、退出时撤回。不设截止时间。
-fn hold(broker: &crate::pty::PtyBroker, sid: i64, request: &ApprovalRequest) -> ApprovalDecision {
-    let session = get(sid);
-    if let Some(s) = &session {
-        if let Ok(mut open) = s.open_requests.lock() {
-            open.push(request.request_id.clone());
-        }
-    }
-    let decision = match &session {
-        Some(s) => super::requests::hold(&s.app, broker, request, super::requests::Subject::Tool, NO_DEADLINE),
-        // 会话已经不在表里（进程刚退出）：没有日志可写，照旧挂卡（随即被撤回）。
-        None => broker.hold_external_approval(request, NO_DEADLINE),
-    };
-    if let Some(s) = &session {
-        if let Ok(mut open) = s.open_requests.lock() {
-            open.retain(|id| id != &request.request_id);
-        }
-    }
-    decision
+fn hold(session: &AcpSession, key: &str, request: &ApprovalRequest) -> ApprovalDecision {
+    session.open_requests.hold(key, &request.request_id, || {
+        super::requests::hold(&session.app, &session.broker, request, super::requests::Subject::Tool, NO_DEADLINE)
+    })
 }
 
 /// 一个 ACP 权限请求走现有审批卡，返回 `session/request_permission` 的整个响应（`{outcome, ...}`）。
 fn ask_permission(
-    broker: &crate::pty::PtyBroker,
+    session: &AcpSession,
+    key: &str,
     provider: &str,
     sid: i64,
     params: &Value,
@@ -1596,33 +1757,41 @@ fn ask_permission(
     // Antigravity 没有表单能力时把提问伪装成权限请求：做成提问卡，完全访问也不替用户答：
     // 这是在问用户，不是在要权限。
     if let Some(card) = interaction_question(provider, sid, params) {
-        let decision = hold(broker, sid, &card);
+        let decision = hold(session, key, &card);
         return json!({"outcome": interaction_outcome(&decision, options)});
     }
     // 提问工具走权限请求、答案放响应顶层 `answers`（qwen 的 ask_user_question）：同上，不替用户答。
     if let Some((card, questions)) = tool_questions(provider, sid, params) {
-        let decision = hold(broker, sid, &card);
+        let decision = hold(session, key, &card);
         return tool_questions_reply(&decision, &questions, options);
     }
     // 完全访问：宿主替用户允许，不弹卡。
-    if get(sid).is_some_and(|s| s.auto_allow) {
+    if session.auto_allow {
         return json!({"outcome": outcome_for(&ApprovalDecision::Allow, options)});
     }
     let request = approval_request(provider, sid, params);
-    let decision = hold(broker, sid, &request);
+    let decision = hold(session, key, &request);
     json!({"outcome": outcome_for(&decision, options)})
 }
 
-/// `toolCall._meta.toolName == "ask_user_question"` 且 `rawInput.questions` 是数组的权限请求是提问，
+/// 权限请求里的提问工具（`toolCall._meta.toolName` / `name` 命中已知提问工具名，或带 `questions` 数组）：
 /// 不是要权限（qwen 0.29.1：选项只有 Submit / Cancel，答案要放响应顶层 `answers`，键是问题序号
 /// 「0」「1」…、值是字符串；不带 answers 时模型收到「No valid answers were provided.」）。
 /// 题目形状和 Claude AskUserQuestion 一致，直接做成提问卡。按协议形状认，不按 agent 名认。
 fn tool_questions(provider: &str, sid: i64, params: &Value) -> Option<(ApprovalRequest, Vec<Value>)> {
     let call = &params["toolCall"];
-    if call["_meta"]["toolName"] != "ask_user_question" {
+    let tool_name = call["_meta"]["toolName"]
+        .as_str()
+        .or_else(|| call["name"].as_str())
+        .unwrap_or_default();
+    if !meowo_agent::tool_semantics::is_ask_tool_name(tool_name) {
         return None;
     }
-    let questions = call["rawInput"]["questions"].as_array().filter(|q| !q.is_empty())?.clone();
+    let questions = call["rawInput"]["questions"]
+        .as_array()
+        .or_else(|| call["rawInput"]["Questions"].as_array())
+        .filter(|q| !q.is_empty())?
+        .clone();
     let call_id = call["toolCallId"].as_str().unwrap_or("question");
     Some((question_card(provider, sid, call_id, questions.clone()), questions))
 }
@@ -1759,7 +1928,8 @@ fn interaction_outcome(decision: &ApprovalDecision, options: &[Value]) -> Value 
 /// `{action:"cancel"}`，拒绝回 `{action:"decline"}`。表单看不懂时回 -32602
 /// `Unsupported ACP elicitation form`。
 fn ask_form(
-    broker: &crate::pty::PtyBroker,
+    session: &AcpSession,
+    key: &str,
     provider: &str,
     sid: i64,
     params: &Value,
@@ -1767,7 +1937,7 @@ fn ask_form(
     let form = parse_form(params).map_err(|e| (-32602, e))?;
     let call_id = params["toolCallId"].as_str().unwrap_or("form");
     let card = question_card(provider, sid, call_id, form.questions());
-    let decision = hold(broker, sid, &card);
+    let decision = hold(session, key, &card);
     Ok(form.reply(&decision))
 }
 
@@ -2110,6 +2280,18 @@ mod tests {
         assert!(!journal.in_self_turn(), "收完不再挡着排队的话");
     }
 
+    /// 切模型超时后换回原来的：当前值已经说不准，必须重写一次，不能当成没变化直接发。
+    #[test]
+    fn going_back_after_a_timed_out_switch_is_written_again() {
+        let mut config = vec![json!({"id": "model", "category": "model", "currentValue": "a",
+            "options": [{"value": "a", "name": "A"}, {"value": "b", "name": "B"}]})];
+        let back = HashMap::from([("model".to_string(), "a".to_string())]);
+        assert!(pending_writes(&config, &Value::Null, &back, None, false).unwrap().is_empty());
+        forget_option(&mut config, "model");
+        let writes = pending_writes(&config, &Value::Null, &back, None, false).unwrap();
+        assert_eq!(writes, vec![(Write::Config { id: "model".into(), value: "a".into() }, Setting::Model)]);
+    }
+
     /// 对话界面宿主：cwd 是虚拟工作区的中枢目录时，new/load/resume/fork 都带 additionalDirectories；
     /// 其余目录不带（redteam-1 验收 3）。
     #[test]
@@ -2159,21 +2341,32 @@ mod tests {
             ("effort".to_string(), "high".to_string()),
             ("agent".to_string(), "plan".to_string()),
         ]);
-        let writes: Vec<_> = pending_writes(&config, &Value::Null, &picked, Some("agent")).into_iter().map(|(w, _)| w).collect();
+        let writes: Vec<_> = pending_writes(&config, &Value::Null, &picked, Some("agent"), false).unwrap().into_iter().map(|(w, _)| w).collect();
         assert_eq!(writes, [
             Write::Config { id: "model".into(), value: "b".into() },
             Write::Config { id: "mode".into(), value: "plan".into() },
         ]);
         // 没声明计划选项的家（Kimi、Antigravity 的 mode 是权限档）不写计划；Agent 没报的值不写。
         let odd = HashMap::from([("model".to_string(), "zzz".to_string()), ("agent".to_string(), "plan".to_string())]);
-        assert!(pending_writes(&config, &Value::Null, &odd, None).is_empty());
+        assert!(pending_writes(&config, &Value::Null, &odd, None, false).is_none());
+    }
+
+    #[test]
+    fn relay_gateway_writes_the_exact_offered_variant() {
+        let state = json!({"currentModelId":"gemini-4-neon-high","availableModels":[
+            {"modelId":"gemini-4-neon-high"},{"modelId":"gemini-4-neon-low"}
+        ]});
+        let mut picked = HashMap::from([("model".into(),"gemini-4-neon".into()),("effort".into(),"low".into())]);
+        assert_eq!(pending_writes(&[], &state, &picked, None, true).unwrap()[0].0, Write::Model("gemini-4-neon-low".into()));
+        picked.insert("effort".into(), "ultra".into());
+        assert!(pending_writes(&[], &state, &picked, None, true).unwrap().is_empty());
     }
 
     #[test]
     fn model_falls_back_to_set_model_without_a_model_config() {
         let state = json!({"availableModels": [{"modelId": "g1"}, {"modelId": "g2"}], "currentModelId": "g1"});
         let picked = HashMap::from([("model".to_string(), "g2".to_string())]);
-        let writes: Vec<_> = pending_writes(&[], &state, &picked, None).into_iter().map(|(w, _)| w).collect();
+        let writes: Vec<_> = pending_writes(&[], &state, &picked, None, false).unwrap().into_iter().map(|(w, _)| w).collect();
         assert_eq!(writes, [Write::Model("g2".into())]);
     }
 
@@ -2701,6 +2894,7 @@ mod tests {
         .unwrap();
         let spec = meowo_agent::registry::by_id("kimi").and_then(|a| a.acp()).unwrap();
         let mut launched = Launched {
+            gateway: None,
             child,
             pid: 0,
             peer: Peer::start(Box::new(std::io::empty()), Box::new(std::io::sink()), |_| {}),
@@ -2722,5 +2916,28 @@ mod tests {
         // 再收一次（abort 之后又 kill）不出错，也不碰别的 token。
         launched.kill();
         assert_eq!(broker.chat_token_owner(&reopened), Some(42));
+    }
+
+    #[test]
+    fn session_info_update_adopts_agent_title() {
+        let mut adopted = None;
+        apply_update(
+            1,
+            &json!({"update": {"sessionUpdate": "session_info_update", "title": "  \"GUI Pop-up Removal Suggestion\"  "}}),
+            |t| adopted = Some(t.to_string()),
+        );
+        assert_eq!(adopted.as_deref(), Some("GUI Pop-up Removal Suggestion"));
+
+        // 空串、null、缺 title（如 opencode 重试通知）与 OpenCode 占位标题都不采用。
+        for ignored in [
+            json!({"update": {"sessionUpdate": "session_info_update", "title": "   "}}),
+            json!({"update": {"sessionUpdate": "session_info_update", "title": null}}),
+            json!({"update": {"sessionUpdate": "session_info_update", "_meta": {"opencode/retry": null}}}),
+            json!({"update": {"sessionUpdate": "session_info_update", "title": "New session - 2026-12-12T15:00:00Z"}}),
+        ] {
+            let mut got = None;
+            apply_update(1, &ignored, |t| got = Some(t.to_string()));
+            assert_eq!(got, None, "不应采用：{ignored}");
+        }
     }
 }

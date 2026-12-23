@@ -943,16 +943,22 @@ FunctionEnd
 ; 8. Finish page
 ; MEOWO-BEGIN done-page
 ; 上游 FINISH 页换成同视觉体系的自绘完成页：桌面快捷方式勾选已挪进主页
-; （建档时机随之挪进 Section），这里零决策——一颗「立即体验」+ 其下一个「关闭」链接。
+; （建档时机随之挪进 Section）。全新安装直接进入对话，覆盖安装保留「立即体验」和「关闭」。
 Page custom MeowoDonePage
 
 Function RunMainBinary
-  nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
+  nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "--open-chat"
 FunctionEnd
 
 Function MeowoDonePage
   ; passive 跳过（等价上游 FINISH 的 SkipIfPassive；自动关窗由 Section 的 SetAutoClose 承担）。
   ${If} $PassiveMode = 1
+    Return
+  ${EndIf}
+  ; 静默安装不创建页面，/P 和 /UPDATE 仍由 .onInstSuccess 按 /R 决定是否重启。
+  ${If} $MeowoHasExisting = 0
+  ${AndIf} $UpdateMode <> 1
+    Call RunMainBinary
     Return
   ${EndIf}
   Call MeowoEnsureBg

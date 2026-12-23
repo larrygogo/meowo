@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { joinArgs, splitArgs } from "./AgentLaunchCustom";
+import { codexEffortArgs, joinArgs, splitArgs } from "../../features/modelMode/launchArgs";
+
+it("思考等级读取最后一个覆盖值，重设时保留其他参数", () => {
+  const args = ["-c", "model_reasoning_effort=low", "--model", "custom", '--config=model_reasoning_effort="high"'];
+  expect(codexEffortArgs(args).level).toBe("high");
+  expect(codexEffortArgs(args).set("xhigh")).toEqual(["--model", "custom", "-c", "model_reasoning_effort=xhigh"]);
+  expect(codexEffortArgs(args).set("")).toEqual(["--model", "custom"]);
+});
 
 describe("启动参数切分与写回", () => {
   it("写回后能原样切回来，包括结尾带反斜杠、带引号、空串", () => {

@@ -44,6 +44,7 @@ pub const PARENT_AGENT_SESSION_STAMP_ENV_KEYS: &[&str] = &[
     "MEOWO_PTY_LAUNCH",
     "MEOWO_PTY_DB",
     "MEOWO_PROFILE",
+    "MEOWO_RESUME",
 ];
 
 /// 各 Agent 的账号隔离目录环境变量：启动受管 agent 子进程前必须先剥离父进程继承的值，
@@ -52,6 +53,7 @@ pub const PARENT_AGENT_SESSION_STAMP_ENV_KEYS: &[&str] = &[
 pub const INHERITED_PROFILE_DIR_ENV_KEYS: &[&str] = &[
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
+    "GROK_HOME",
     "KIMI_CODE_HOME",
     "OPENCODE_CONFIG_DIR",
     "XDG_DATA_HOME",
@@ -60,6 +62,12 @@ pub const INHERITED_PROFILE_DIR_ENV_KEYS: &[&str] = &[
     "XDG_STATE_HOME",
     "OPENCODE_DB",
     "OPENCODE_AUTH_CONTENT",
+    // Antigravity 的中转身份也随账号切换。宿主和已打开的终端都可能持有上一账号的值。
+    "AGY_LLM_GATEWAY_URL",
+    "AGY_LLM_GATEWAY_API_KEY",
+    "AGY_LLM_GATEWAY_MODELS",
+    "AGY_LLM_GATEWAY_WIRE_PROTOCOL",
+    "AGY_LLM_GATEWAY_HEADERS",
 ];
 
 /// 返回需要清理的环境变量名序列。`strip_profile_dirs = true` 时一并清理账号隔离目录变量。
@@ -225,8 +233,10 @@ mod tests {
             "MEOWO_PTY_TOKEN",
             "MEOWO_PTY_PROTOCOL",
             "MEOWO_PROFILE",
+            "MEOWO_RESUME",
             "CLAUDE_CONFIG_DIR",
             "CODEX_HOME",
+            "GROK_HOME",
             "KIMI_CODE_HOME",
             "OPENCODE_CONFIG_DIR",
             "XDG_DATA_HOME",

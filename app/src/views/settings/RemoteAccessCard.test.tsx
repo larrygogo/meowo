@@ -29,6 +29,52 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("RemoteAccessCard", () => {
+  it("草稿恢复只回填地址，正在用自建服务时恢复会切换服务", async () => {
+    api.getSettings.mockResolvedValue({ ...SETTINGS_DEFAULTS, remote_access_enabled: true });
+    api.remoteAccessInfo.mockResolvedValue({ enabled: true, port: 18620, token: TOKEN, ips: [], lastError: null });
+    render(<RemoteAccessCard />);
+    const input = await screen.findByLabelText(zh.remote.directOrigin) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "bad" } });
+    fireEvent.click(screen.getByRole("button", { name: "恢复默认" }));
+    expect(input.value).toBe("https://p2p.meowo.io");
+    expect(api.setSettings).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: "https://meowo.demo.workers.dev" } });
+    fireEvent.click(screen.getByRole("button", { name: zh.remote.directStart }));
+    await screen.findByRole("button", { name: zh.remote.directOff });
+    fireEvent.click(screen.getByRole("button", { name: "恢复默认" }));
+    await waitFor(() => expect(api.setSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ remote_direct_origin: "https://p2p.meowo.io" }),
+    ));
+    expect(screen.queryByRole("button", { name: "恢复默认" })).toBeNull();
+  });
+
+  it("开启直连后才保存预填的服务地址", async () => {
+    api.getSettings.mockResolvedValue({ ...SETTINGS_DEFAULTS, remote_access_enabled: true });
+    api.remoteAccessInfo.mockResolvedValue({ enabled: true, port: 18620, token: TOKEN, ips: [], lastError: null });
+    render(<RemoteAccessCard />);
+    const button = await screen.findByRole("button", { name: zh.remote.directStart });
+    expect(api.setSettings).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    await waitFor(() => expect(api.setSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ remote_direct_origin: "https://p2p.meowo.io" }),
+    ));
+  });
+
+  it("已部署的直连优先，配对链接不带 HTTP 令牌", async () => {
+    const origin = "https://meowo.demo.workers.dev";
+    const key = "ac".repeat(32);
+    api.getSettings.mockResolvedValue({ ...SETTINGS_DEFAULTS, remote_access_enabled: true, remote_direct_origin: origin });
+    api.remoteAccessInfo.mockResolvedValue({
+      enabled: true, port: 18620, token: TOKEN, direct: { origin, key },
+      ips: [{ ip: "100.64.0.7", kind: "tailscale" }], lastError: null,
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    render(<RemoteAccessCard />);
+    fireEvent.click(await screen.findByText(zh.remote.copy));
+    expect(writeText).toHaveBeenCalledWith(origin + "/#direct=" + key);
+  });
+
   it("开启后二维码在场,复制拿到含 token 的完整地址;有 Tailscale 默认选它", async () => {
     api.getSettings.mockResolvedValue({
       ...SETTINGS_DEFAULTS,
@@ -62,8 +108,8 @@ describe("RemoteAccessCard", () => {
     expect(screen.queryByText(copied)).toBeNull();
     // 二维码就地生成(uqr renderSVG),扫码区确有 <svg>。
     expect(document.querySelector(".remote-qr svg")).toBeTruthy();
-    // 选中候选的可达性说明如实标注。
-    expect(screen.getByText(zh.remote.hintTailscale)).toBeTruthy();
+    // 只开了远程访问、没开直连时，「高级」里有直连服务地址，主卡不再堆说明。
+    expect(screen.getByText(zh.remote.advanced)).toBeTruthy();
   });
 
   // 手机推送(Bark)搬去「通知」页(设置页精简 2026-11-19,测试在 About.notify.test.tsx),这里不再出现。
@@ -81,7 +127,7 @@ describe("RemoteAccessCard", () => {
     api.remoteAccessInfo.mockResolvedValue({ enabled: false, port: 18620, token: "", ips: [], lastError: null });
     render(<RemoteAccessCard />);
 
-    // 关闭态只显开关 + 端口,不渲染二维码;也不再单占一行写「关闭时手机无法连接」
+    // 关闭态只显开关,不渲染二维码;也不再单占一行写「关闭时手机无法连接」
     // (开关的说明已经讲清楚了,设置页实拍那一行是孤零零的空行)。
     await screen.findByRole("switch", { name: zh.remote.enable });
     expect(screen.queryByText(zh.remote.offHint)).toBeNull();

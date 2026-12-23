@@ -117,6 +117,10 @@ pub(crate) fn configure_chat_cmd(
 
 /// 这条会话是否已经交换过回合（发过消息或收过回复）；读不到会话行按交换过算，避免误新开覆盖历史。
 pub(crate) fn exchanged_turns(sid: i64) -> bool {
+    // 换引擎接过来的对话：前面的回合是别家的，不能算进来。
+    if super::handoff_context::unused(sid) {
+        return false;
+    }
     crate::open_store(&crate::db_path())
         .ok()
         .and_then(|store| store.session_header(sid).ok())

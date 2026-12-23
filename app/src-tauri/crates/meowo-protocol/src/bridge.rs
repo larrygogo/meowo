@@ -188,6 +188,8 @@ bridged_args!(GitFileDiffArgs {
     path: String,
     untracked: bool,
     #[serde(default)]
+    staged: Option<bool>,
+    #[serde(default)]
     base: Option<String>,
     #[serde(default)]
     session_cwd: Option<String>
@@ -588,6 +590,15 @@ bridged_args!(PromptQueueEntryArgs {
     id: i64
 });
 
+bridged_args!(PromptQueueDispatchChatArgs {
+    #[cfg_attr(test, ts(type = "number"))]
+    session_id: i64,
+    #[cfg_attr(test, ts(type = "number | null"))]
+    id: Option<i64>,
+    // 缺少消息编号不能默认为放行整批，调用方必须明确是中断后续发。
+    after_interrupt: bool
+});
+
 bridged_args!(PromptQueueReorderArgs {
     #[cfg_attr(test, ts(type = "number"))]
     session_id: i64,
@@ -600,7 +611,10 @@ bridged_args!(PromptQueueFinishArgs {
     session_id: i64,
     #[cfg_attr(test, ts(type = "number"))]
     id: i64,
-    delivered: bool
+    delivered: bool,
+    #[serde(default)]
+    #[cfg_attr(test, ts(type = "number | null", optional))]
+    claimed_at: Option<i64>
 });
 
 bridged_args!(SavePastedAttachmentArgs {
@@ -689,6 +703,34 @@ bridged_args!(QueueSessionSettingsArgs {
     request: serde_json::Value
 });
 
+/// 不传 source 跟随全局账号。传了 source 且 id 为 null 时明确使用系统默认登录。
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/bridge/"))]
+#[serde(deny_unknown_fields)]
+pub struct ModelSource {
+    pub id: Option<String>,
+    pub relay: bool,
+}
+
+bridged_args!(SwitchSessionSourceArgs {
+    #[cfg_attr(test, ts(type = "number"))]
+    session_id: i64,
+    provider: String,
+    from: ModelSource,
+    source: ModelSource,
+    model: String
+});
+
+bridged_args!(SwitchSessionEngineArgs {
+    #[cfg_attr(test, ts(type = "number"))]
+    session_id: i64,
+    from: String,
+    provider: String,
+    source: Option<ModelSource>,
+    model: Option<String>
+});
+
 bridged_args!(NewSessionArgs {
     cwd: String,
     provider: String,
@@ -698,6 +740,8 @@ bridged_args!(NewSessionArgs {
     terminal: Option<String>,
     #[serde(default)]
     options: Option<std::collections::HashMap<String, String>>,
+    #[serde(default)]
+    source: Option<ModelSource>,
     // 附加目录已按用户要求去掉，新页面不再发它。字段仍收下并忽略：手机上没刷新的旧页面
     // 还会带 extraDirs，deny_unknown_fields 会把它们的每次新建都打成 400。TS 侧同样不导出。
     #[serde(default)]

@@ -204,7 +204,7 @@ describe("正文消息", () => {
 describe("排队投递", () => {
   it("空闲、连着、没扣下时，自动领取排着的第一条发出去，并结算队列", async () => {
     const held = { id: 7, sessionId: 0, state: "held", draft: { prompt: "排着的", attachments: [] } } as unknown as QueuedPromptDto;
-    api.promptQueueClaim.mockImplementation(async (_sid: number, id: number) => ({ ...held, id }));
+    api.promptQueueClaim.mockImplementation(async (_sid: number, id: number) => ({ ...held, id, updatedAt: 71 }));
     const sid = ++nextSid;
     const queued = { ...held, sessionId: sid };
     const { submits, deps } = setup({
@@ -216,7 +216,7 @@ describe("排队投递", () => {
     });
     await waitFor(() => expect(api.promptQueueClaim).toHaveBeenCalledWith(sid, 7));
     await waitFor(() => expect(submits).toEqual(["排着的"]));
-    await waitFor(() => expect(api.promptQueueFinish).toHaveBeenCalledWith(sid, 7, true));
+    await waitFor(() => expect(api.promptQueueFinish).toHaveBeenCalledWith(sid, 7, true, 71));
     expect(deps.queue.setQueueBusy).toHaveBeenCalledWith(true);
   });
 

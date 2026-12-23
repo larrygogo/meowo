@@ -3,11 +3,16 @@
 /// 从 ChatWindow 拆出（对照 Kimi 把输入区状态与持久化放在 composer 自己的模块里）：这些都是
 /// 不碰 React 的纯函数，单独放着可以脱离五千行的组件单测。
 import type { AgentId } from "../../api";
+import { commitDesktopDraft, restoreDesktopDrafts as restoreDrafts } from "./desktopDrafts";
 import type { SessionSurface } from "../sessionSurface";
 
+export type AnnotationBox = { x: number; y: number; w: number; h: number; note: string };
 export type Attachment = { path: string; name: string; image: boolean;
   /** 字节数，仅粘贴来源有（File.size 现成）；文件选择器只给路径，拿大小要多一次 IPC，不值。 */
-  size?: number };
+  size?: number;
+  /** 再次标注从原图恢复可编辑的框。保留原说明块，用于辨认用户改过的正文。 */
+  annotation?: { label: string; source: string; boxes: AnnotationBox[]; block: string };
+};
 
 /** 附件卡片的体积行。附件都是本地小文件，GB 档没有出场机会。 */
 export function formatBytes(bytes: number): string {
@@ -15,7 +20,7 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 100 * 1024 ? 1 : 0)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
-const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"]);
+const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "ico"]);
 
 export function attachmentOf(path: string): Attachment {
   const name = path.split(/[\\/]/).pop() || path;
@@ -30,6 +35,7 @@ export function attachmentOf(path: string): Attachment {
  *  草稿静默丢），各写各的 key 才没有竞态。 */
 const DRAFTS_KEY = "meowo-chat-drafts"; // 旧版整表格式，首次读取时拆成按会话 key 后删除
 const DRAFT_KEY_PREFIX = "meowo-chat-draft:";
+export const restoreDesktopDrafts = () => restoreDrafts(DRAFT_KEY_PREFIX);
 type StoredDraft = { prompt: string; attachments: Attachment[]; at?: number };
 /** 校验一条草稿的形状；坏数据返回 null（当无草稿）。 */
 function parseStoredDraft(value: unknown): { prompt: string; attachments: Attachment[] } | null {
@@ -45,7 +51,7 @@ export function loadStoredDrafts(): Map<number, { prompt: string; attachments: A
   try {
     // 旧版整表迁移：逐条落成按会话 key 再删整表；中途失败留下次启动再迁（整表还在）。
     const legacy = localStorage.getItem(DRAFTS_KEY);
-    if (legacy) {
+    if (legacy) try {
       for (const [id, value] of Object.entries(JSON.parse(legacy) as Record<string, StoredDraft>)) {
         // 落盘用 parseStoredDraft 的规范化结果而不是原始 value——否则未清洗的
         // attachments(以及非数字 at)会被原样迁进新格式。at 非数字时按现在计,
@@ -56,13 +62,14 @@ export function loadStoredDrafts(): Map<number, { prompt: string; attachments: A
         localStorage.setItem(DRAFT_KEY_PREFIX + id, JSON.stringify({ ...parsed, at }));
       }
       localStorage.removeItem(DRAFTS_KEY);
-    }
+    } catch { window.dispatchEvent(new Event("draft-save-error")); }
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
       if (!key?.startsWith(DRAFT_KEY_PREFIX)) continue;
       const id = Number(key.slice(DRAFT_KEY_PREFIX.length));
       if (!Number.isSafeInteger(id)) continue;
-      const draft = parseStoredDraft(JSON.parse(localStorage.getItem(key) || "null"));
+      let draft;
+      try { draft = parseStoredDraft(JSON.parse(localStorage.getItem(key) || "null")); } catch { continue; }
       if (draft) map.set(id, draft);
     }
   } catch { /* 坏数据当无草稿 */ }
@@ -70,15 +77,19 @@ export function loadStoredDrafts(): Map<number, { prompt: string; attachments: A
 }
 
 /** 写一条会话草稿（空草稿删条目，发送成功清空输入框即自动清理），再按 LRU 保 20 条。
- *  每会话一个 key，只写 / 删自己这条：多窗并存互不覆盖，无读-改-写竞态。存储失败静默。 */
-export function saveStoredDraft(sessionId: number, prompt: string, attachments: Attachment[]): void {
+ *  每个会话单独存。对话里换账号或引擎时，调用方会等到持久化成功再切换。 */
+export async function saveStoredDraft(sessionId: number, prompt: string, attachments: Attachment[]): Promise<boolean> {
+  const key = DRAFT_KEY_PREFIX + sessionId;
   try {
+    const existing = localStorage.getItem(key);
     if (!prompt.trim() && attachments.length === 0) {
-      localStorage.removeItem(DRAFT_KEY_PREFIX + sessionId);
-    } else {
-      const draft: StoredDraft = { prompt, attachments, at: Date.now() };
-      localStorage.setItem(DRAFT_KEY_PREFIX + sessionId, JSON.stringify(draft));
+      if (existing === null) return true;
+      localStorage.removeItem(key);
+      return commitDesktopDraft(key, null, []);
     }
+    const value = JSON.stringify({ prompt, attachments, at: Date.now() });
+    localStorage.setItem(key, value);
+    if (existing !== null) return commitDesktopDraft(key, value, []);
     // LRU 保 20 条：先收集再删——localStorage.key 按下标枚举，边删边数会跳项。
     const stored: { key: string; at: number }[] = [];
     for (let i = 0; i < localStorage.length; i++) {
@@ -88,11 +99,14 @@ export function saveStoredDraft(sessionId: number, prompt: string, attachments: 
       try { at = (JSON.parse(localStorage.getItem(key) || "{}") as StoredDraft).at ?? 0; } catch { /* 坏数据排最旧 */ }
       stored.push({ key, at });
     }
-    if (stored.length > 20) {
-      stored.sort((a, b) => b.at - a.at);
-      for (const stale of stored.slice(20)) localStorage.removeItem(stale.key);
-    }
-  } catch { /* 存储失败不影响输入 */ }
+    stored.sort((a, b) => b.at - a.at);
+    const stale = stored.slice(20).map((item) => item.key);
+    for (const removed of stale) localStorage.removeItem(removed);
+    return commitDesktopDraft(key, value, stale);
+  } catch {
+    window.dispatchEvent(new Event("draft-save-error"));
+    return false;
+  }
 }
 
 /** 新建页草稿只记用户在新建页亲手改过的东西：没改过的项每次打开现取（设置里的默认 Agent、
@@ -144,11 +158,15 @@ export function loadStoredNewSessionDraft(): NewSessionDraft | null {
 }
 
 /** 各块状态分别写自己负责的字段，避免输入区与表单的保存 effect 互相覆盖。 */
-export function saveStoredNewSessionDraft(patch: Partial<NewSessionDraft>): void {
+export function saveStoredNewSessionDraft(patch: Partial<NewSessionDraft>): boolean {
   try {
     const next = { ...(loadStoredNewSessionDraft() ?? emptyNewSessionDraft()), ...patch };
     localStorage.setItem(NEW_SESSION_DRAFT_KEY, JSON.stringify(next));
-  } catch { /* 存储失败不影响继续新建 */ }
+    return true;
+  } catch {
+    window.dispatchEvent(new Event("draft-save-error"));
+    return false;
+  }
 }
 
 export function clearStoredNewSessionDraft(): void {

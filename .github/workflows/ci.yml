@@ -15,9 +15,69 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  # 前端：与平台无关，只在 Linux 上跑一次。Rust 部分要按平台编（cfg(macos) 代码只在 macOS 上
-  # 编得到），放在下面的 check 双矩阵里。两个 job 并行。
-  frontend:
+  # Rust 也会读前端源码。api.ts、生成契约和测试样例要跑原生检查；
+  # window.rs 还会核对 styles.css 的窗口底色，普通样式和翻译改动则只需前端检查。
+  scope:
+    runs-on: ubuntu-latest
+    outputs:
+      ui_only: ${{ steps.paths.outputs.ui_only }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        if: github.event_name == 'pull_request'
+        with:
+          # The PR merge ref can have a different first-parent shape from the base.
+          # Fetch the base explicitly so the path comparison never sees a missing object.
+          fetch-depth: 0
+      - id: paths
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git diff --no-renames --name-only -z "$BASE" HEAD > "$RUNNER_TEMP/paths"
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              app/src/api.ts|app/src/generated/*|app/src/test/*) exit 0 ;;
+              app/src/styles.css)
+                git diff --quiet --text -G'--cc-window-bg:' "$BASE" HEAD -- "$path" || exit 0 ;;
+              app/src/*.ts|app/src/*.tsx|app/src/*.css|app/visual/*.webp) ;;
+              *) exit 0 ;;
+            esac
+          done < "$RUNNER_TEMP/paths"
+          echo 'ui_only=true' >> "$GITHUB_OUTPUT"
+
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - name: 安装 Bun
+        id: bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        # 版本与重试的理由见 check job 同名步骤。
+        continue-on-error: true
+        with:
+          bun-version-file: .bun-version
+      - name: 安装 Bun（重试）
+        if: steps.bun.outcome == 'failure'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - name: Bun 包缓存
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('app/bun.lock') }}
+      - name: 安装前端依赖
+        working-directory: app
+        run: bun install --frozen-lockfile
+      - working-directory: app
+        run: bunx vitest run --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -53,13 +113,12 @@ jobs:
         # eval 本身要真实 CLI 和额度，手动跑（node scripts/eval/run.mjs）；这里只跑评分器的正反例，
         # 并核对 eval 取的 Meowo 文案（拒绝文本、起标题指令、资料围栏）在源码里还找得到。
         run: node --test scripts/eval/grade.test.mjs
-      - name: 前端单测
-        working-directory: app
-        run: bunx vitest run
       - name: Agent 桥接契约
         run: node scripts/test-agent-contracts.mjs
-      - name: 发布说明与试用通道脚本
-        run: node --test scripts/check-release-notes.test.mjs scripts/update-channel.test.mjs
+      - name: 检查 CLI 安装位置与版本识别
+        run: node --test scripts/cli-drift.test.mjs
+      - name: 发布说明、试用通道与 winget 脚本
+        run: node --test scripts/check-release-notes.test.mjs scripts/update-channel.test.mjs scripts/winget-sync.test.mjs
       # 团队托管文件随 Meowo 公开发布，推上去就收不回：本机路径、出处日期、邮箱命中就失败。
       # 项目名、公司名这类词不能写进公开仓库：私有词表放在仓库密钥 TEAM_PRIVATE_TERMS 里（一行一个），
       # 命中时日志只打印第几个词。fork 来的 PR 拿不到密钥，只跑通用规则；本仓库的 PR 和 main 上缺密钥直接失败，
@@ -87,15 +146,146 @@ jobs:
         working-directory: app
         run: bun run build:mobile
 
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: web
+          path: |
+            app/dist
+            app/dist-mobile
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  frontend:
+    needs: [build, unit]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.build.result }}" = success && test "${{ needs.unit.result }}" = success
+
+  # 公开仓库的 PR 能改工作流。只有私有仓库能调度 Mac，公开 CI 只读仓库主人的状态回报。
+  # 名称里的 PR 号与合并提交供 Mac 查询。每次重跑都要匹配新的 run_attempt。
+  mac_route:
+    name: Mac PR ${{ github.event.number }} ${{ github.sha }}
+    needs: scope
+    # 仓库变量在 Mac 关机时也能切换。跳过调度后 hosted_mac 仍会执行完整检查。
+    if: >-
+      github.event_name == 'pull_request' && github.repository == 'larrygogo/meowo' &&
+      needs.scope.outputs.ui_only != 'true' && vars.MACOS_RUNNER != 'github'
+    runs-on: ubuntu-latest
+    timeout-minutes: 185
+    permissions:
+      statuses: read
+      pull-requests: read
+    outputs:
+      result: ${{ steps.route.outputs.result }}
+    steps:
+      - id: route
+        name: 等待 Mac mini，贴 ci:github-macos 标签可切换到 GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.number }}
+          OWNER_PR: ${{ github.event.pull_request.user.id == 15634028 && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id }}
+        shell: python
+        run: |
+          import json, os, subprocess, time
+
+          env = os.environ
+          key = f'{env["GITHUB_RUN_ID"]}.{env["GITHUB_RUN_ATTEMPT"]} {env["GITHUB_SHA"]}'
+
+          def api(path):
+              url = f'repos/{env["GITHUB_REPOSITORY"]}/{path}'
+              return json.loads(subprocess.check_output(["gh", "api", url], timeout=8))
+
+          def finish(state):
+              with open(env["GITHUB_OUTPUT"], "a") as output:
+                  print(f"result={state}", file=output)
+              print("Mac mini ·", state)
+
+          def wait():
+              start = time.monotonic()
+              deadline = start + (90 if env["OWNER_PR"] == "true" else 45)
+              check_labels = start
+              last = None
+              while time.monotonic() < deadline:
+                  if time.monotonic() - start >= 180 * 60:
+                      print("::error::等待 Mac mini 超过 3 小时，请重跑或指定 GitHub")
+                      return finish("failure")
+                  try:
+                      # 重跑仍会携带旧事件。读取当前标签，排队时也能直接切换。
+                      if time.monotonic() >= check_labels:
+                          labels = api(f'pulls/{env["PR_NUMBER"]}')["labels"]
+                          if any(label["name"].lower() == "ci:github-macos" for label in labels):
+                              break
+                          check_labels = time.monotonic() + 20
+                      for entry in api(f'commits/{env["HEAD_SHA"]}/statuses?per_page=100'):
+                          if entry["creator"]["id"] != 15634028 or entry["context"] != "meowo/mac-mini":
+                              continue
+                          state = entry["state"]
+                          queued = entry["description"] == key + " queued" and state == "pending"
+                          if entry["description"] != key and not queued:
+                              continue
+                          if state in ("success", "failure"):
+                              return finish(state)
+                          if state == "error":
+                              return print("Mac mini 不可用，转到 GitHub")
+                          # 调度器每 90 秒发一次新状态。同一条旧记录不能延长等待。
+                          if state == "pending" and entry["id"] != last:
+                              last = entry["id"]
+                              deadline = time.monotonic() + 300
+                              print("Mac mini ·", "排队中" if queued else "已接单", flush=True)
+                          break
+                  except (subprocess.SubprocessError, ValueError, OSError):
+                      print("暂时读不到 GitHub 状态，稍后重试", flush=True)
+                  time.sleep(10 if last else 5)
+              print("GitHub · macos-latest")
+
+          wait()
+
   check:
+    name: check (${{ matrix.platform }})
+    needs: [scope, build, rust, mac_route, hosted_mac]
+    if: always()
     strategy:
       fail-fast: false
       matrix:
         platform: [windows-latest, macos-latest]
+    runs-on: ubuntu-latest
+    steps:
+      - name: 验证构建与 Rust 矩阵结果
+        run: |
+          test "${{ needs.scope.result }}" = success
+          test "${{ needs.build.result }}" = success
+          if [[ "${{ needs.scope.outputs.ui_only }}" == true ]]; then
+            test "${{ needs.rust.result }}" = skipped
+            test "${{ needs.hosted_mac.result }}" = skipped
+          elif [[ "${{ matrix.platform }}" == windows-latest ]]; then
+            test "${{ needs.rust.result }}" = success
+          elif [[ "${{ needs.mac_route.outputs.result }}" != "" ]]; then
+            test "${{ needs.mac_route.result }}" = success
+            test "${{ needs.mac_route.outputs.result }}" = success
+          else
+            test "${{ needs.hosted_mac.result }}" = success
+          fi
+
+  rust:
+    name: Rust ${{ matrix.task }} (${{ matrix.platform }})
+    needs: [scope, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.scope.outputs.ui_only != 'true' }}
+    env: &rust-env
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: windows-latest, task: check }
+          - { platform: windows-latest, task: clippy }
     runs-on: ${{ matrix.platform }}
     # 冷缓存 + macOS 全量编译约 15-25 分钟；默认 360 分钟的兜底只会烧配额。
     timeout-minutes: 60
-    steps:
+    steps: &rust-steps
       # 第三方 action 一律 pin 到完整 commit SHA：tag 可被重新指向，等于让别人的仓库
       # 对我们的 CI 有持续写权限（CI 能读代码、能拿 GITHUB_TOKEN）。release.yml 早已
       # 这么做，这里补齐——同一仓库两套标准比两边都不 pin 更糟：会让人以为已经防住了。
@@ -113,13 +303,6 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: .bun-version
-      # setup-bun 只缓存 bun 二进制，不缓存包下载：没有这层缓存时每次 bun install
-      # 都全量走网络。key 按 lockfile 内容滚动。
-      - name: Bun 包缓存
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('app/bun.lock') }}
       # 不带 @stable：rustc/clippy 版本由 app/src-tauri/rust-toolchain.toml 固定，
       # 本地与 CI 必须同一版本（否则 -D warnings 下的 lint 集漂移 = 「在我机器上是好的」）。
       # components 也在那个文件里声明，这里不再重复。
@@ -133,48 +316,48 @@ jobs:
         with:
           # workspace 根在 app/src-tauri（全部 Rust 都住那里），target/ 也在它下面。
           workspaces: app/src-tauri
-          # 默认只在 job 成功时落盘缓存——而「PR 上连续修 lint」恰恰是连续失败的场景，
-          # 不开这个每推一次都从零编译整个依赖树。
-          cache-on-failure: true
-      - name: 生成并校验前后端 IPC 契约
-        working-directory: app/src-tauri
-        # meowo-agent / meowo-store 的 --lib 也在导出（AgentDescriptor / ChatUi 一族、
-        # LiveSession / Session 等，见 docs/architecture/consistency-backlog.md P1-1）；
-        # 集成测试不参与导出，不必跑。
-        run: cargo test -p meowo-protocol -p meowo-agent -p meowo-store --lib && git diff --exit-code -- ../src/generated/contracts ../src/generated/cli-text-deps.json
-      - name: 安装前端依赖
-        working-directory: app
-        run: bun install --frozen-lockfile
-      # 前端产物在这里只为满足 Tauri 编译期校验（frontendDist / resources 必须存在，缺了
-      # cargo test / clippy 直接编不过）。前端单测、类型检查的结论归 frontend job，不在两个
-      # 平台各跑一遍（与平台无关，此前每个 PR 在 Windows、macOS 各花 2 分多钟重复跑）。
-      - name: 构建前端(tsc + vite build)
-        working-directory: app
-        run: bun run build
-      # tauri.conf.json 的 resources 还打包移动端页面(../dist-mobile),同样在编译期校验。
-      # 该产物由 beforeBuildCommand 的 build:mobile 产出;测试/clippy 不走那个钩子,这里补跑。
-      - name: 构建移动端页面(dist-mobile)
-        working-directory: app
-        run: bun run build:mobile
-      # tauri_build 在编译期校验 externalBin 文件存在，编译 meowo-app 前必须先备好 sidecar
-      - name: 准备 meowo-reporter sidecar
-        run: bun scripts/prepare-sidecar.mjs
-      # 同理：tauri.windows.conf.json 的 resources（打包的 ConPTY）也在编译期校验。
-      # 打包路径由 beforeBuildCommand 自动获取；测试/clippy 不走那个钩子，这里补跑。
-      # 非 Windows 平台脚本自跳过；哈希命中时不重复下载。
-      - name: 准备打包版 ConPTY
-        run: bun scripts/fetch-conpty.mjs
+          cache-on-failure: false
+          cache-workspace-crates: true
+          # macOS 拆成单独 job 后沿用原 rust job 的缓存前缀，避免首次全量编译。
+          shared-key: complete-v2-${{ matrix.task }}-rust
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: web
+          path: app
+      - run: bun scripts/prepare-sidecar.mjs --debug
+      - run: bun scripts/fetch-conpty.mjs
       - name: Rust 测试
+        if: matrix.task == 'check'
         working-directory: app/src-tauri
-        run: cargo test --workspace
+        # Windows 的临时 SQLite 库会频繁刷盘，用 runner 的工作盘存放测试临时文件。
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+        run: cargo test --workspace && git diff --exit-code -- ../src/generated/contracts ../src/generated/cli-text-deps.json
       # --all-targets 覆盖测试/示例代码：不带它时 #[cfg(test)] 里的 lint 完全不检查，
       # 而本地开发普遍带（本地比 CI 严 = CI 门禁形同虚设）。matrix 含 macos-latest，
       # macOS 专属模块（src/macos/**）**只有**在这里才被编译——Windows 开发机无法交叉
       # 验证它（objc2 要编译 Objective-C，需 macOS SDK；实测不可行），改那些文件后
       # 必须靠这条 CI 兜底，本地全绿不代表它们能编译。
       - name: Rust clippy
+        if: matrix.task == 'clippy' || runner.os == 'macOS'
         working-directory: app/src-tauri
         run: cargo clippy --workspace --all-targets -- -D warnings
+
+  # Windows 不等 Mac。main、手动触发、未接单、回报中断都走完整的 GitHub macOS 检查。
+  hosted_mac:
+    name: Rust check (macos-latest)
+    needs: [scope, build, mac_route]
+    if: >-
+      !cancelled() && needs.scope.result == 'success' && needs.build.result == 'success' &&
+      needs.scope.outputs.ui_only != 'true' && needs.mac_route.outputs.result == ''
+    runs-on: macos-latest
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        task: [check]
+    env: *rust-env
+    steps: *rust-steps
 
   # 依赖漏洞审计：第三方 crate / npm 包出现已知 CVE 时给出门禁/告警。
   audit:
@@ -280,7 +463,7 @@ jobs:
           # 与 check job 分开的 key：那边是 cargo check/clippy 的产物，这边是
           # `--features e2e` 的 debug 二进制，profile 与 feature 都不同，混用只会互相顶掉。
           key: e2e
-          cache-on-failure: true
+          cache-on-failure: false
       - name: 安装前端依赖
         working-directory: app
         run: bun install --frozen-lockfile

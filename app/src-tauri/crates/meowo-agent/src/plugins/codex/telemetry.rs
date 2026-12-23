@@ -1,7 +1,6 @@
 //! codex（OpenAI Codex CLI）会话解析。codex 的 hooks 与 claude 同款：Stop hook 直带
 //! `last_assistant_message`（故最近 AI 正文走 hook payload，不在此读），标题靠首条 prompt 命名
-//! （rollout 首条 user 文本被 AGENTS.md/指令包裹，不适合当标题）。唯一需从会话文件补的是【模型】
-//! ——Stop hook 不携带模型，需读 rollout 的 `turn_context.model`。
+//! （rollout 首条 user 文本被 AGENTS.md/指令包裹，不适合当标题）。Stop 不携带模型和思考档，从同一轮记录补。
 //!
 //! rollout：`{CODEX_HOME 或 ~/.codex}/sessions/<YYYY>/<MM>/<DD>/rollout-<ISO>-<session_uuid>.jsonl`，
 //! 每行一个事件 `{type, payload}`。首行 `type=session_meta`；其后 `type=turn_context` 的
@@ -14,7 +13,7 @@ use crate::transcript::ChatItem;
 use super::exec_script::{output_parts, parse_patch, script_calls, OutputPart};
 use crate::transcript::{
     clip_text, ToolDetail, ToolFacts, ToolKind, TranscriptEvent, TranscriptInfo, TranscriptParser,
-    TranscriptSpec, TurnError,
+    TranscriptSpec, TurnError, TurnModel,
 };
 
 fn chat_id(prefix: &str, line: &str) -> String {
@@ -563,8 +562,8 @@ fn unescaped_image_refs(text: &str) -> Vec<String> {
     out
 }
 
-/// 回执里一行 JSON 摘要的开头：对照（compare_images）、方案卡（offer_choices）、交文件（send_file）、提醒（notify_user）、表单（ask_form）、视图卡（show_html）、事项（add_item/update_item/finish_item）。
-const SUMMARY_LINES: [&str; 7] = ["[Image compare: ", "[Choices: ", "[File: ", "[Notify: ", "[Form: ", "[View: ", "[Item: "];
+/// 回执里一行 JSON 摘要的开头：对照（compare_images）、方案卡（offer_choices）、交文件（send_file）、提醒（notify_user）、表单（ask_form）、视图卡（show_html）、可复制卡（show_copyable）、事项。
+const SUMMARY_LINES: [&str; 8] = ["[Image compare: ", "[Choices: ", "[File: ", "[Notify: ", "[Form: ", "[View: ", "[Copy: ", "[Item: "];
 
 /// 摘要行 `[Image compare: {JSON}]`、`[Choices: {JSON}]` 被当成 JSON 字符串输出时，里面的引号和
 /// 反斜杠都多了一层转义。按 JSON 字符串的规则还原一次，还原出来是合法 JSON 对象才补回去。
@@ -927,7 +926,7 @@ fn parse_chat_items(line: &str) -> Vec<ChatItem> {
         .collect()
 }
 
-/// codex 的看板分析解析器：只产**会话级出错**。
+/// codex 的增量分析：会话级出错、用量和最近一轮的模型设置。
 ///
 /// 为什么要有它：回合出错（`task_complete.error`，如 refresh token 被吊销）在时间线里是
 /// 一张红色错误卡，可侧栏状态、灵动岛与通知读的是分析口径——此前这里是空解析器，
@@ -937,6 +936,7 @@ fn parse_chat_items(line: &str) -> Vec<ChatItem> {
 #[derive(Default)]
 struct CodexParser {
     error: Option<TurnError>,
+    turn_model: Option<TurnModel>,
     /// rollout 里 `token_count.info.total_token_usage` 是 codex 自己记的累计值，取最新一条。
     tokens: Option<crate::transcript::TokenTotals>,
     /// 上一条 token_count 的累计值：codex 每次调用后重报一遍累计，相邻两条相减才是这一次的用量。
@@ -956,7 +956,7 @@ impl TranscriptParser for CodexParser {
         self.timeline = crate::transcript::TokenTimeline::exact();
     }
     fn fold_line(&mut self, line: &str) {
-        // 绝大多数行两样都不是：先按字面量筛，免得每行整解析一次 JSON（rollout 动辄十几 MB）。
+        // 先按字面量筛，免得每行整解析一次 JSON（rollout 动辄十几 MB）。
         if line.contains("\"token_count\"") {
             self.fold_token_count(line);
             return;
@@ -966,6 +966,12 @@ impl TranscriptParser for CodexParser {
         if line.get(..160).unwrap_or(line).contains("\"session_meta\"") {
             self.fold_session_meta(line);
             return;
+        }
+        if line.contains("\"turn_context\"") {
+            if let Some(turn) = turn_model(line) {
+                self.turn_model = Some(turn);
+                return;
+            }
         }
         if !line.contains("\"task_complete\"") && !line.contains("\"task_started\"") {
             return;
@@ -989,6 +995,7 @@ impl TranscriptParser for CodexParser {
     fn to_info(&self) -> TranscriptInfo {
         TranscriptInfo {
             error: self.error.clone(),
+            turn_model: self.turn_model.clone(),
             tokens: self.tokens.filter(|t| !t.is_empty()),
             token_timeline: self.timeline.clone(),
             ..TranscriptInfo::default()
@@ -1011,6 +1018,7 @@ impl CodexParser {
         // 回溯续写段的 session_meta 沿用同一个线程 id，前面的历史就是这个会话自己的，照旧累计。
         if self.thread_id.as_deref().is_some_and(|prev| prev != id) {
             self.timeline.clear();
+            self.turn_model = None;
             self.thread_started = true;
         } else if self.thread_id.is_none() && value.pointer("/payload/forked_from_id").is_some_and(|v| !v.is_null()) {
             // 没拼父会话前缀的 fork：首个累计值同样含着父会话的用量。
@@ -1111,6 +1119,34 @@ impl TranscriptSpec for CodexTranscript {
             .or_else(|| find_rollout(session_id))?;
         let current = super::lineage::current_rollout(&known, session_id);
         Some(super::lineage::chat_path(&current, session_id))
+    }
+
+    fn resolve_transcript_for_installation(
+        &self,
+        installation: &crate::Installation,
+        _cwd: Option<&str>,
+        session_id: &str,
+    ) -> Option<PathBuf> {
+        let known = find_rollout_in_home(&installation.data_dir, session_id)?;
+        let current = super::lineage::current_rollout(&known, session_id);
+        Some(super::lineage::chat_path(&current, session_id))
+    }
+
+    fn resume_files(
+        &self,
+        source_dir: Option<&Path>,
+        session_id: &str,
+    ) -> Result<Vec<PathBuf>, String> {
+        // 上一次切换留下的副本可能与原件同一时间写入，优先沿用会话所属账号。
+        // 原账号已删除时，仍允许用其他账号留存的副本恢复。
+        let known = source_dir
+            .and_then(|home| find_rollout_in_home(home, session_id))
+            .or_else(|| find_rollout(session_id));
+        let Some(known) = known else {
+            return Ok(Vec::new());
+        };
+        let current = super::lineage::current_rollout(&known, session_id);
+        super::lineage::resume_files(&current)
     }
 
     /// codex 自己起的线程名：`<CODEX_HOME>/session_index.jsonl` 里该会话**最后一条**的
@@ -1243,7 +1279,6 @@ impl TranscriptSpec for CodexTranscript {
         })
     }
 
-    /// 只为会话级出错（见 [`CodexParser`]）。
     fn supports_analysis(&self) -> bool {
         true
     }
@@ -1310,6 +1345,10 @@ fn managed_codex_homes() -> Vec<PathBuf> {
     crate::managed_profile_dirs(crate::id::CODEX.as_str())
 }
 
+fn find_rollout_in_home(home: &Path, session_id: &str) -> Option<PathBuf> {
+    walk_find(&home.join("sessions"), &format!("-{session_id}.jsonl"), 6)
+}
+
 fn walk_find(dir: &Path, suffix: &str, depth: usize) -> Option<PathBuf> {
     if depth == 0 {
         return None;
@@ -1351,19 +1390,27 @@ fn read_head_lines(path: &Path, max_lines: usize) -> Option<String> {
     Some(out)
 }
 
-/// 取最后一轮的模型，避免 /model 切换后仍展示首轮（旧实现与旧单测曾固定取第一条）。
+/// 对话进程关闭后，模型与实际档位仍可从同一条 turn_context 恢复。
+/// 有些版本只在协作设置里记档位（见宿主 codex_app_server 的 rollout 实测）。
+fn turn_model(line: &str) -> Option<TurnModel> {
+    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    if value["type"] != "turn_context" {
+        return None;
+    }
+    let payload = &value["payload"];
+    let text = |v: &serde_json::Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let model = text(&payload["model"])?;
+    let effort = text(&payload["effort"])
+        .or_else(|| text(&payload["collaboration_mode"]["settings"]["reasoning_effort"]));
+    Some(TurnModel { model, effort })
+}
+
+fn latest_turn_model(content: &str) -> Option<TurnModel> {
+    content.lines().rev().filter(|line| line.contains("\"turn_context\"")).find_map(turn_model)
+}
+
 pub fn parse_model(content: &str) -> Option<String> {
-    content.lines().rev().find_map(|line| {
-        let value: serde_json::Value = serde_json::from_str(line).ok()?;
-        if value.get("type")?.as_str()? != "turn_context" {
-            return None;
-        }
-        value
-            .pointer("/payload/model")?
-            .as_str()
-            .filter(|model| !model.is_empty())
-            .map(str::to_owned)
-    })
+    latest_turn_model(content).map(|turn| turn.model)
 }
 
 /// 会话当前在写的 rollout 段（回溯后续写段另起文件，见 lineage.rs）。宿主读当前设置用
@@ -1375,15 +1422,23 @@ pub fn current_rollout_path(session_id: &str) -> Option<PathBuf> {
 
 /// 取某 codex 会话的模型展示名：优先用 hook 给的 transcript_path，否则按 session_id 在 sessions 下找。
 /// 最新段尾部优先，尾部没有 turn_context 才退首轮；有界读取避免每轮扫描长会话。
-pub fn read_model(transcript_path: Option<&str>, session_id: &str) -> Option<String> {
+fn read_turn_model(transcript_path: Option<&str>, session_id: &str) -> Option<TurnModel> {
     let path = transcript_path
         .map(PathBuf::from)
         .filter(|p| p.exists())
         .or_else(|| find_rollout(session_id))?;
     let path = super::lineage::current_rollout(&path, session_id);
     read_tail(&path, 128 * 1024)
-        .and_then(|tail| parse_model(&tail))
-        .or_else(|| read_head_lines(&path, 200).and_then(|head| parse_model(&head)))
+        .and_then(|tail| latest_turn_model(&tail))
+        // 头部可能是切换前的模型，不能用它的档位覆盖最近一轮。
+        .or_else(|| {
+            let model = parse_model(&read_head_lines(&path, 200)?)?;
+            Some(TurnModel { model, effort: None })
+        })
+}
+
+pub fn read_model(transcript_path: Option<&str>, session_id: &str) -> Option<String> {
+    read_turn_model(transcript_path, session_id).map(|turn| turn.model)
 }
 
 /// 从 rollout 文本取**最后一条 info 非 null** 的 token_count 的 (input_tokens, model_context_window)。
@@ -1463,10 +1518,11 @@ pub static TELEMETRY: CodexTelemetry = CodexTelemetry;
 impl crate::caps::TelemetryCap for CodexTelemetry {
     /// codex 的 Stop hook 直带 AI 正文（同 claude）；模型 Stop 不带，从 rollout 的 turn_context 补。
     fn stop_outputs(&self, ctx: &crate::caps::HookContext) -> crate::caps::StopOutputs {
+        let turn = read_turn_model(ctx.transcript_path, ctx.session_id);
         crate::caps::StopOutputs {
             last_ai: ctx.last_assistant_message.map(str::to_string),
-            model: read_model(ctx.transcript_path, ctx.session_id),
-            effort: None,
+            model: turn.as_ref().map(|turn| turn.model.clone()),
+            effort: turn.and_then(|turn| turn.effort),
         }
     }
 
@@ -1807,6 +1863,40 @@ mod tests {
     }
 
     #[test]
+    fn rollout_lookup_in_data_dir_ignores_other_codex_profiles() {
+        let sid = format!("01a01e42-0000-0000-0000-{:012}", std::process::id());
+        let root = std::env::temp_dir().join(format!(
+            "codex_profile_pair_{}",
+            std::process::id()
+        ));
+        let installation = crate::by_id("codex").unwrap().installation_for_profile(&root.join("selected")).unwrap();
+        let selected = &installation.data_dir;
+        let other = root.join("other");
+        let make_rollout = |home: &Path, marker: &str| {
+            let path = home
+                .join("sessions/2026/08/20")
+                .join(format!("rollout-{marker}-{sid}.jsonl"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, marker).unwrap();
+            path
+        };
+        let expected = make_rollout(selected, "selected");
+        let _other = make_rollout(&other, "other");
+
+        assert_eq!(
+            find_rollout_in_home(selected, &sid).as_deref(),
+            Some(expected.as_path())
+        );
+        assert_eq!(
+            CODEX_TRANSCRIPT
+                .resolve_transcript_for_installation(&installation, None, &sid)
+                .as_deref(),
+            Some(expected.as_path())
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn extracts_collaboration_approval_and_sandbox_dimensions() {
         let modes = CODEX_TRANSCRIPT.agent_modes_from_line(
             r#"{"type":"turn_context","payload":{"approval_policy":"on-request","sandbox_policy":{"type":"workspace-write"},"collaboration_mode":{"mode":"plan"}}}"#,
@@ -1864,6 +1954,18 @@ mod tests {
     }
 
     #[test]
+    fn history_tracks_the_latest_codex_model() {
+        let mut parser = CODEX_TRANSCRIPT.new_parser();
+        parser.fold_line(r#"{"type":"turn_context","payload":{"model":"old","effort":"low"}}"#);
+        parser.fold_line(r#"{"type":"turn_context","payload":{"model":"gpt-6.3-astra","effort":"xhigh"}}"#);
+        let turn = parser.to_info().turn_model.unwrap();
+        assert_eq!(turn.model, "gpt-6.3-astra");
+        assert_eq!(turn.effort.as_deref(), Some("xhigh"));
+        parser.fold_line(r#"{"type":"turn_context","payload":{"model":"next"}}"#);
+        assert_eq!(parser.to_info().turn_model.unwrap().effort, None);
+    }
+
+    #[test]
     fn parse_model_takes_latest_turn_context() {
         let rollout = r#"
 {"type":"session_meta","payload":{"id":"x","cwd":"/p","model_provider":"openai"}}
@@ -1890,13 +1992,20 @@ mod tests {
         }
         rollout.push_str(
             r#"
-{"type":"turn_context","payload":{"model":"latest"}}
+{"type":"turn_context","payload":{"model":"latest","collaboration_mode":{"settings":{"reasoning_effort":"xhigh"}}}}
 "#,
         );
         std::fs::write(&path, rollout).unwrap();
         let model = read_model(path.to_str(), "test-thread");
+        let stop = crate::caps::TelemetryCap::stop_outputs(&TELEMETRY, &crate::caps::HookContext {
+            session_id: "test-thread",
+            transcript_path: path.to_str(),
+            last_assistant_message: None,
+        });
         std::fs::remove_file(path).unwrap();
         assert_eq!(model.as_deref(), Some("latest"));
+        assert_eq!(stop.model, model);
+        assert_eq!(stop.effort.as_deref(), Some("xhigh"));
     }
 
     #[test]

@@ -32,6 +32,12 @@ pub(crate) struct Dialect {
     /// 会自己开回合（后台任务结束的通知）、回合里不收新 prompt，回合结束由宿主凭它自己的记录收尾
     /// （`AcpJournal::on_agent_idle`）。这种回合要算「在跑」：会话标运行中，排着的话等它结束再发。
     pub self_turns: bool,
+    /// `ToolKind::Agent` 调用是后台异步启动（Antigravity 的 `invoke_subagent` ~150ms 即报 completed，
+    /// 实际子代理刚在后台开跑）：工具完成回执只标成后台运行中，真正结局由主会话记录/侧车状态补齐。
+    pub async_subagent: bool,
+    /// 走 `AGY_LLM_GATEWAY_*` 网关模型列表：屏蔽默认的 model / thought_level 选项改用网关模型，
+    /// 并在 OpenAI 协议含思考档后缀模型时由本机网关把拆开的 `reasoning_effort` 还原回模型名。
+    pub gateway_models: bool,
 }
 
 /// 方言钩子：(ACP 会话 id, 启动环境变量) → 回合其实失败时的原因。
@@ -64,6 +70,8 @@ static GENERIC: Dialect = Dialect {
     reactive: false,
     silent_failure: none_silent,
     self_turns: false,
+    async_subagent: false,
+    gateway_models: false,
 };
 
 // Kimi 2.9.0：后台命令结束会自己开一轮（wire 里 `turn.prompt` 的 origin.kind 为 task），回合中再发
@@ -89,6 +97,8 @@ static ANTIGRAVITY: Dialect = Dialect {
     reactive: true,
     silent_failure: none_silent,
     self_turns: false,
+    async_subagent: true,
+    gateway_models: true,
 };
 
 pub(crate) fn of(dialect: AcpDialect) -> &'static Dialect {
@@ -212,15 +222,82 @@ fn opencode_info_retry(update: &Value) -> Option<Option<String>> {
 
 // ---------- Antigravity ----------
 
+/// Antigravity `invoke_subagent` 参数 → 可读的子任务标题（优先 `Role`，其次 `Prompt` 首行）。
+pub(crate) fn antigravity_subagent_title(input: &Value) -> Option<String> {
+    let o = object(input)?;
+    if let Some(role) = first_str(o, &["Role", "role"]).map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(role.to_string());
+    }
+    let prompt = first_str(o, &["Prompt", "prompt"])?;
+    let line = prompt.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let clipped: String = line.chars().take(120).collect();
+    Some(if line.chars().count() > 120 { format!("{clipped}…") } else { clipped })
+}
+
 fn antigravity_normalize(u: &mut Value) {
+    // 2026-12-13 真机 ACP 样本（session 4309 / 4239）：agy 把子代理调用发成
+    // `name: "invoke_subagent", kind: "other", title: "Run invoke_subagent"`，
+    // 这里规整成 `kind: "agent"` 并从参数里取可读标题，界面才能按子任务块与子任务面板展示。
+    let is_subagent = u["name"].as_str() == Some("invoke_subagent")
+        || u["title"].as_str() == Some("Run invoke_subagent");
+    if is_subagent {
+        u["name"] = Value::String("invoke_subagent".into());
+        u["kind"] = Value::String("agent".into());
+        if let Some(title) = antigravity_subagent_title(&u["rawInput"]) {
+            u["title"] = Value::String(title);
+        }
+    }
+    // 2026-12-17 真机样本：MCP 调用报成 `kind: "execute", title: "MCP Tool show_html"`，真正的服务器、
+    // 工具和参数在 `rawInput: {ServerName, ToolName, Arguments}`。拆回 `mcp__<服务器>__<工具>` 与内层参数，
+    // 对话页才认得出 Meowo 的卡片工具；拆包后跳过命令行规整，免得参数里的 CommandLine 盖掉整包入参。
+    let mut is_mcp = false;
     if let Some(input) = object(&u["rawInput"]) {
-        if let Some(command) = first_str(input, &["CommandLine", "command_line", "commandLine"]).map(str::to_string) {
-            let cwd = first_str(input, &["Cwd", "WorkingDirectory", "working_dir", "workingDir", "cwd"]).map(str::to_string);
-            let mut next = json!({"command": command});
-            if let Some(cwd) = cwd {
-                next["cwd"] = Value::String(cwd);
+        let server = first_str(input, &["ServerName"]).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let tool = first_str(input, &["ToolName"]).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        if let (Some(server), Some(tool)) = (server, tool) {
+            let args = input.get("Arguments").filter(|v| !v.is_null()).cloned().unwrap_or(json!({}));
+            u["name"] = Value::String(format!("mcp__{server}__{tool}"));
+            u["kind"] = Value::String("other".into());
+            // agy 的泛化标题「MCP Tool xxx」不带入参；换成紧凑参数 JSON（同 codex_journal），
+            // 前端 toolSummary 才能抽出 url 等关键字段，不把「MCP Tool xxx」重复画在译名旁边。
+            if u["title"].as_str().is_none_or(|t| t.starts_with("MCP Tool ")) {
+                let summary = match &args {
+                    Value::Object(o) if o.is_empty() => String::new(),
+                    other => {
+                        let raw = other.to_string();
+                        let mut clipped: String = raw.chars().take(800).collect();
+                        if raw.chars().count() > 800 {
+                            clipped.push('…');
+                        }
+                        clipped
+                    }
+                };
+                u["title"] = Value::String(summary);
             }
-            u["rawInput"] = next;
+            u["rawInput"] = args;
+            is_mcp = true;
+        }
+    }
+    if !is_mcp {
+        // 急加载形态的 Meowo MCP 工具（`mcp_meowo_<工具>`）同样换成统一名，与终端解析对齐。
+        if let Some(raw_name) = u["name"].as_str().filter(|n| n.starts_with("mcp_meowo_")).map(str::to_string) {
+            u["name"] = Value::String(meowo_agent::images::canonical_meowo_tool(&raw_name, "mcp_meowo_"));
+            if u["kind"] == "execute" {
+                u["kind"] = Value::String("other".into());
+            }
+            is_mcp = true;
+        }
+    }
+    if !is_mcp {
+        if let Some(input) = object(&u["rawInput"]) {
+            if let Some(command) = first_str(input, &["CommandLine", "command_line", "commandLine"]).map(str::to_string) {
+                let cwd = first_str(input, &["Cwd", "WorkingDirectory", "working_dir", "workingDir", "cwd"]).map(str::to_string);
+                let mut next = json!({"command": command});
+                if let Some(cwd) = cwd {
+                    next["cwd"] = Value::String(cwd);
+                }
+                u["rawInput"] = next;
+            }
         }
     }
     if let Some(output) = object(&u["rawOutput"]) {
@@ -241,7 +318,12 @@ fn antigravity_normalize(u: &mut Value) {
 
 /// 跑命令的工具名写死成 execute，免得整条命令行当工具名。
 fn antigravity_tool_name(u: &Value) -> Option<String> {
-    (u["kind"] == "execute").then(|| "execute".to_string())
+    if let Some(name) = u["name"].as_str().filter(|n| n.starts_with("mcp__")) {
+        return Some(name.to_string());
+    }
+    // 只带状态的后续更新也会报 `kind: "execute"`：标题是 MCP 调用的不当命令，名字留给开头那条定。
+    let mcp_title = u["title"].as_str().is_some_and(|t| t.starts_with("MCP Tool "));
+    (u["kind"] == "execute" && !mcp_title).then(|| "execute".to_string())
 }
 
 const POISONED_MODEL: &str = "Antigravity 丢了模型配置，已重置这条会话。再发一次消息即可继续。";
@@ -478,5 +560,34 @@ mod tests {
             Some(POISONED_MODEL)
         );
         assert_eq!(error_data_words(Some(&json!({"details": "why"}))).as_deref(), Some("why"));
+    }
+
+    #[test]
+    fn antigravity_mcp_edge_cases() {
+        // 空串不能拆出 `mcp____`，否则后续更新拿不到真名。
+        let mut empty = json!({"name": "call_mcp_tool", "kind": "execute", "title": "MCP Tool",
+            "rawInput": {"ServerName": " ", "ToolName": "", "Arguments": {}}});
+        antigravity_normalize(&mut empty);
+        assert_eq!(empty["name"], "call_mcp_tool");
+
+        // MCP 参数里带 CommandLine 不能落进命令行规整而丢掉其它参数。
+        let mut with_cmd = json!({"name": "call_mcp_tool", "kind": "execute", "title": "MCP Tool exec",
+            "rawInput": {"ServerName": "ssh", "ToolName": "exec", "Arguments": {"CommandLine": "ls", "host": "box"}}});
+        antigravity_normalize(&mut with_cmd);
+        assert_eq!(with_cmd["name"], "mcp__ssh__exec");
+        assert_eq!(with_cmd["kind"], "other");
+        assert_eq!(with_cmd["rawInput"], json!({"CommandLine": "ls", "host": "box"}));
+
+        // 泛化的 `MCP Tool xxx` 标题换成内层参数 JSON，前端 toolSummary 才抽得出 url 等关键字段。
+        let mut nav = json!({"name": "call_mcp_tool", "kind": "execute", "title": "MCP Tool browser_navigate",
+            "rawInput": {"ServerName": "meowo", "ToolName": "browser_navigate", "Arguments": {"url": "https://example.com"}}});
+        antigravity_normalize(&mut nav);
+        assert_eq!(nav["title"], r#"{"url":"https://example.com"}"#);
+
+        // 急加载形态的 `mcp_meowo_<工具>` 也换成统一名。
+        let mut eager = json!({"name": "mcp_meowo_show_html", "kind": "execute", "rawInput": {"html": "<p>x</p>"}});
+        antigravity_normalize(&mut eager);
+        assert_eq!(eager["name"], "mcp__meowo__show_html");
+        assert_eq!(eager["kind"], "other");
     }
 }

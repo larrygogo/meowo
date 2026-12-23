@@ -6,6 +6,21 @@ import type { JournalToolState } from "../generated/contracts/JournalToolState";
 import type { SubagentLocator } from "../generated/contracts/SubagentLocator";
 import type { ToolDetail } from "../generated/contracts/ToolDetail";
 import type { ToolKind } from "../generated/contracts/ToolKind";
+import type { Dict } from "../i18n/zh";
+
+export function isHandover(kind: string): kind is keyof Dict["delegation"]["handover"] {
+  return kind === "delegated" || kind === "reassigned" || kind === "delegationFailed" || kind === "delegationUnconfirmed";
+}
+
+/** 对话里换引擎的分隔行：label 是「原来的\n现在的」两个名字，按界面语言拼句子。读不懂就照写后端的原文。 */
+export function engineSwitchText(label: string | undefined, text: string, t: Pick<Dict, "chat">): string {
+  const [from, to] = (label ?? "").split("\n");
+  return from && to ? t.chat.engineSwitched(from, to) : text;
+}
+
+function liveBackground(item: JournalItem) {
+  return item.body.kind === "tool_call" && item.body.background && item.body.state === "running";
+}
 
 /**
  * 对话日志在界面这一侧的副本：按条目 id 收下推送来的当前状态，按 ord 排序。
@@ -84,15 +99,28 @@ export class JournalTimeline {
   }
 
   private merge(batch: JournalBatch) {
+    // 被裁在分页窗口之前的回合和后台任务（batch.turns）：不受 floor 过滤，也不参与 floor 计算。
+    // 这样长回合超过首屏分页时，回合行仍在线上，回合状态、计时起点与在跑工具都能拿到，
+    // 而向上翻页（before = floor）不会把中间页跳过。
+    for (const turn of batch.turns ?? []) {
+      const prev = this.items.get(turn.id);
+      if (!prev || prev.seq <= turn.seq) this.items.set(turn.id, turn);
+    }
     for (const item of batch.items) {
-      if (this.floor !== null && item.ord < this.floor) continue;
+      // 回合行（kind === "turn"）不画内容行，它可能在长回合里早就落在 floor 之前；
+      // 回合结束时推送它的更新必须照收，否则前端会一直停在旧的 running 状态（2026-12-17）。
       const prev = this.items.get(item.id);
+      // 转入后台的确认可能晚于首页快照，已知条目的终态也要收下来防止旧页把任务复活。
+      if (this.floor !== null && item.ord < this.floor && item.body.kind !== "turn" && !prev && !liveBackground(item)) continue;
       if (!prev || prev.seq <= item.seq) this.items.set(item.id, item);
     }
   }
 
   list(): JournalItem[] {
-    return [...this.items.values()].sort((a, b) => a.ord - b.ord);
+    const { floor } = this;
+    const items = [...this.items.values()];
+    const visible = floor === null ? items : items.filter((i) => i.ord >= floor || i.body.kind === "turn" || liveBackground(i));
+    return visible.sort((a, b) => a.ord - b.ord);
   }
 }
 
@@ -112,7 +140,7 @@ function pushTool(
   // 后台命令在跑：启动回执照样给，回执上记一个在跑的后台任务（和终端会话解析后台命令启动回执的形状一样），
   // 停靠栏的「后台命令」据此认出它（同后端 journal::background_receipt）。
   const background = result.state === "running" && !!result.background && use.kind !== "agent";
-  if (result.state === "running" && !(use.kind === "agent" && result.text) && !background) return;
+  if (result.state === "running" && !(use.kind === "agent" && (result.background || result.text)) && !background) return;
   out.push({
     type: "tool_result",
     id: `${item.id}:result`,
@@ -279,7 +307,7 @@ export function journalToChatItems(items: JournalItem[]): ChatItem[] {
       }
       case "status":
         if (body.presentation === "compaction") out.push({ type: "meta", id, timestamp, kind: "compact" });
-        else if (body.presentation === "interrupted") out.push({ type: "meta", id, timestamp, kind: "interrupted" });
+        else if (body.presentation === "interrupted" || isHandover(body.presentation)) out.push({ type: "meta", id, timestamp, kind: body.presentation });
         else if (body.presentation === "error") out.push({ type: "turn_error", id, timestamp, label: body.label ?? "", text: body.text });
         // 计划：带计划正文的工具卡，底栏「计划」面板照常读到（latestPlan）。
         else if (body.presentation === "plan") pushTool(out, item, { name: "update_plan", kind: "other", summary: planTitle(body.text), plan: body.text }, { text: "", state: "completed" });

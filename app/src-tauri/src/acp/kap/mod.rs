@@ -20,6 +20,7 @@ use serde_json::{json, Map, Value};
 
 use crate::acp::adapter::PromptInput;
 use crate::acp::failure::{self, Kind};
+use crate::acp::unapplied::{self, Setting};
 use crate::acp::runtime::{
     configure_chat_cmd, exchanged_turns, issue_mcp_token, tail_chars, StderrTail, NO_DEADLINE,
 };
@@ -86,6 +87,7 @@ struct KimiKapSession {
     app: tauri::AppHandle,
     stderr: StderrTail,
     stopping: AtomicBool,
+    cleanup_done: Mutex<bool>,
     mcp_token: Option<String>,
     models_raw: Mutex<Value>,
     skills: Mutex<HashMap<String, String>>,
@@ -93,6 +95,8 @@ struct KimiKapSession {
     journal: Mutex<KimiJournal>,
     open_interactions: Mutex<HashMap<String, String>>,
     prompt_seq: AtomicU64,
+    /// 等原生线程回显的、带有前文的那一句。
+    context_prompt: Mutex<Option<String>>,
     titled: crate::acp::title::TitleGate,
 }
 
@@ -242,7 +246,7 @@ fn launch(
         let _ = child.wait();
         revoke();
     })?;
-    let http = KapHttp::new(&endpoint);
+    let http = KapHttp::new(&endpoint, env);
     Ok(Launched {
         child,
         pid,
@@ -286,7 +290,10 @@ fn register(
     crate::acp::commands::forget(sid);
     crate::acp::options::forget(sid);
 
-    let models_raw = http.get("/api/v1/models").unwrap_or(Value::Null);
+    let mut models_raw = http.get("/api/v1/models").unwrap_or(Value::Null);
+    if let Some(model) = &http.env_model {
+        client::restore_env_model(&mut models_raw, model);
+    }
     if let Some(opts) = crate::acp::options::kap_models(&models_raw, None, None) {
         crate::acp::options::set(sid, opts);
     }
@@ -306,6 +313,7 @@ fn register(
         app: app.clone(),
         stderr,
         stopping: AtomicBool::new(false),
+        cleanup_done: Mutex::new(false),
         mcp_token,
         models_raw: Mutex::new(models_raw),
         skills: Mutex::new(skill_paths),
@@ -313,6 +321,7 @@ fn register(
         journal: Mutex::new(KimiJournal::new()),
         open_interactions: Mutex::default(),
         prompt_seq: AtomicU64::new(0),
+        context_prompt: Mutex::new(None),
         titled: crate::acp::title::TitleGate::new(titled),
     });
 
@@ -332,6 +341,7 @@ pub(crate) fn start(
     cwd: &str,
     env: &[(String, String)],
     selections: &HashMap<String, String>,
+    adopt: Option<&crate::acp::adapter::Adopt>,
 ) -> Result<i64, String> {
     let mut launched = launch(&broker, exe, cwd, env, None)?;
     let body = build_create_session_body(&launched.http, cwd, selections);
@@ -343,7 +353,7 @@ pub(crate) fn start(
         launched.kill();
         return Err("Kimi 建会话没有返回会话 id".into());
     };
-    let sid = match crate::acp::session::create_row("kimi", cwd, &kap_id, launched.pid, env) {
+    let sid = match crate::acp::session::claim_row("kimi", cwd, &kap_id, launched.pid, env, adopt) {
         Ok(sid) => sid,
         Err(e) => {
             launched.kill();
@@ -351,7 +361,7 @@ pub(crate) fn start(
         }
     };
     crate::journal::mark_native(sid);
-    register(&app, &broker, launched, sid, kap_id, false)?;
+    register(&app, &broker, launched, sid, kap_id, crate::acp::title::kept(sid, adopt))?;
     Ok(sid)
 }
 
@@ -398,7 +408,7 @@ pub(crate) fn reopen(
         }
     };
     if !rebound {
-        if let Some(cfg) = selections_to_agent_config(selections) {
+        if let Some(cfg) = selections_to_agent_config(selections, launched.http.env_model.as_ref()) {
             if let Err(e) = launched
                 .http
                 .post(&format!("/api/v1/sessions/{kap_id}/profile"), &json!({"agent_config": cfg}))
@@ -446,7 +456,7 @@ pub(crate) fn fork(
         launched.kill();
         return Err("Kimi 分叉对话没有返回新会话 id".into());
     };
-    if let Some(cfg) = selections_to_agent_config(selections) {
+    if let Some(cfg) = selections_to_agent_config(selections, launched.http.env_model.as_ref()) {
         let _ = launched
             .http
             .post(&format!("/api/v1/sessions/{new_id}/profile"), &json!({"agent_config": cfg}));
@@ -478,7 +488,7 @@ pub(crate) fn apply_profile(
         cfg.insert("plan_mode".into(), json!(plan));
     }
     if let Some(m) = model.filter(|m| !m.trim().is_empty()) {
-        cfg.insert("model".into(), json!(m));
+        cfg.insert("model".into(), json!(client::kap_model_id(m, session.http.env_model.as_ref())));
     }
     if let Some(e) = effort.filter(|e| !e.trim().is_empty()) {
         cfg.insert("thinking".into(), json!(e));
@@ -511,7 +521,7 @@ pub(crate) fn reported_modes(session_id: i64) -> Vec<(String, String)> {
 pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: PromptInput) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
     crate::chat::ensure_journal_for(session_id);
-    sync_stored_options(&session, session_id);
+    sync_stored_options(&session, session_id)?;
 
     if input.attachments.is_empty() {
         if let Some(true) = try_slash_command(&app, &session, session_id, &input.text)? {
@@ -526,6 +536,11 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: PromptInput)
     let busy = session.is_busy();
     let seq = session.prompt_seq.fetch_add(1, Ordering::Relaxed) + 1;
     let prompt_id = format!("meowo-{}-{seq}", crate::now_ms());
+    if input.context.is_some() {
+        if let Ok(mut pending) = session.context_prompt.lock() {
+            *pending = Some(prompt_id.clone());
+        }
+    }
 
     if let Ok(store) = crate::open_store(&crate::db_path()) {
         let now = crate::now_ms();
@@ -563,13 +578,36 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: PromptInput)
                     }
                 }
                 Err(e) => {
+                    // 回合没起来（且发送前不在跑）：把乐观写入的 Running 退回等待，避免会话永久卡在运行中。
+                    let alive = !s.stopping.load(Ordering::Acquire)
+                        && get(session_id).is_some_and(|cur| Arc::ptr_eq(&cur, &s));
+                    if !busy && !s.is_busy() && alive {
+                        if let Ok(store) = crate::open_store(&crate::db_path()) {
+                            let _ = store.set_session_status(
+                                session_id,
+                                meowo_store::SessionStatus::Waiting,
+                                crate::now_ms(),
+                            );
+                        }
+                    }
                     let kind = if e.code == Some(CODE_SESSION_OCCUPIED) { Kind::Other } else { e.kind() };
                     failure::report(session_id, kind, format!("Kimi 发送失败：{e}"), None);
                     crate::watch::emit_board_changed(&app_bg, "kimi-kap-send-err");
                 }
             }
         })
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            if !busy {
+                if let Ok(store) = crate::open_store(&crate::db_path()) {
+                    let _ = store.set_session_status(
+                        session_id,
+                        meowo_store::SessionStatus::Waiting,
+                        crate::now_ms(),
+                    );
+                }
+            }
+            e.to_string()
+        })?;
     Ok(())
 }
 
@@ -593,13 +631,7 @@ fn build_kap_content(http: &KapHttp, input: &PromptInput) -> Vec<Value> {
         }
         extra_paths.push(path_str.as_str());
     }
-    let mut text = input.text.trim().to_string();
-    if !extra_paths.is_empty() {
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        text.push_str(&extra_paths.join("\n"));
-    }
+    let text = input.wire_text(extra_paths);
     if !text.is_empty() {
         parts.insert(0, json!({"type": "text", "text": text}));
     }
@@ -657,14 +689,21 @@ pub(crate) fn takeover(session_id: i64) -> Result<(), String> {
     Ok(())
 }
 
-fn sync_stored_options(session: &KimiKapSession, sid: i64) {
+/// 发消息前把存档里选的模型、思考档、权限、计划写给 Kimi。没写进去时按 [`crate::acp::unapplied`] 的规则
+/// 决定这句话还发不发；以前这里把错误吞掉，消息会照旧交给原来的模型。
+fn sync_stored_options(session: &KimiKapSession, sid: i64) -> Result<(), String> {
     let stored = crate::session_settings::stored_selections_of(sid);
     let cur = session.agent.lock().map(|a| a.clone()).unwrap_or_default();
     let mut patch = Map::new();
     if let Some(m) = stored.get("model").filter(|m| !m.is_empty() && cur.model.as_deref() != Some(m.as_str())) {
-        patch.insert("model".into(), json!(m));
+        patch.insert("model".into(), json!(client::kap_model_id(m, session.http.env_model.as_ref())));
     }
-    if let Some(e) = stored.get("effort").filter(|e| !e.is_empty() && cur.thinking.as_deref() != Some(e.as_str())) {
+    let effort = crate::acp::options::turn_effort(
+        sid,
+        stored.get("model").map(String::as_str).or(cur.model.as_deref()),
+        stored.get("effort").map(String::as_str),
+    );
+    if let Some(e) = effort.filter(|e| !e.is_empty() && cur.thinking.as_deref() != Some(e.as_str())) {
         patch.insert("thinking".into(), json!(e));
     }
     if let Some(p) = stored
@@ -679,15 +718,43 @@ fn sync_stored_options(session: &KimiKapSession, sid: i64) {
             patch.insert("plan_mode".into(), json!(want_plan));
         }
     }
-    if !patch.is_empty() {
-        if let Ok(data) = session
-            .http
-            .post(&format!("/api/v1/sessions/{}/profile", session.kap_session_id), &json!({"agent_config": patch}))
-        {
+    let Some(setting) = patched_setting(&patch) else { return Ok(()) };
+    match session
+        .http
+        .post(&format!("/api/v1/sessions/{}/profile", session.kap_session_id), &json!({"agent_config": patch}))
+    {
+        Ok(data) => {
             if data["agent"].is_object() {
                 sync_agent_state(sid, session, &data["agent"]);
             }
+            if setting == Setting::Model && !session.agent.lock().is_ok_and(|a| a.model.as_ref() == stored.get("model")) {
+                return Err(unapplied::refusal(setting, ""));
+            }
+            Ok(())
         }
+        Err(e) if setting.holds_message() => {
+            // 超时后 Kimi 仍可能完成设置。用户改回旧值时也要重写，不能依赖请求前的缓存。
+            if let Ok(mut state) = session.agent.lock() {
+                if patch.contains_key("model") { state.model = None; }
+                if patch.contains_key("permission_mode") { state.permission_mode = None; }
+            }
+            Err(unapplied::refusal(setting, &e.to_string()))
+        }
+        Err(e) => {
+            unapplied::report_effort(sid, "Kimi", &e.to_string());
+            Ok(())
+        }
+    }
+}
+
+/// 几项设置合成一个请求，被拒时一项都没生效：按其中最要紧的一项决定。
+fn patched_setting(patch: &Map<String, Value>) -> Option<Setting> {
+    if patch.contains_key("model") {
+        Some(Setting::Model)
+    } else if patch.contains_key("permission_mode") || patch.contains_key("plan_mode") {
+        Some(Setting::Mode)
+    } else {
+        (!patch.is_empty()).then_some(Setting::Effort)
     }
 }
 
@@ -773,33 +840,10 @@ pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
 }
 
 pub(crate) fn stop(session_id: i64) -> Result<(), String> {
-    let Some(session) = sessions().lock().ok().and_then(|mut t| t.remove(&session_id)) else {
+    let Some(session) = get(session_id) else {
         return Ok(());
     };
-    crate::acp::adapter::unbind(session_id, crate::acp::adapter::Kind::KimiKap);
-    session.stopping.store(true, Ordering::Release);
-    session.cancel_open_cards();
-    session.ws_writer.close();
-    session.http.shutdown_best_effort();
-    crate::proc::kill_descendants(session.pid);
-    if let Ok(mut child) = session.child.lock() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    if let Some(token) = &session.mcp_token {
-        session.broker.revoke_chat_token(token);
-    }
-    crate::acp::commands::forget(session_id);
-    crate::acp::options::forget(session_id);
-    if let Ok(mut j) = session.journal.lock() {
-        let outs = j.on_closed(crate::now_ms(), JournalTurnState::Interrupted);
-        drop(j);
-        crate::journal::write_outs(&session.app, session_id, outs);
-    }
-    if let Ok(store) = crate::open_store(&crate::db_path()) {
-        let _ = store.end_session(session_id, crate::now_ms());
-    }
-    crate::watch::emit_board_changed(&session.app, "kimi-kap-stop");
+    teardown(&session.app, session_id, &session, true);
     Ok(())
 }
 
@@ -853,8 +897,17 @@ fn on_ws_frame(app: &tauri::AppHandle, sid: i64, session: &Arc<KimiKapSession>, 
         "todo" => sync_todos(sid, frame),
         "interaction" => on_interaction(app, sid, session, frame),
         "turn.started" | "turn.ended" | "turn.updated" | "item.started" | "item.updated" | "item.ended"
-        | "item.delta" | "notice" => {
+        | "item.delta" | "notice" | "task" => {
             let at = crate::now_ms();
+            // 只认原生 user_message 的回显，不以本地乐观写入或排队成功为准。
+            if matches!(kind, "item.started" | "item.ended") && frame["item"]["type"] == "user_message" {
+                let accepted = session.context_prompt.lock().is_ok_and(|mut pending| {
+                    pending.take_if(|id| frame["item"]["prompt_ids"].as_array().is_some_and(|ids| ids.iter().any(|p| p == id.as_str()))).is_some()
+                });
+                if accepted {
+                    super::handoff_context::recorded(sid, &session.kap_session_id);
+                }
+            }
             let (outs, err_msg, reply) = match session.journal.lock() {
                 Ok(mut j) => {
                     let (outs, err) = j.on_frame(frame, at);
@@ -866,15 +919,15 @@ fn on_ws_frame(app: &tauri::AppHandle, sid: i64, session: &Arc<KimiKapSession>, 
             if !outs.is_empty() {
                 crate::journal::write_outs(app, sid, outs);
             }
+            if surface_journal_error(sid, kind, err_msg) && kind != "turn.ended" {
+                crate::watch::emit_board_changed(app, "kimi-kap-notice-err");
+            }
             if kind == "turn.started" {
                 if let Ok(store) = crate::open_store(&crate::db_path()) {
                     let _ = store.set_session_status(sid, meowo_store::SessionStatus::Running, at);
                 }
                 crate::watch::emit_board_changed(app, "kimi-kap-turn-start");
             } else if kind == "turn.ended" {
-                if let Some(msg) = err_msg {
-                    failure::report(sid, failure::classify(&msg), format!("Kimi 这一轮出错：{msg}"), Some(msg));
-                }
                 let more_turns = frame["turn"]["continuation"].as_str() == Some("turn");
                 if !more_turns {
                     if let Ok(store) = crate::open_store(&crate::db_path()) {
@@ -889,16 +942,53 @@ fn on_ws_frame(app: &tauri::AppHandle, sid: i64, session: &Arc<KimiKapSession>, 
     }
 }
 
+/// 将 `KimiJournal::on_frame` 返回的错误原话上报到会话失败条（包含非 `turn.ended` 的 `notice` 错误帧）。
+fn surface_journal_error(sid: i64, kind: &str, err_msg: Option<String>) -> bool {
+    let Some(msg) = err_msg else {
+        return false;
+    };
+    let summary = if kind == "turn.ended" {
+        format!("Kimi 这一轮出错：{msg}")
+    } else {
+        format!("Kimi 提示错误：{msg}")
+    };
+    failure::report(sid, failure::classify(&msg), summary, Some(msg));
+    true
+}
+
 fn on_ws_closed(app: &tauri::AppHandle, sid: i64, session: &Arc<KimiKapSession>) {
-    let was_stopping = session.stopping.load(Ordering::Acquire);
-    let removed = sessions().lock().ok().and_then(|mut t| {
-        t.get(&sid).is_some_and(|cur| Arc::ptr_eq(cur, session)).then(|| t.remove(&sid)).flatten()
-    });
-    if removed.is_none() {
+    teardown(app, sid, session, false);
+}
+
+fn teardown(app: &tauri::AppHandle, sid: i64, session: &Arc<KimiKapSession>, from_stop: bool) {
+    if from_stop {
+        session.stopping.store(true, Ordering::Release);
+    }
+    let mut done = session.cleanup_done.lock().unwrap_or_else(|e| e.into_inner());
+    if *done {
         return;
     }
-    crate::acp::adapter::unbind(sid, crate::acp::adapter::Kind::KimiKap);
+    // 只有当前仍登记在会话表里的这一代实例才收尾，避免旧连接回调误伤已重开的同 sid 新会话。
+    let is_current = sessions()
+        .lock()
+        .ok()
+        .is_some_and(|t| t.get(&sid).is_some_and(|cur| Arc::ptr_eq(cur, session)));
+    if !is_current {
+        *done = true;
+        return;
+    }
+    let was_stopping = from_stop || session.stopping.load(Ordering::Acquire);
     session.cancel_open_cards();
+    session.ws_writer.close();
+    if from_stop {
+        session.http.shutdown_best_effort();
+    }
+    // 无论主动停止还是 WS 意外断开，都必须清理子进程树并 wait() 回收，避免孤儿进程占会话锁或留僵尸。
+    crate::proc::kill_descendants(session.pid);
+    if let Ok(mut child) = session.child.lock() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
     if let Some(token) = &session.mcp_token {
         session.broker.revoke_chat_token(token);
     }
@@ -919,13 +1009,28 @@ fn on_ws_closed(app: &tauri::AppHandle, sid: i64, session: &Arc<KimiKapSession>)
     if let Ok(store) = crate::open_store(&crate::db_path()) {
         let _ = store.end_session(sid, crate::now_ms());
     }
-    crate::watch::emit_board_changed(app, "kimi-kap-closed");
+    // 先完成子进程回收与 store.end_session，再移出会话表并解绑适配器，
+    // 避免 stop() 或 is_active 刚变假时 reopen / continue_in_terminal 抢跑。
+    if let Ok(mut t) = sessions().lock() {
+        if t.get(&sid).is_some_and(|cur| Arc::ptr_eq(cur, session)) {
+            t.remove(&sid);
+            crate::acp::adapter::unbind(sid, crate::acp::adapter::Kind::KimiKap);
+        }
+    }
+    *done = true;
+    drop(done);
+    crate::watch::emit_board_changed(app, if from_stop { "kimi-kap-stop" } else { "kimi-kap-closed" });
 }
 
 fn sync_agent_state(sid: i64, session: &KimiKapSession, frame: &Value) {
     let snapshot = match session.agent.lock() {
         Ok(mut state) => {
             state.apply(frame);
+            if state.model.as_deref() == Some(client::ENV_ALIAS) {
+                if let Some(model) = &session.http.env_model {
+                    state.model = Some(model.id.clone());
+                }
+            }
             state.clone()
         }
         Err(_) => return,
@@ -1061,6 +1166,37 @@ mod tests {
         assert_eq!(state.status, "idle");
         assert_eq!(state.model.as_deref(), Some("k3"));
         assert!(state.plan_mode);
+    }
+
+    #[test]
+    fn rejected_patch_is_judged_by_its_most_important_setting() {
+        let of = |v: Value| patched_setting(v.as_object().unwrap());
+        assert_eq!(of(json!({"thinking": "high", "model": "k3"})), Some(Setting::Model));
+        assert_eq!(of(json!({"thinking": "high", "permission_mode": "manual"})), Some(Setting::Mode));
+        assert_eq!(of(json!({"plan_mode": true})), Some(Setting::Mode));
+        assert_eq!(of(json!({"thinking": "high"})), Some(Setting::Effort));
+        assert_eq!(of(json!({})), None);
+    }
+
+    #[test]
+    fn notice_error_frame_surfaces_to_session_failure() {
+        let sid = -9_420_008;
+        failure::clear(sid);
+        let mut j = KimiJournal::new();
+        let frame = json!({
+            "type": "notice",
+            "level": "error",
+            "code": "auth.expired",
+            "title": "凭据失效",
+            "detail": "401 Unauthorized",
+            "event_created_at": "2026-12-13T00:00:00Z"
+        });
+        let (_, err) = j.on_frame(&frame, 100);
+        assert!(surface_journal_error(sid, "notice", err));
+        let got = failure::current(sid).expect("error notice 应上报到 failure");
+        assert_eq!(got.kind, "auth");
+        assert!(got.message.contains("401 Unauthorized"));
+        failure::clear(sid);
     }
 
     #[test]

@@ -4,10 +4,12 @@
 // 两种会话共用；终端会话的主区域不经过这里。
 // 渲染成片段挂在 .chat-main 下：卡片区的尺寸变量写在 overlay 的父容器上（useOverlayMetrics）。
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type ReactNode, type SetStateAction } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type ReactNode, type SetStateAction, type UIEvent } from "react";
 import { COMPACTING_ACTIVITY } from "../../activity";
+import type { ModelSwitcher } from "../../features/modelMode/ModelSources";
 import { agentName as apiAgentName, clearChatContext, continueChatTurn, historyTone, takeoverChatSession, undoChatTurn, type AgentDescriptor, type ChatHistory, type ChatUi, type SessionTone } from "../../api";
 import { formatBackendError } from "../../i18n/errors";
+import { useEarlierSentinel } from "../../features/timeline/useEarlierSentinel";
 import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
 import { icClock } from "../../icons/glyphs.chat";
@@ -20,16 +22,19 @@ import { ChatActionsContext, type ChatActions } from "../chat/chatActions";
 import { chatHostCommand, chatSlashRows, matchEffort, type ChatHostCommand, type ChatSlashRow } from "../chat/chatSlashCommands";
 import { cardLockHint, composerCardLock } from "../chat/composerCardLock";
 import { DockWork, type LeadTabLink } from "../chat/DockWork";
+import { DelegationDock } from "../../features/delegation/DelegationDock";
+import { isWindows } from "../../platform";
 import type { LeadTaskState } from "../chat/LeadPanel";
 import { QueuedPrompts, queueAttachments } from "../chat/QueuedPrompts";
 import { QuoteSelection } from "../chat/QuoteSelection";
 import { runningActivityView, RunningBar, SnakeSpinner, TurnAnnouncer, useCliStatusStore } from "../chat/RunningBar";
 import { SendErrorExits, type SendErrorExit } from "../chat/SendErrorExits";
-import { runningPlaceholder, runningSendMode } from "../chat/sendCopy";
+import { appConfirm } from "../../confirm";
+import { runningPlaceholder } from "../chat/sendCopy";
 import { SessionAliveContext, turnActivityOf } from "../chat/toolState";
 import { TranscriptSearch } from "../chat/TranscriptSearch";
 import { useOverlayMetrics } from "../chat/useOverlayMetrics";
-import { ANCHOR_PX, useStickToBottom } from "../chat/useStickToBottom";
+import { bottomState, useStickToBottom } from "../chat/useStickToBottom";
 import { useDismissKeyboardOnDrag } from "../chat/useDismissKeyboardOnDrag";
 import { NewRowsContext, useNewRowsMarker } from "../chat/newRows";
 import { UserMessageNav } from "../chat/UserMessageNav";
@@ -37,8 +42,8 @@ import { JumpToLatest } from "../chat/JumpToLatest";
 import { ChatComposer, type ComposerDraft } from "./ChatComposer";
 import { chatSettingsComposeItem } from "../../features/modelMode/composeBarItems";
 import {
-  journalContentCount, journalUnseenKind, journalDockFacts, journalHasOutput, journalLastUserAt, journalLiveTool, journalNavEntries,
-  journalPromptHistory, journalShowsAnything,
+  journalCompacting, journalUnseenKind, journalDockFacts, journalHasOutput, journalLiveTool, journalNavEntries,
+  journalPromptHistory, journalShowsAnything, journalTurnStartedAt,
 } from "./journalFacts";
 import { JournalTranscript } from "./JournalTranscript";
 import type { TaskUpdateCache } from "../../chat/transcriptTodos";
@@ -50,6 +55,7 @@ import { useChatSettings } from "./useChatSettings";
 import type { JournalState } from "./useJournal";
 
 export type ChatPageDraft = ComposerDraft & {
+  uploading?: boolean;
   /** 发出去的原文：引用小框拼成 `> ` 引用块放在正文前面（joinComposerQuotes）。 */
   outgoing: string;
   /** 发出去了：清掉这份草稿（期间又改过的不动）。 */
@@ -93,7 +99,10 @@ type Props = {
   superseded: ReactNode | null;
   /** 换到另一条会话（/clear 后的新会话、分叉）。 */
   onReset: (sessionId: number) => void;
-  onFork: () => Promise<void>;
+  onSelectSession: (sessionId: number) => void;
+  /** 对话会话之间切换时保留各自的阅读位置（子会话往返也走同一张表）。 */
+  scrollPositions?: MutableRefObject<Map<number, number>>;
+  onFork: () => Promise<boolean>;
   /** 对话进程打不开时能分叉的家给「在终端中继续」。 */
   onForkToTerminal?: () => void;
   onResume: () => void;
@@ -102,7 +111,7 @@ type Props = {
   modelButtonRef: MutableRefObject<HTMLButtonElement | null>;
   permissionButtonRef: MutableRefObject<HTMLButtonElement | null>;
   starred?: { id: string; label: string; detail: string }[];
-  onModelMore?: () => void;
+  switcher?: ModelSwitcher;
   onPickOther?: (id: string) => void;
   /** 外壳的模型市场选中了这家的模型：交给这里的设置。 */
   pickModelRef: MutableRefObject<((id: string) => void) | null>;
@@ -127,11 +136,15 @@ export function ChatSessionPage(props: Props) {
   const shown = entries;
   const showsAnything = useMemo(() => journalShowsAnything(entries), [entries]);
   const running = tone === "running" || journal.turnRunning;
+  const switching = props.switcher?.switching === true;
+
+  const sessionRef = useRef(sessionId);
+  sessionRef.current = sessionId;
 
   const send = useChatSend({
     sessionId,
     history,
-    running: tone === "running",
+    running,
     turnRunning: journal.turnRunning,
     turnRunningRef: journal.turnRunningRef,
     onError: (message, fallback) => setSendError(message, fallback ? { actions: [fallback] } : null),
@@ -141,6 +154,7 @@ export function ChatSessionPage(props: Props) {
       : null,
   });
   const settings = useChatSettings({
+    switching,
     sessionId, history, setHistory, tone, chatUi, provider, cwd, agents,
     setSendError: (message) => setSendError(message),
     moveTo: props.onReset,
@@ -191,8 +205,10 @@ export function ChatSessionPage(props: Props) {
   // 斜杠列表：Meowo 自己执行的几条 + Agent 报的目录。切模式的命令由插件声明；把那一栏固定在启动时的不列。
   const slash: ChatSlashRow[] | null = history
     ? chatSlashRows(history.acpCommands, {
-      modes: (chatUi?.chat_host_commands.modes ?? []).filter((mode) => !(history.acpFixedModes ?? []).includes(mode.option)),
-      fork: history.acpFork,
+      modes: history.coordinator ? [] : (chatUi?.chat_host_commands.modes ?? []).filter((mode) => !(history.acpFixedModes ?? []).includes(mode.option)),
+      fork: history.acpFork && !history.coordinator,
+      effort: !!settings.effortMenu,
+      compact: chatUi?.compact_command === "/compact",
       undo: history.chatUndo,
       usage: chatUi?.chat_host_commands.usage ?? false,
       fallback: chatUi?.slash_commands,
@@ -203,7 +219,7 @@ export function ChatSessionPage(props: Props) {
         clear: t.chat.chatSlashClear,
         compact: t.chat.chatSlashCompact,
         fork: t.chat.chatSlashFork,
-        undo: t.chat.chatSlashUndo,
+        undo: history.chatUndoScope === "workspace" ? t.chat.chatSlashUndoFiles : t.chat.chatSlashUndo,
         resume: t.chat.chatSlashResume,
         usage: t.chat.chatSlashUsage,
       },
@@ -213,6 +229,7 @@ export function ChatSessionPage(props: Props) {
   // 卡片区：等待中的审批、提问卡（日志驱动，见 RequestDock）。有卡在等时发送先拦并说明（chat/composerCardLock）。
   const dockRef = useRef<RequestDockHandle>(null);
   const [dockState, setDockState] = useState<RequestDockState>({ approval: false, question: false });
+  useEffect(() => { setDockState({ approval: false, question: false }); }, [sessionId]);
   const cardLock = composerCardLock({
     terminalCard: null,
     brokerApproval: dockState.approval,
@@ -221,79 +238,100 @@ export function ChatSessionPage(props: Props) {
     terminalMenuOpen: false,
     reportedBlocked: history?.screenBlockedKind ?? null,
   });
-  const sendBlocked = cardLock.send ? cardLockHint(cardLock, t) || t.chat.cardLockPrompt : null;
+  const sendBlocked = draft.uploading ? t.chat.uploadPending : cardLock.send ? cardLockHint(cardLock, t) || t.chat.cardLockPrompt : null;
 
-  const runHostCommand = async (host: { command: ChatHostCommand; name: string; args: string; mode?: { option: string; choice: string } }): Promise<boolean> => {
+  const runHostCommand = async (host: { command: ChatHostCommand; name: string; args: string; mode?: { option: string; choice: string } }): Promise<"handled" | "failed" | "none"> => {
     const { name } = host;
+    const sid = sessionId;
     switch (host.command) {
       case "model": {
         // Agent 还没报模型（进程刚起、清单还在拉）时不开空菜单，留着草稿说明一句。
-        if (settings.models.length === 0) { setSendError(t.chat.chatSlashNoModels); return true; }
-        if (!host.args) { props.modelButtonRef.current?.click(); return true; }
+        if (settings.models.length === 0) { setSendError(t.chat.chatSlashNoModels); return "failed"; }
+        if (!host.args) { setSendError(""); props.modelButtonRef.current?.click(); return "handled"; }
         const wanted = host.args.toLowerCase();
         const entry = settings.models.find((model) => model.id.toLowerCase() === wanted || model.label.toLowerCase() === wanted);
-        if (!entry) { setSendError(t.chat.chatSlashNoModel(host.args)); return true; }
+        if (!entry) { setSendError(t.chat.chatSlashNoModel(host.args)); return "failed"; }
+        setSendError("");
         settings.pickModel(entry.id);
-        return true;
+        return "handled";
       }
       case "effort": {
-        if (!settings.effortMenu) { setSendError(t.chat.chatSlashNoEffort); return true; }
-        if (!host.args) { props.modelButtonRef.current?.click(); return true; }
+        if (!settings.effortMenu) { setSendError(t.chat.chatSlashNoEffort); return "failed"; }
+        if (!host.args) { setSendError(""); props.modelButtonRef.current?.click(); return "handled"; }
         const level = matchEffort(settings.effortMenu.levels, host.args);
-        if (!level) { setSendError(t.chat.chatSlashNoEffortLevel(host.args, settings.effortMenu.levels.join(", "))); return true; }
+        if (!level) { setSendError(t.chat.chatSlashNoEffortLevel(host.args, settings.effortMenu.levels.join(", "))); return "failed"; }
+        setSendError("");
         settings.pickEffort(level);
-        return true;
+        return "handled";
       }
       case "mode": {
         // 带参数的 `/plan 说明` 不归 Meowo：原样发给 Agent。
-        if (host.args || !host.mode) return false;
+        if (host.args || !host.mode) return "none";
+        setSendError("");
         settings.settings.request({ modes: { [host.mode.option]: host.mode.choice }, label: name });
-        return true;
+        return "handled";
       }
       case "fork":
       case "resume":
       case "usage": {
-        if (host.args) { setSendError(t.chat.chatSlashNoArgs(name)); return true; }
+        if (host.args) { setSendError(t.chat.chatSlashNoArgs(name)); return "failed"; }
         if (host.command === "fork") {
-          if (running) { setSendError(t.chat.chatSlashBusy(name)); return true; }
-          await props.onFork();
-        } else if (host.command === "resume") props.onResume();
-        else props.onUsage();
-        return true;
+          if (running) { setSendError(t.chat.chatSlashBusy(name)); return "failed"; }
+          setSendError("");
+          if (!await props.onFork()) return "failed";
+        } else if (host.command === "resume") {
+          setSendError("");
+          props.onResume();
+        } else {
+          setSendError("");
+          props.onUsage();
+        }
+        return "handled";
       }
       case "clear": {
-        if (host.args) { setSendError(t.chat.chatSlashNoArgs(name)); return true; }
-        if (running) { setSendError(t.chat.chatSlashBusy(name)); return true; }
+        if (host.args) { setSendError(t.chat.chatSlashNoArgs(name)); return "failed"; }
+        if (running) { setSendError(t.chat.chatSlashBusy(name)); return "failed"; }
         send.setSending(true);
         setSendError("");
         try {
-          props.onReset(await clearChatContext(sessionId));
+          const next = await clearChatContext(sid);
+          if (sessionRef.current !== sid) return "failed";
+          props.onReset(next);
         } catch (error) {
-          setSendError(formatBackendError(error, t.locale));
-          return true;
+          if (sessionRef.current === sid) setSendError(formatBackendError(error, t.locale));
+          return "failed";
         } finally {
-          send.setSending(false);
+          if (sessionRef.current === sid) send.setSending(false);
         }
-        return true;
+        return "handled";
       }
       case "undo": {
-        if (host.args) { setSendError(t.chat.chatSlashNoArgs(name)); return true; }
-        if (running) { setSendError(t.chat.chatSlashBusy(name)); return true; }
+        if (host.args) { setSendError(t.chat.chatSlashNoArgs(name)); return "failed"; }
+        if (running) { setSendError(t.chat.chatSlashBusy(name)); return "failed"; }
         send.setSending(true);
         setSendError("");
         try {
-          await send.ensureOpen();
-          await undoChatTurn(sessionId);
+          // 老宿主只声明能撤回，影响范围不明时也先确认。取消不唤醒已停止的进程。
+          if (history?.chatUndoScope !== "conversation") {
+            const confirmed = await appConfirm(t.chat.chatUndoFilesConfirm, {
+              title: t.chat.undoTitle, danger: true, confirmLabel: t.chat.undoConfirmLabel,
+            });
+            if (!confirmed || sessionRef.current !== sid) return "failed";
+          }
+          await send.ensureOpen(sid);
+          if (sessionRef.current !== sid) return "failed";
+          await undoChatTurn(sid);
         } catch (error) {
-          setSendError(formatBackendError(error, t.locale));
+          if (sessionRef.current === sid) setSendError(formatBackendError(error, t.locale));
+          return "failed";
         } finally {
-          send.setSending(false);
+          if (sessionRef.current === sid) send.setSending(false);
         }
-        return true;
+        return "handled";
       }
       case "compact": {
-        if (running) { setSendError(t.chat.chatSlashBusy(name)); return true; }
-        return false;
+        if (running) { setSendError(t.chat.chatSlashBusy(name)); return "failed"; }
+        return "none";
       }
     }
   };
@@ -301,35 +339,43 @@ export function ChatSessionPage(props: Props) {
   const submit = async (interrupt = false) => {
     const sent = { prompt: draft.outgoing, attachments: draft.attachments };
     const bare = sent.prompt.trim();
-    if ((!bare && sent.attachments.length === 0) || send.sending) return;
+    if ((!bare && sent.attachments.length === 0) || send.sending || switching) return;
     if (sendBlocked) { setSendError(sendBlocked); return; }
     if (sent.attachments.length === 0 && slash) {
-      // 进程停了（应用重启后）顺手在后台重新打开：模型、思考档这些要它报。/clear、/fork 不等它。
-      if (!history?.acp) void send.ensureOpen().catch(() => {});
       const host = chatHostCommand(bare, slash);
-      if (host) {
-        const handled = await runHostCommand(host);
-        if (handled) {
-          // 出错时草稿留着（错误条上说原因），做成了才清。
-          if (!sendErrorRef.current) draft.clearSent(sent);
+      // 手敲和菜单看同一份目录。保留 Agent 上报的原生命令，未开放的入口不偷发成普通提示。
+      const command = bare.split(/\s+/, 1)[0].toLowerCase();
+      if (!host && !slash.some((row) => row.name.toLowerCase() === command)) {
+        if (command === "/undo") { setSendError(t.chat.chatSlashNoUndo); return; }
+        if (command === "/fork") { setSendError(t.chat.chatSlashNoFork); return; }
+        if (command === "/compact" || command === "/effort") {
+          if (!history?.acp) void send.ensureOpen().catch(() => {});
+          const loading = !history?.acp || !chatUi;
+          setSendError(loading ? t.chat.chatSlashAwaiting
+            : command === "/compact" ? t.chat.chatSlashNoCompact : t.chat.chatSlashNoEffort);
           return;
         }
       }
-      // `/fork` 不在列表里（这家没报分叉能力）而 Agent 自己也没有这条：拦下说明，不当成一句话发出去。
-      if (!host && /^\/fork$/i.test(bare)
-        && !(history?.acpCommands ?? []).some((command) => command.name.replace(/^\//, "").toLowerCase() === "fork")) {
-        setSendError(t.chat.chatSlashNoFork);
-        return;
+      // 分叉、清空自己启动新进程，重开原会话会抢占同一个原生会话。
+      if (!history?.acp && host?.command !== "undo" && host?.command !== "fork" && host?.command !== "clear") {
+        void send.ensureOpen().catch(() => {});
+      }
+      if (host) {
+        // 用返回值而不是 sendErrorRef 判成败：同一微任务里 React 尚未重渲染，读 ref 会拿到旧错误态。
+        const outcome = await runHostCommand(host);
+        if (outcome !== "none") {
+          // 出错时草稿留着（错误条上说原因），做成了才清。
+          if (outcome === "handled") draft.clearSent(sent);
+          return;
+        }
       }
     }
     setSendError("");
     const handed = interrupt && running ? await send.interruptAndSend(sent) : await send.send(sent);
     if (handed) draft.clearSent(sent);
   };
-  const sendErrorRef = useRef(sendError);
-  sendErrorRef.current = sendError;
 
-  // 出错卡「继续」、检查卡「让 AI 重跑」这些消息里的动作。对话会话不支持撤回。
+  // 出错卡「继续」、检查卡「让 AI 重跑」这些消息里的动作。对话撤回由上面的 /undo 处理。
   const sendRef = useRef(send.send);
   sendRef.current = send.send;
   const fillRef = useRef(draft.fill);
@@ -344,8 +390,8 @@ export function ChatSessionPage(props: Props) {
 
   // 滚动：跟着最新消息、回到最新与未读数（chat/useStickToBottom），卡片区尺寸回写（chat/useOverlayMetrics）。
   const scrollRef = useRef<HTMLDivElement>(null);
+  const restoringScrollRef = useRef(false);
   const overlayRef = useRef<HTMLDivElement>(null);
-  const contentCount = useMemo(() => journalContentCount(entries), [entries]);
   // 时间线视图：吸底、未读数、新消息分隔线共用（未读按回复数，见 chat/unseen.ts）。
   const rowsView = useMemo(() => ({ items: entries, idOf: journalRowId, kind: journalUnseenKind, stampOf: journalRowStamp }), [entries]);
   const { followRef, touchingRef, atBottom, setAtBottom, onScroll, jumpToLatest, resetForSession, revealAt, unseenCount } =
@@ -354,63 +400,96 @@ export function ChatSessionPage(props: Props) {
   useDismissKeyboardOnDrag(scrollRef);
   // layout 而不是普通 effect：下面的「新消息」分隔线要在复位之后才把视口停到线上，普通 effect 晚于它，
   // 会把刚停好的位置重新打开跟随、钉回底部。
-  useLayoutEffect(() => { resetForSession(); }, [sessionId, resetForSession]);
+  useLayoutEffect(() => {
+    resetForSession();
+    if (!active || !ready) return;
+    const saved = props.scrollPositions?.current.get(sessionId);
+    const node = scrollRef.current;
+    if (saved === undefined || !node) return;
+    const restore = () => {
+      const current = scrollRef.current;
+      if (!current) return;
+      const max = Math.max(0, current.scrollHeight - current.clientHeight);
+      const top = Math.min(saved, max);
+      const behavior = current.style.scrollBehavior;
+      current.style.scrollBehavior = "auto";
+      current.scrollTop = top;
+      current.style.scrollBehavior = behavior;
+      // 让吸底 hook 同步 follow / lastScrollTop，避免返回父会话后下一条回复把用户
+      // 从原来的阅读位置拉回末尾。第二帧处理日志异步补齐后的内容高度。
+      current.dispatchEvent(new Event("scroll", { bubbles: true }));
+      // onScroll 会把当前（可能因内容尚未补齐而被 clamp 的）值写回记忆表。
+      // 保留用户原来的目标值，后续帧才能在内容高度稳定后再次落回原位。
+      props.scrollPositions?.current.set(sessionId, saved);
+    };
+    let frames = 0;
+    let frame = 0;
+    restoringScrollRef.current = true;
+    const keepPosition = () => {
+      // 用户在恢复期间主动滚动时，onScroll 会改写记忆值，立即让路。
+      if (!restoringScrollRef.current || props.scrollPositions?.current.get(sessionId) !== saved) return;
+      restore();
+      if (frames++ < 40) frame = requestAnimationFrame(keepPosition);
+    };
+    keepPosition();
+    const settle = window.setTimeout(() => {
+      if (props.scrollPositions?.current.get(sessionId) === saved) restore();
+      restoringScrollRef.current = false;
+    }, 800);
+    return () => { cancelAnimationFrame(frame); window.clearTimeout(settle); restoringScrollRef.current = false; };
+  }, [active, ready, props.scrollPositions, resetForSession, sessionId]);
   // 离开期间的新消息：回来停在第一条上并画分隔线（chat/newRows.tsx），口径同未读数。
   const newRows = useNewRowsMarker({ memoryKey: `chat:${sessionId}`, view: rowsView, visible: active, scrollRef, reveal: revealAt });
   useOverlayMetrics({ overlayRef, scrollRef, followRef, touchingRef });
 
-  // 加载更早：顶部哨兵滚到离顶不到 200px 自动翻一页（人已离开底部或内容不满一屏时），不摆按钮；失败时露重试。前插后保持当前看的那一行不动。
+  // 前插历史后保持当前看的那一行不动；加载失败时在顶部露出重试。
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [earlierError, setEarlierError] = useState(false);
+  useEffect(() => {
+    setLoadingEarlier(false);
+    setEarlierError(false);
+  }, [sessionId]);
   const loadEarlier = async () => {
     if (loadingEarlier) return;
-    const el = scrollRef.current;
-    const prevHeight = el?.scrollHeight ?? 0;
-    const prevTop = el?.scrollTop ?? 0;
+    const sid = sessionId;
     setLoadingEarlier(true);
     setEarlierError(false);
     try {
       await journal.loadEarlier();
+      if (sessionRef.current !== sid) return;
+      // 等历史返回再量，保留请求期间从目录跳转后的阅读位置。
+      const el = scrollRef.current;
+      const distance = el ? el.scrollHeight - el.scrollTop : 0;
+      // 只有原本贴底时才放宽误差，否则短首屏刚上翻就会被拉回底部。
+      const wasFollowing = followRef.current;
       // 跳过一次自动吸底，否则用户会被弹回最新消息；落位后按位置重算吸底状态（同终端会话的做法）。
       followRef.current = false;
       requestAnimationFrame(() => {
+        if (sessionRef.current !== sid) return;
         const node = scrollRef.current;
-        if (!node) return;
+        if (!node || node !== el) return;
         // 保位是程序化定位：必须瞬移，smooth 会把「保持原位」动画成一次上下滑动。
         const behavior = node.style.scrollBehavior;
         node.style.scrollBehavior = "auto";
-        node.scrollTop = prevTop + (node.scrollHeight - prevHeight);
+        node.scrollTop = node.scrollHeight - distance;
         node.style.scrollBehavior = behavior;
-        const at = node.scrollHeight - node.scrollTop - node.clientHeight <= ANCHOR_PX;
-        followRef.current = at;
-        setAtBottom(at);
+        const { near, follow } = bottomState(node, wasFollowing, true);
+        followRef.current = follow;
+        setAtBottom(near);
       });
     } catch {
-      setEarlierError(true);
+      if (sessionRef.current === sid) setEarlierError(true);
     } finally {
-      setLoadingEarlier(false);
+      if (sessionRef.current === sid) setLoadingEarlier(false);
     }
   };
-  const loadEarlierRef = useRef(loadEarlier);
-  loadEarlierRef.current = loadEarlier;
-  const sentinelRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const node = sentinelRef.current;
-    if (!node || typeof IntersectionObserver !== "function" || earlierError) return;
-    const observer = new IntersectionObserver((entries) => {
-      if (!entries.some((entry) => entry.isIntersecting) || loadingEarlier) return;
-      // 贴底时不翻页，除非内容还不满一屏（滚不动也离不开底部，不补就看不到更早的）。
-      const root = scrollRef.current;
-      if (followRef.current && root && root.scrollHeight > root.clientHeight) return;
-      void loadEarlierRef.current();
-    }, { root: scrollRef.current ?? null, rootMargin: "200px 0px 0px 0px" });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [journal.hasMore, loadingEarlier, earlierError, followRef]);
+  const sentinelRef = useEarlierSentinel({
+    scrollRef, followRef, loadEarlier, enabled: active && journal.hasMore && !loadingEarlier && !earlierError,
+  });
 
   // 运行条：压缩中的说法顶替首行；次行是还没回执的那一步工具调用。
   const cliStatusStore = useCliStatusStore();
-  const compacting = history?.currentActivity === COMPACTING_ACTIVITY;
+  const compacting = useMemo(() => journalCompacting(entries), [entries]) || history?.currentActivity === COMPACTING_ACTIVITY;
   const liveTool = useMemo(() => journalLiveTool(entries, t), [entries, t]);
   const runningActivity = compacting ? null
     : liveTool ?? (history?.currentActivity ? runningActivityView(history.currentActivity, t.chat.compacting, t.chat.running) : null);
@@ -424,7 +503,7 @@ export function ChatSessionPage(props: Props) {
   const runningSinceRef = useRef<number | null>(null);
   if (!running) runningSinceRef.current = null;
   else runningSinceRef.current ??= Date.now();
-  const lastUserAt = useMemo(() => journalLastUserAt(entries), [entries]);
+  const turnStartedAt = useMemo(() => journalTurnStartedAt(entries), [entries]);
   const navEntries = useMemo(() => journalNavEntries(entries), [entries]);
   // 停靠栏：任务清单的 TaskUpdate 解析按条目 id 缓存（同终端会话 DockWork 里那份的理由），换会话整只丢。
   const dockActivity = turnActivityOf(tone);
@@ -432,12 +511,14 @@ export function ChatSessionPage(props: Props) {
   const dockLive = useMemo(() => ({ activity: dockActivity, alive: dockAlive }), [dockActivity, dockAlive]);
   const taskUpdateCacheRef = useRef<TaskUpdateCache>(new Map());
   useEffect(() => { taskUpdateCacheRef.current = new Map(); }, [sessionId]);
-  const dockFacts = useMemo(() => journalDockFacts(entries, dockLive, taskUpdateCacheRef.current), [entries, dockLive]);
+  const dockEntries = journal.dockList ?? entries;
+  const dockFacts = useMemo(() => journalDockFacts(dockEntries, dockLive, taskUpdateCacheRef.current), [dockEntries, dockLive]);
 
   // ↑ 取回的历史：自己发过的消息正文（规则见 journalPromptHistory）。
   const userHistory = useMemo(() => journalPromptHistory(entries), [entries]);
 
-  const sendMode = send.queuesMidTurn ? "queue" as const : runningSendMode(chatUi);
+  const sendMode = send.queuesMidTurn ? "queue"
+    : history?.chatMidTurnDelivery === "currentTurn" ? "insert" : "handoff";
   const placeholder = running
     ? runningPlaceholder(t, sendMode, { canInterrupt: true, remote: remoteUi() })
     : remoteUi() ? t.chat.inputPlaceholderRemote : t.chat.inputPlaceholder;
@@ -447,7 +528,17 @@ export function ChatSessionPage(props: Props) {
 
   return (
     <ChatActionsContext.Provider value={chatActions}>
-      <main className="chat-scroll" ref={scrollRef} onScroll={onScroll} hidden={!active}>
+      <main className="chat-scroll" ref={scrollRef}
+        onWheel={() => { restoringScrollRef.current = false; }}
+        onTouchStart={() => { restoringScrollRef.current = false; }}
+        // Scrollbar dragging does not reliably emit wheel/touch events. Any pointer
+        // interaction is an explicit handoff to the user, so the restore loop must
+        // stop before a native scrollbar move can be pulled back.
+        onPointerDown={() => { restoringScrollRef.current = false; }}
+        onScroll={(event: UIEvent<HTMLDivElement>) => {
+        if (!restoringScrollRef.current) props.scrollPositions?.current.set(sessionId, event.currentTarget.scrollTop);
+        onScroll();
+      }} hidden={!active}>
         {active && <QuoteSelection root={scrollRef} onQuote={draft.quote} />}
         {!ready ? (
           <div className="chat-loading" role="status"><span className="chat-model-spinner" aria-hidden="true" /><span>{t.chat.loadingConversation}</span></div>
@@ -473,12 +564,12 @@ export function ChatSessionPage(props: Props) {
           </SessionAliveContext.Provider>
           <JumpToLatest atBottom={atBottom} running={running} unseenCount={unseenCount} onJump={jumpToLatest} />
         </>}
-        <TurnAnnouncer running={ready && running} sessionId={sessionId} />
+        <TurnAnnouncer running={ready && running} sessionId={sessionId} compacting={compacting} />
         <CardAnnouncer />
         {ready && running && (
           <RunningBar
             store={cliStatusStore}
-            turnStartedAt={lastUserAt ?? runningSinceRef.current}
+            turnStartedAt={turnStartedAt ?? runningSinceRef.current}
             override={compacting ? t.chat.compacting : null}
             fallbackVerb={hasOutput ? t.chat.working : t.chat.requesting}
             activity={runningActivity}
@@ -497,7 +588,10 @@ export function ChatSessionPage(props: Props) {
       </main>
       <ChatTextZoom scrollRef={scrollRef} active={active} />
       {searchOpen && active && ready && showsAnything && <TranscriptSearch scrollRef={scrollRef} onClose={onCloseSearch} />}
-      {active && ready && showsAnything && <UserMessageNav entries={navEntries} scrollRef={scrollRef} />}
+      {active && ready && showsAnything && (
+        <UserMessageNav entries={navEntries} scrollRef={scrollRef}
+          history={{ hasEarlier: journal.hasMore, loadingEarlier, earlierError, loadEarlier }} />
+      )}
       <div ref={overlayRef} className={"chat-approval-overlay" + ((dockState.approval || dockState.question) && active ? " is-active" : "")}>
         <RequestDock
           ref={dockRef}
@@ -511,6 +605,9 @@ export function ChatSessionPage(props: Props) {
         />
       </div>
       <div className="chat-dock">
+        {active && isWindows() && !remoteUi() && history?.sessionId === sessionId && sessionId > 0 && provider &&
+          <DelegationDock key={sessionId} sessionId={sessionId} agents={agents} coordinator={!!history.coordinator}
+            onSelect={props.onSelectSession} />}
         <DockWork sessionId={sessionId} cwd={cwd} ccSessionId={history ? history.ccSessionId ?? null : undefined} lead={props.lead} leadTab={props.leadTab}
           facts={dockFacts} history={history} loading={!ready} returnFocusTo={draft.inputRef}
           live={dockLive} />
@@ -530,6 +627,7 @@ export function ChatSessionPage(props: Props) {
           onError={(error) => setSendError(formatBackendError(error, t.locale))}
         />
         {props.dirGone ?? <ChatComposer
+          sessionId={sessionId}
           draft={draft}
           slash={slash}
           cwd={cwd}
@@ -537,7 +635,7 @@ export function ChatSessionPage(props: Props) {
           history={userHistory}
           placeholder={placeholder}
           disabled={gated}
-          sending={send.sending}
+          sending={send.sending || switching}
           canInterrupt={running}
           interrupting={send.interrupting}
           sendBlocked={sendBlocked}
@@ -564,13 +662,12 @@ export function ChatSessionPage(props: Props) {
             tone,
             agentName,
             disabled: gated,
-            sending: send.sending,
+            sending: send.sending || switching,
             phone,
-            hasContent: contentCount > 0,
             modelButtonRef: props.modelButtonRef,
             permissionButtonRef: props.permissionButtonRef,
             starred: props.starred,
-            onMore: props.onModelMore,
+            switcher: props.switcher,
             onPickOther: props.onPickOther,
             onCompact: chatUi?.compact_command
               ? () => { setSendError(""); void send.send({ prompt: chatUi.compact_command!, attachments: [] }); }

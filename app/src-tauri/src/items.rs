@@ -19,6 +19,7 @@ use meowo_store::{
     NewItemInput, Store,
 };
 use serde_json::{json, Value};
+use tauri::Manager;
 
 use crate::watch::emit_board_changed;
 use crate::{db_path, now_ms, open_store};
@@ -300,10 +301,17 @@ pub(crate) async fn item_link_session(
     role: Option<String>,
     summary: Option<String>,
 ) -> Result<ItemDto, String> {
+    let ptys = app.state::<crate::AppState>().ptys.clone();
     let updated = tauri::async_runtime::spawn_blocking(move || {
         let store = open_store(&db_path())?;
         store
-            .link_item_session(item_id, session_id, role.as_deref(), summary.as_deref(), now_ms())
+            .link_item_session(
+                item_id,
+                || ptys.binding(session_id).unwrap_or(session_id),
+                role.as_deref(),
+                summary.as_deref(),
+                now_ms(),
+            )
             .map_err(store_err)?
             .map(to_dto)
             .ok_or_else(|| "item/not_found".to_string())
@@ -764,7 +772,7 @@ mod tests {
 
         // 3. 关联后可 update_item（含方案、结论、进展台账）并 finish_item。
         store
-            .link_item_session(listed[0].id, sid2, Some("main"), None, 120)
+            .link_item_session(listed[0].id, || sid2, Some("main"), None, 120)
             .unwrap();
         let upd_out = mcp_update_item(
             &store,

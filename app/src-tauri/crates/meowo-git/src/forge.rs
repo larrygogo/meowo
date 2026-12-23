@@ -416,7 +416,7 @@ pub async fn git_job_status(job_id: String) -> Result<GitJobDto, String> {
 // - 照用户的 pull.rebase：配了变基就变基（要求已跟踪文件没有未提交的改动），否则合并（--no-edit）。
 
 /// 联网之外的各步也用同一套环境（LC_ALL=C 归类、不弹凭据框），另外不许开编辑器：GUI 后台没人关它。
-fn git_step(dir: &str, args: &[&str], env: GitEnv, timeout: Duration) -> Result<CmdOut, String> {
+pub(crate) fn git_step(dir: &str, args: &[&str], env: GitEnv, timeout: Duration) -> Result<CmdOut, String> {
     let mut cmd = git_net(dir, args, env);
     cmd.env("GIT_EDITOR", "true").env("GIT_SEQUENCE_EDITOR", "true");
     run_with_timeout(cmd, timeout).map_err(|e| format!("git/pull_failed: {e}"))
@@ -1055,7 +1055,7 @@ impl RepoInfo {
 }
 
 /// push、开 PR、合并之后作废 PR 缓存（同一个公共 .git 目录下的全部分支）。
-fn invalidate_after_write(dir: &str) {
+pub(crate) fn invalidate_after_write(dir: &str) {
     if let Some(common) = git(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"], &[]) {
         CACHES.invalidate_pr(&format!("{}\u{0}", common.replace('\\', "/").to_lowercase()));
     }

@@ -187,6 +187,8 @@ mod mode_tracker_tests {
 /// 代答)或与首个可见字节挤进同一事件帧的 GUI xterm 再答一遍——多出的应答落进 agent
 /// 输入框。摘除之后 DsrFilter/xterm 只会遇到首帧后的实时查询,那正是它们该答的。
 pub(super) struct StartupProbeScanner {
+    /// 只在 Windows 流开头识别 ConPTY 的设备查询。命中或偏离前导后永久停用。
+    conpty_prefix: Option<usize>,
     /// 已见到可见字节:探测期结束,feed 恒原样透传。
     painted: bool,
     state: ProbeScanState,
@@ -216,6 +218,7 @@ pub(super) enum ProbeScanState {
 impl StartupProbeScanner {
     pub(super) fn new() -> Self {
         Self {
+            conpty_prefix: cfg!(target_os = "windows").then_some(0),
             painted: false,
             state: ProbeScanState::Ground,
             hold: Vec::new(),
@@ -230,17 +233,36 @@ impl StartupProbeScanner {
         out.append(&mut self.hold);
     }
 
-    /// 返回(应转发/入 backlog 的字节, 本 chunk 需要代答的探测个数)。已代答的探测不在
+    #[cfg(test)]
+    pub(super) fn feed(&mut self, chunk: &[u8]) -> (Vec<u8>, usize) {
+        let mut count = 0;
+        let data = self.feed_with_reply(chunk, |_| count += 1);
+        (data, count)
+    }
+
+    /// 已代答的探测不在
     /// 返回字节里;疑似探测前缀暂存到下一 chunk,撕裂在边界上的查询照样只答一次、不外流。
     /// 可见性口径与前端 hasVisibleOutput 一致:ESC 序列与 ≤0x20 的空白控制字节都不算画面。
-    pub(super) fn feed(&mut self, chunk: &[u8]) -> (Vec<u8>, usize) {
+    pub(super) fn feed_with_reply(&mut self, chunk: &[u8], mut reply: impl FnMut(&[u8])) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.hold.len() + chunk.len());
         if self.painted {
             out.extend_from_slice(chunk);
-            return (out, 0);
+            return out;
         }
-        let mut probes = 0;
         for (index, &byte) in chunk.iter().enumerate() {
+            // ConPTY 在 CLI 进入 main 之前等待 DA1。此时视图还没接入，必须由 reader
+            // 回答并摘掉这一次查询。后续应用自己的 DA1 仍交给真实终端。
+            const PREAMBLE: &[u8] = b"\x1b[1t\x1b[6n\x1b[c";
+            if let Some(pos) = self.conpty_prefix {
+                self.conpty_prefix = (PREAMBLE[pos] == byte).then_some(pos + 1);
+                if self.conpty_prefix == Some(PREAMBLE.len()) {
+                    self.conpty_prefix = None;
+                    self.hold.clear();
+                    self.state = ProbeScanState::Ground;
+                    reply(b"\x1b[?1;0c");
+                    continue;
+                }
+            }
             match self.state {
                 ProbeScanState::Ground => {
                     if byte == 0x1b {
@@ -251,7 +273,7 @@ impl StartupProbeScanner {
                         self.painted = true;
                         out.push(byte);
                         out.extend_from_slice(&chunk[index + 1..]);
-                        return (out, probes);
+                        return out;
                     } else {
                         out.push(byte);
                     }
@@ -305,7 +327,7 @@ impl StartupProbeScanner {
                     } else if self.hold.len() == 3 && byte == b'n' {
                         // 完整 `ESC[6n`:代答,并把这四个字节从流中摘除。
                         self.hold.clear();
-                        probes += 1;
+                        reply(super::CURSOR_REPORT);
                         self.state = ProbeScanState::Ground;
                     } else {
                         // 参数不是恰好 "6":排除探测,冲出暂存,本字节照常处理。
@@ -349,7 +371,7 @@ impl StartupProbeScanner {
                 }
             }
         }
-        (out, probes)
+        out
     }
 }
 

@@ -61,7 +61,8 @@ describe("independent review draft protection", () => {
     expect(invoke.mock.calls.some(([command]) => command === "managed_terminal_frame")).toBe(true);
     expect(errorBarButtons()).toEqual([zh.chat.composerSendAnyway, zh.chat.goTerminal, zh.chat.slashMenuDismiss]);
     fireEvent.click(screen.getByRole("button", { name: zh.chat.composerSendAnyway }));
-    await waitFor(() => expect(adapter.writes(9751)).toContain("WEB_NEW_MESSAGE"), { timeout: 4000 });
+    // 两家共用同一个测试会话号。正文后还有一次异步回车，等它写完再让下一家接管模拟终端。
+    await waitFor(() => expect(adapter.writes(9751)).toEqual(["WEB_NEW_MESSAGE", "\r"]), { timeout: 4000 });
     await waitFor(() => expect(adapter.box().value).toBe(""));
   });
 });

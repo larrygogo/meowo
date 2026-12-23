@@ -3,8 +3,4 @@
 /**
  * 事项关联的一条会话（主会话或子会话）。
  */
-export type ItemSessionLinkDto = { itemId: number, sessionId: number, 
-/**
- * "main" | "child"
- */
-role: string, summary: string, createdAt: number, };
+export type ItemSessionLinkDto = { itemId: number, sessionId: number, role: string, summary: string, createdAt: number, };

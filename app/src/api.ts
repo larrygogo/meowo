@@ -4,6 +4,9 @@ import { appConfirm } from "./confirm";
 import type { AgentDescriptor as AgentDescriptorDto } from "./generated/contracts/AgentDescriptor";
 import type { ChatUi as ChatUiDto } from "./generated/contracts/ChatUi";
 import type { ChatHistoryDto } from "./generated/contracts/ChatHistoryDto";
+import type { Delegation } from "./generated/contracts/Delegation";
+import type { DelegationAction } from "./generated/contracts/DelegationAction";
+import type { DelegationSessionLink } from "./generated/contracts/DelegationSessionLink";
 import type { JournalBatch } from "./generated/contracts/JournalBatch";
 import type { AgentExtensionsDto } from "./generated/contracts/AgentExtensionsDto";
 import type { LaunchChoice } from "./generated/contracts/LaunchChoice";
@@ -83,6 +86,8 @@ import type { ListSubdirectoriesArgs } from "./generated/contracts/bridge/ListSu
 import type { ManagedTerminalSnapshotArgs } from "./generated/contracts/bridge/ManagedTerminalSnapshotArgs";
 import type { MoveSessionRankArgs } from "./generated/contracts/bridge/MoveSessionRankArgs";
 import type { NewSessionArgs } from "./generated/contracts/bridge/NewSessionArgs";
+import type { SwitchSessionEngineArgs } from "./generated/contracts/bridge/SwitchSessionEngineArgs";
+import type { SwitchSessionSourceArgs } from "./generated/contracts/bridge/SwitchSessionSourceArgs";
 import type { RecentCwdsArgs } from "./generated/contracts/bridge/RecentCwdsArgs";
 import type { RegisterApprovalConsumerArgs } from "./generated/contracts/bridge/RegisterApprovalConsumerArgs";
 import type { RemoveSessionWorktreeArgs } from "./generated/contracts/bridge/RemoveSessionWorktreeArgs";
@@ -97,6 +102,7 @@ import type { PromptQueueEnqueueArgs } from "./generated/contracts/bridge/Prompt
 import type { PromptQueueEditArgs } from "./generated/contracts/bridge/PromptQueueEditArgs";
 import type { PromptQueueReorderArgs } from "./generated/contracts/bridge/PromptQueueReorderArgs";
 import type { PromptQueueEntryArgs } from "./generated/contracts/bridge/PromptQueueEntryArgs";
+import type { PromptQueueDispatchChatArgs } from "./generated/contracts/bridge/PromptQueueDispatchChatArgs";
 import type { PromptQueueFinishArgs } from "./generated/contracts/bridge/PromptQueueFinishArgs";
 import type { QueueDraftDto } from "./generated/contracts/QueueDraftDto";
 import type { QueuedPromptDto } from "./generated/contracts/QueuedPromptDto";
@@ -156,9 +162,14 @@ import type { GitJobDto } from "./generated/contracts/GitJobDto";
 import type { MergeResultDto } from "./generated/contracts/MergeResultDto";
 import type { PushResultDto } from "./generated/contracts/PushResultDto";
 import type { PullResultDto } from "./generated/contracts/PullResultDto";
+import type { GitBranchDto } from "./generated/contracts/GitBranchDto";
+import type { GitHistoryEntryDto } from "./generated/contracts/GitHistoryEntryDto";
+import type { GitBlamePageDto } from "./generated/contracts/GitBlamePageDto";
 import type { GitFileDiffDto } from "./generated/contracts/GitFileDiffDto";
 import type { RepoChangesDto } from "./generated/contracts/RepoChangesDto";
 import type { DirEntryDto } from "./generated/contracts/DirEntryDto";
+import type { WorkspaceTextIndexDto } from "./generated/contracts/WorkspaceTextIndexDto";
+import type { WorkspaceTextPageDto } from "./generated/contracts/WorkspaceTextPageDto";
 import type { FileTextDto } from "./generated/contracts/FileTextDto";
 import type { FileOpenerDto } from "./generated/contracts/FileOpenerDto";
 import type { ImagePreviewDto } from "./generated/contracts/ImagePreviewDto";
@@ -327,6 +338,21 @@ export type { LiveSessionCounts };
 
 export type ChatItem = GeneratedChatItem;
 export type ChatHistory = ChatHistoryDto;
+
+// 仅桌面可调用：宿主按真实会话检查目录、账号和操作权限。手机桥不暴露委派命令。
+export function getDelegation(sessionId: number): Promise<Delegation | null> {
+  return invoke("delegation_get", { sessionId });
+}
+export function delegationHistory(sessionId: number): Promise<Delegation[]> {
+  return invoke("delegation_history", { sessionId });
+}
+/** 侧栏层级索引。归属由 store 的 child marker 判定，孤立子会话也会返回。 */
+export function delegationSessionLinks(): Promise<DelegationSessionLink[]> {
+  return invoke("delegation_session_links");
+}
+export function actOnDelegation(sessionId: number, action: DelegationAction): Promise<Delegation> {
+  return invoke("delegation_act", { sessionId, action });
+}
 /** 一次委派可能派出多个子任务（kimi 的 AgentSwarm），故按分支返回。 */
 export type SubagentRun = GeneratedSubagentRun;
 /** 一次未结委派的侧车实测状态，见 {@link probeSubagentStates}。 */
@@ -498,12 +524,21 @@ export function promptQueueCancel(sessionId: number, id: number): Promise<boolea
   return invoke("prompt_queue_cancel", { sessionId, id } satisfies PromptQueueEntryArgs);
 }
 
+/** 仅对声明支持的对话宿主调用。null 限中断成功后整批续发。 */
+export function promptQueueDispatchChat(sessionId: number, id: number | null): Promise<boolean> {
+  return invoke("prompt_queue_dispatch_chat", { sessionId, id, afterInterrupt: id === null } satisfies PromptQueueDispatchChatArgs);
+}
+
+export function promptQueueClaimBatch(sessionId: number): Promise<QueuedPromptDto[]> {
+  return invoke("prompt_queue_claim_batch", { sessionId } satisfies SessionArg);
+}
+
 export function promptQueueClaim(sessionId: number, id: number): Promise<QueuedPromptDto | null> {
   return invoke("prompt_queue_claim", { sessionId, id } satisfies PromptQueueEntryArgs);
 }
 
-export function promptQueueFinish(sessionId: number, id: number, delivered: boolean): Promise<boolean> {
-  return invoke("prompt_queue_finish", { sessionId, id, delivered } satisfies PromptQueueFinishArgs);
+export function promptQueueFinish(sessionId: number, id: number, delivered: boolean, claimedAt: number): Promise<boolean> {
+  return invoke("prompt_queue_finish", { sessionId, id, delivered, claimedAt } satisfies PromptQueueFinishArgs);
 }
 
 /** 停止时扣下的排队消息（paused）放回等待，按先后自动发出。 */
@@ -681,7 +716,7 @@ export type AgentLaunchConfig = {
 };
 
 /** settings.json 里没有、展开行要显示的：不填命令时用的程序，和填了却找不到的程序原文。 */
-export type AgentLaunchInfo = { default_command: string; command_missing: string | null; args_dropped_in_chat: boolean };
+export type AgentLaunchInfo = { default_command: string; command_missing: string | null; args_dropped_in_chat: boolean; reasoning_levels?: string[] };
 
 export function agentLaunchInfo(agentId: string): Promise<AgentLaunchInfo> {
   return invoke<AgentLaunchInfo>("agent_launch_info", { agentId });
@@ -1043,9 +1078,24 @@ export function setPushPaused(paused: boolean): Promise<void> {
   return invoke("set_push_paused", { paused } satisfies SetPushPausedArgs);
 }
 
-/** 归档 / 还原会话（键为 DB 数字主键，不是 cc_session_id）。 */
-export function setArchived(sessionId: number, archived: boolean): Promise<void> {
-  return invoke("set_archived", { sessionId, archived } satisfies SetArchivedArgs);
+const pendingArchives = new Map<number, { archived: boolean }>();
+let archiveRevision = 0;
+
+// 手机轮询可能在归档写入前读到旧列表，写入后才返回。跨过写入结果的读需要重取，
+// 写入还没结束时则只滤掉正在离开当前标签页的会话。
+export function sidebarArchiveState() {
+  return { revision: archiveRevision, pending: pendingArchives };
+}
+
+export async function setArchived(sessionId: number, archived: boolean): Promise<void> {
+  const change = { archived };
+  pendingArchives.set(sessionId, change);
+  try {
+    await invoke("set_archived", { sessionId, archived } satisfies SetArchivedArgs);
+  } finally {
+    if (pendingArchives.get(sessionId) === change) pendingArchives.delete(sessionId);
+    archiveRevision++;
+  }
 }
 
 /** 会话所在 worktree 能不能清理（PR 已合并、无改动、无未推提交…）。判定全在桌面端，手机端经桥拿同一份。 */
@@ -1136,8 +1186,16 @@ export type { SidebarGitBadgeDto };
 /** 单个文件的 diff（untracked=true 时由后端读盘合成伪 diff，见 GitFileDiffDto 注释）。 */
 /// base：「已提交未合并」段的文件，看 base..HEAD。sessionCwd：cwd 不是会话目录本身（别的仓库、
 /// worktree）时带上会话目录，手机远程页据此收口。两者没有就不传（老桥不认识的字段会被拒）。
-export function getGitFileDiff(cwd: string, path: string, untracked: boolean, base?: string | null, sessionCwd?: string | null): Promise<GitFileDiffDto> {
-  return invoke("git_file_diff", { cwd, path, untracked, ...(base ? { base } : {}), ...(sessionCwd ? { sessionCwd } : {}) } satisfies GitFileDiffArgs);
+export async function getGitFileDiff(cwd: string, path: string, untracked: boolean, base?: string | null, sessionCwd?: string | null, staged?: boolean): Promise<GitFileDiffDto> {
+  const args = { cwd, path, untracked, ...(base ? { base } : {}), ...(sessionCwd ? { sessionCwd } : {}) } satisfies GitFileDiffArgs;
+  if (base || untracked || staged == null) return invoke("git_file_diff", args satisfies GitFileDiffArgs);
+  try {
+    return await invoke("git_file_diff", { ...args, staged } satisfies GitFileDiffArgs);
+  } catch (error) {
+    // 手机页可能先于桌面更新。只有旧桥明确拒绝新字段时，才退回旧版的合并差异。
+    if (!String(error).includes("remote/bad_args") || !String(error).includes("staged")) throw error;
+    return invoke("git_file_diff", args satisfies GitFileDiffArgs);
+  }
 }
 
 /// 「更改」面板的仓库清单（多仓库 + 已提交未合并），见 git.rs 的 git_changes_overview。
@@ -1288,9 +1346,56 @@ export function forgeLoginCancel(): Promise<void> {
   return invoke("forge_login_cancel");
 }
 
+// 桌面端工作区操作。远程桥没有文件写入和分支管理权限。
+export type WorkspaceAction = "file" | "folder" | "rename" | "trash";
+export function workspaceEntry(cwd: string, action: WorkspaceAction, rel: string, name: string): Promise<void> {
+  return invoke("workspace_entry", { cwd, action, rel, name });
+}
+export function openWorkspaceText(cwd: string, rel: string): Promise<WorkspaceTextIndexDto> {
+  return invoke("open_workspace_text", { cwd, rel });
+}
+export function readWorkspacePage(cwd: string, rel: string, page: WorkspaceTextPageDto, gbk: boolean): Promise<string> {
+  return invoke("read_workspace_page", { cwd, rel, page, gbk });
+}
+export function saveWorkspacePages(cwd: string, rel: string, revision: string, gbk: boolean, changes: [number, string][]): Promise<void> {
+  return invoke("save_workspace_pages", { cwd, rel, revision, gbk, changes });
+}
+export function saveWorkspaceText(cwd: string, rel: string, original: string, text: string): Promise<string | null> {
+  return invoke("save_workspace_text", { cwd, rel, original, text });
+}
+export function gitHistory(cwd: string, path: string | null, anchor: string | null, offset: number): Promise<GitHistoryEntryDto[]> {
+  return invoke("git_history", { cwd, path, anchor, offset });
+}
+export function gitHistoryFiles(cwd: string, oid: string): Promise<GitChangedFileDto[]> {
+  return invoke("git_history_files", { cwd, oid });
+}
+export function gitHistoryDiff(cwd: string, oid: string, path: string): Promise<GitFileDiffDto> {
+  return invoke("git_history_diff", { cwd, oid, path });
+}
+export function gitBlame(cwd: string, path: string, anchor: string | null, offset: number): Promise<GitBlamePageDto> {
+  return invoke("git_blame", { cwd, path, anchor, offset });
+}
+export function gitBranches(cwd: string): Promise<GitBranchDto[]> {
+  return invoke("git_branches", { cwd });
+}
+export type BranchAction = "create" | "rename" | "switch" | "track" | "pull" | "delete";
+export function gitBranchAction(cwd: string, action: BranchAction, branch: string, name: string): Promise<void> {
+  return invoke("git_branch_action", { cwd, action, branch, name });
+}
+
 /** 「文件」页签：列出 cwd 下 rel 目录的直接子条目（目录在前，后端已排序并跳过 .git）。 */
 export function listDirEntries(cwd: string, rel: string, sessionCwd?: string | null): Promise<DirEntryDto[]> {
   return invoke("list_dir_entries", { cwd, rel, ...(sessionCwd ? { sessionCwd } : {}) } satisfies FilePathArgs);
+}
+
+/** 桌面由宿主判断能否直接打开。null 表示系统已接手，否则用返回的绝对路径在文件页打开。 */
+export function openChatFile(cwd: string, path: string, tryDefault: boolean): Promise<string | null> {
+  return invoke("open_chat_file", { cwd, path, tryDefault });
+}
+
+/** 桌面对话里的链接在点击时才查预览能力，手机端没有这个入口。 */
+export function canPreviewFile(cwd: string, rel: string): Promise<boolean> {
+  return invoke("can_preview_file", { cwd, rel });
 }
 
 /** 「文件」页签：读取 cwd 下 rel 文件的文本（后端封顶 200KB、嗅探二进制，见 FileTextDto 注释）。 */
@@ -1497,6 +1602,9 @@ export function getLiveSessionsPage(
   order: "activity" | "created" | "manual" = "activity",
   /** 不管设置「显示外部会话」，外部会话照样给。只有灵动岛折叠条传 true（它归「外部终端的会话也提醒」管）。 */
   includeExternal = false,
+  /** 仅会话侧栏开启。把后端单独返回的 confirmed child 附到本页，供侧栏按
+      delegation links 组成嵌套树；其它消费方保持普通会话语义，不把 child 当独立项。 */
+  includeDelegatedChildren = false,
 ): Promise<LiveSessionsPage> {
   return invoke<unknown>("get_live_sessions_page", {
     filter,
@@ -1527,9 +1635,14 @@ export function getLiveSessionsPage(
           : null,
       };
     }
-    const page = res as Partial<LiveSessionsPage> | null | undefined;
+    const page = res as (Partial<LiveSessionsPage> & { child_items?: LiveSession[] }) | null | undefined;
     if (page && Array.isArray(page.items)) {
-      return { items: page.items, next_cursor: page.next_cursor ?? null };
+      // The backend keeps confirmed children outside ordinary `items` so they do
+      // not consume a page slot or cursor. Only the sidebar opts into merging them
+      // for its in-memory hierarchy. Other consumers must keep ordinary-session
+      // semantics and must not treat a child as a separate top-level item.
+      const children = includeDelegatedChildren && Array.isArray(page.child_items) ? page.child_items : [];
+      return { items: [...page.items, ...children], next_cursor: page.next_cursor ?? null };
     }
     return { items: [], next_cursor: null };
   });
@@ -1612,6 +1725,7 @@ export type Settings = {
   sticker_color: string;
   /** 灵动岛（Windows）收起时显示什么。 */
   island_compact: IslandCompactStyle;
+  island_visible: boolean;
   /** 灵动岛极简模式：收起时只在屏幕顶边留一条细条。 */
   island_strip: boolean;
   /** 灵动岛压在前台最大化窗口的标题栏上时自动收成细条（Windows）。缺省开。 */
@@ -1637,6 +1751,7 @@ export type Settings = {
   remote_access_port: number;
   /** 远程桥绑定网卡：all = 所有网卡(默认,旧行为) / loopback = 仅本机 / tailscale = 仅 Tailscale。 */
   remote_access_bind: RemoteBindMode;
+  remote_direct_origin?: string;
   /** 手机预览：手机上点对话里的本机链接，经电脑上的代理打开 dev server（remote_preview.rs）。默认开。 */
   remote_preview_enabled: boolean;
   /** 远程访问 token。由 remote_access_info 惰性生成落盘；get_settings 不返回明文(恒空串),
@@ -1985,6 +2100,7 @@ export type RemoteIpCandidate = {
 
 /** 设置页远程访问配对信息（桌面专用命令，不经 /rpc）。 */
 export type RemoteAccessInfo = {
+  direct?: { origin: string; key: string } | null;
   enabled: boolean;
   port: number;
   /** 惰性生成的 token；二维码 URL = http://<ip>:<port>/#token=<token>。 */
@@ -2004,6 +2120,16 @@ export function remoteAccessInfo(): Promise<RemoteAccessInfo> {
 }
 
 /** 重新生成远程访问令牌（桌面专用）。换发即吊销:server 重启,已配对手机全部回配对页。 */
+/** 自建中转的地址（不含密钥）。没配或格式不对时为 null。 */
+export function directRelayAddress(): Promise<string | null> {
+  return invoke("direct_relay_address");
+}
+
+/** 保存自建中转连接串；空串表示移除。 */
+export function setDirectRelay(link: string): Promise<void> {
+  return invoke("set_direct_relay", { link });
+}
+
 export function regenerateRemoteToken(): Promise<void> {
   return invoke("regenerate_remote_token");
 }
@@ -2120,8 +2246,8 @@ export type HooksStatus = "installed" | "missing" | "unknown" | "none";
 /** `options`：启动选项的选择（option id → choice id），映射成 flag 由后端按插件声明表完成。 */
 /** 返回：桌面命令回 () → null（reveal 开窗即导航，前端无需句柄）；远程桥回临时负 id，
  *  移动页据此选中新会话（ChatWindow 的 binding 轮询认领后重绑成真 id）。 */
-export function newSession(cwd: string, provider: AgentId, options?: Record<string, string>): Promise<number | null> {
-  return invoke("new_session", { cwd, provider, options } satisfies NewSessionArgs);
+export function newSession(cwd: string, provider: AgentId, options?: Record<string, string>, source?: ModelSource): Promise<number | null> {
+  return invoke("new_session", { cwd, provider, options, source } satisfies NewSessionArgs);
 }
 
 /** 最近使用过的工作目录（新建面板快捷选择）。 */
@@ -2152,6 +2278,23 @@ export type LineageEntry = LineageEntryDto;
  * 把会话复制到另一个 provider：结构化历史导出成交接文件，在同一目录用目标 agent 起一个
  * 独立的新会话（返回临时负 id，走既有 binding 轮询换真 id）。原会话不结束、不串接续链。
  */
+/** 会话所用的账号。id 为空 = 这个 Agent 的默认登录；relay = 用 API 地址和密钥的账号。 */
+export type ModelSource = NonNullable<NewSessionArgs["source"]>;
+export type ModelSourceView = ModelSource & { name: string; current: boolean; models: ModelCatalogEntry[] };
+
+export function modelSources(provider: AgentId, sessionId?: number, cwd?: string | null): Promise<ModelSourceView[]> {
+  return invoke("model_sources", { provider, sessionId: sessionId ?? null, cwd: cwd ?? null } satisfies AgentModelCatalogArgs);
+}
+/** 对话里换账号：仍是同一条会话。from 是菜单里显示的当前账号，会话已变时后端拒绝。 */
+export function switchSessionSource(sessionId: number, provider: AgentId, from: ModelSource, source: ModelSource, model: string): Promise<void> {
+  return invoke("switch_session_source", { sessionId, provider, from, source, model } satisfies SwitchSessionSourceArgs);
+}
+
+/** 对话里换引擎：仍是同一条会话。from 是当前引擎；source、model 不给就用目标引擎现在的账号和默认模型。 */
+export function switchSessionEngine(sessionId: number, from: AgentId, provider: AgentId, source?: ModelSource, model?: string): Promise<void> {
+  return invoke("switch_session_engine", { sessionId, from, provider, source: source ?? null, model: model ?? null } satisfies SwitchSessionEngineArgs);
+}
+
 export function copySessionToProvider(
   sessionId: number,
   targetProvider: AgentId,

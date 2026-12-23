@@ -64,6 +64,7 @@ pub mod retired;
 pub mod rules;
 pub mod screen;
 pub mod settings;
+pub mod tool_semantics;
 pub mod transcript;
 pub mod trust;
 pub mod variant;
@@ -109,7 +110,7 @@ pub use registry::{
     ModelCatalogEntry, ModelPreset, resolve_session_args, declared_model, DEFAULT_ID,
 };
 pub use relay::{
-    profile_model_list, RelayCap, RelayConfig, RelayEnvOption, RelayModelAuth, RelayModelRequest, RelayOption,
+    profile_model_list, RelayCap, RelayConfig, RelayEnvOption, RelayModel, RelayModelAuth, RelayModelRequest, RelayOption,
     RelaySuggestionGroup, RelayUi,
 };
 pub use transcript::{

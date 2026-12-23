@@ -89,11 +89,29 @@ fn read_config(dir: &Path) -> Option<Value> {
     })
 }
 
-/// 新建页默认值：用户级 `~/.config/opencode/opencode.json(c)`，项目目录的同名文件覆盖它。
-/// `model` 是 `provider/model`，`default_agent` 是「会话没选 agent 时用的 primary agent」
-/// （官方文档 config#default-agent）。
-pub(super) fn launch_defaults(config_dir: &Path, cwd: Option<&Path>) -> crate::LaunchDefaults {
-    let layers: Vec<Value> = [Some(config_dir), cwd]
+/// OpenCode 1.19.6 隔离目录实测 `debug config`：账号配置逐字段覆盖项目和用户配置。
+/// 先取将要传给 CLI 的环境，避免把宿主进程的 OPENCODE_CONFIG_DIR 当成所选账号。
+pub(super) fn launch_defaults(
+    env: &[(String, String)],
+    cwd: Option<&Path>,
+) -> crate::LaunchDefaults {
+    let env_dir = |key: &str| {
+        env.iter()
+            .rev()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| std::path::PathBuf::from(value))
+            .or_else(|| std::env::var_os(key).map(std::path::PathBuf::from))
+            .filter(|dir| !dir.as_os_str().is_empty())
+    };
+    let user = env_dir("XDG_CONFIG_HOME")
+        .map(|dir| dir.join("opencode"))
+        .or_else(|| {
+            let home = crate::home_dir()?;
+            let config = home.join(".config/opencode");
+            Some(if config.is_dir() { config } else { home.join(".opencode") })
+        });
+    let profile = env_dir("OPENCODE_CONFIG_DIR");
+    let layers: Vec<Value> = [user.as_deref(), cwd, profile.as_deref()]
         .into_iter()
         .flatten()
         .filter_map(read_config)
@@ -118,6 +136,37 @@ pub(super) fn launch_defaults(config_dir: &Path, cwd: Option<&Path>) -> crate::L
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn defaults_use_selected_profile_then_project_then_xdg_per_key() {
+        let _guard = crate::env_guard();
+        let tmp = std::env::temp_dir().join(format!("meowo-oc-defaults-{}", std::process::id()));
+        let dir = |name: &str, config: &str| {
+            let path = tmp.join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("opencode.json"), config).unwrap();
+            path
+        };
+        dir("xdg/opencode", r#"{"model":"test/base","default_agent":"plan"}"#);
+        let project = dir("project", r#"{"model":"test/project","default_agent":"build"}"#);
+        let profile = dir("profile", r#"{"model":"test/profile"}"#);
+        let env = [
+            ("XDG_CONFIG_HOME".into(), tmp.join("xdg").to_string_lossy().into_owned()),
+            ("OPENCODE_CONFIG_DIR".into(), profile.to_string_lossy().into_owned()),
+        ];
+        let plugin = crate::by_id("opencode").unwrap();
+        let selected = plugin.launch_defaults(&env, Some(&project));
+        assert_eq!(selected.model.as_deref(), Some("test/profile"));
+        assert_eq!(selected.choices["agent"], "build");
+        let no_project = plugin.launch_defaults(&env, None);
+        assert_eq!(no_project.choices["agent"], "plan");
+        let empty = dir("new-account", "{}");
+        let mut next = env;
+        next[1].1 = empty.to_string_lossy().into_owned();
+        assert_eq!(plugin.launch_defaults(&next, Some(&project)).model.as_deref(), Some("test/project"));
+        assert_eq!(plugin.launch_defaults(&next, None).model.as_deref(), Some("test/base"));
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
 
     /// 1.19.5 `opencode models opencode --verbose` 原文节选（隔离 XDG 目录实测）。
     #[test]

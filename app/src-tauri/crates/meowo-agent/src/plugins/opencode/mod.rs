@@ -27,7 +27,22 @@ mod cli_text;
 mod lead;
 mod models;
 mod store;
+mod subagents;
+#[cfg(test)]
+mod subagent_tests;
 mod telemetry;
+pub use telemetry::native_tool;
+
+/// OpenCode 的 Esc 中断以工具错误事件回传，数据库和 SSE 共用同一原生判据。
+pub fn tool_aborted(error: &str) -> bool {
+    error == "Tool execution aborted"
+}
+
+/// 1.19.6 实测非零退出也报 completed。历史库瘦身、回放与实时事件共用同一取值顺序。
+pub fn tool_exit_code(state: &serde_json::Value) -> Option<i64> {
+    let meta = &state["metadata"];
+    meta["exit"].as_i64().or_else(|| meta["exitCode"].as_i64())
+}
 
 /// 回放测试用：库里一条 part 走导出器的瘦身（附件里的图落进图片目录、只留路径），与对话页读的导出行同一份。
 #[cfg(test)]
@@ -246,7 +261,16 @@ impl crate::RelayCap for OpencodeRelay {
         // 账号选定的模型是默认，中转报出来的其余模型一并声明，会话里才能切换。
         let mut models = serde_json::Map::new();
         for name in crate::profile_model_list(config) {
-            models.insert(name.clone(), serde_json::json!({ "name": name }));
+            let row = config.models.iter().find(|row| row.id == name);
+            let label = row.map(|row| row.label.as_str()).filter(|s| !s.is_empty()).unwrap_or(&name);
+            let mut info = serde_json::json!({ "name": label });
+            // OpenCode 的 OpenAI 适配器按 variants.<档位>.reasoningEffort 取值，见 opencode_http 真机探针。
+            if let Some(row) = row.filter(|row| config.protocol == "openai" && !row.efforts.is_empty()) {
+                for level in &row.efforts {
+                    info["variants"][level] = serde_json::json!({ "reasoningEffort": level });
+                }
+            }
+            models.insert(name, info);
         }
         if models.is_empty() {
             models.insert(model.to_string(), serde_json::json!({ "name": model }));
@@ -317,6 +341,10 @@ static ACP: crate::acp::AcpLaunchSpec = crate::acp::AcpLaunchSpec {
 };
 
 impl AgentPlugin for Opencode {
+    fn profile_model_id(&self, model: &str) -> String {
+        format!("meowo-relay/{model}")
+    }
+
     /// 对话里 `/plan` 切到 plan agent（ACP mode 配置项，见 `AcpLaunchSpec::plan_option`）。
     fn chat_host_commands(&self) -> crate::chat_ui::ChatHostCommands {
         use crate::chat_ui::{ChatHostCommands, ChatModeCommand};
@@ -433,12 +461,10 @@ impl AgentPlugin for Opencode {
     }
     fn launch_defaults(
         &self,
-        _env: &[(String, String)],
+        env: &[(String, String)],
         cwd: Option<&std::path::Path>,
     ) -> crate::LaunchDefaults {
-        self.resolve()
-            .map(|inst| models::launch_defaults(&inst.data_dir, cwd))
-            .unwrap_or_default()
+        models::launch_defaults(env, cwd)
     }
     /// 用户自定义的 primary agent（`opencode agent list`），新建时以 `--agent <名>` 启动。
     fn dynamic_mode_choices(
@@ -815,7 +841,9 @@ mod tests {
     /// API 账号：中转的其余模型一并声明，默认仍是账号选定的那个。
     #[test]
     fn relay_declares_every_account_model() {
-        let models = vec!["a".to_string(), "b".to_string()];
+        let mut other = crate::RelayModel::new("a", "Alpha");
+        other.efforts = vec!["low".into(), "high".into()];
+        let models = vec![other, crate::RelayModel::new("b", "b")];
         let cfg = crate::RelayConfig {
             base_url: "https://r",
             model: "b",
@@ -828,6 +856,9 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&env[0].1).unwrap();
         let declared = v["provider"]["meowo-relay"]["models"].as_object().unwrap();
         assert_eq!(declared.len(), 2);
+        assert_eq!(declared["a"]["name"], "Alpha");
+        assert_eq!(declared["a"]["variants"]["high"]["reasoningEffort"], "high");
+        assert!(declared["b"].get("variants").is_none());
         assert_eq!(v["model"], "meowo-relay/b");
     }
 

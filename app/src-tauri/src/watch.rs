@@ -645,8 +645,7 @@ impl Notified {
     /// 下次再进入时 prev 为空，照常重新通知。种类差异挂在种类上：
     /// - 首轮（`seeded = false`）只播种不发；错误/等待首轮写指纹（旧闻不炸），待审批/屏幕阻塞
     ///   首轮**不写**（[`NotifyKind::seeds_on_first_round`]）。
-    /// - 被「正在看」抑制（[`suppressed_by_viewing`]）时不写指纹：抑制的前提「他就在屏幕前」只在
-    ///   此刻成立。写了指纹，用户切走后这件事就永远静音；不写，离开注视后的下一轮照常补发。
+    /// - 前台看过的回复也要记录，否则切走后同一轮会再次触发通知和未读点。
     #[cfg(test)]
     pub(crate) fn step(
         &mut self,
@@ -696,7 +695,7 @@ impl Notified {
         let fp = hit.fingerprint();
         let suppressed = suppressed_by_viewing(kind, viewing);
         let fired = seeded && should_notify(table.get(sid).map(String::as_str), Some(fp)) && !suppressed;
-        if (seeded || kind.seeds_on_first_round()) && !suppressed {
+        if seeded || kind.seeds_on_first_round() {
             table.insert(sid.to_string(), fp.to_string());
         }
         fired
@@ -850,7 +849,7 @@ pub(crate) fn suppressed_by_viewing(kind: NotifyKind, viewing: bool) -> bool {
 
 /// 通知种类（[`Attention::kind`]）。种类之间的行为差异（被看着时是否抑制、首轮是否播种、
 /// 是否决策版）都挂在种类上，通知循环只按种类查，不再四段各写一遍。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum NotifyKind {
     /// 会话出错。
     Error,
@@ -901,6 +900,13 @@ pub(crate) fn is_unread(session_id: i64) -> bool {
         .lock()
         .map(|set| set.contains(&session_id))
         .unwrap_or(false)
+}
+
+#[tauri::command]
+pub(crate) fn mark_session_read(app: tauri::AppHandle, session_id: i64) {
+    if UNREAD.lock().is_ok_and(|mut set| set.remove(&session_id)) {
+        emit_board_changed(&app, "session-read");
+    }
 }
 
 fn set_unread(session_id: i64, unread: bool) {
@@ -1100,12 +1106,12 @@ pub(crate) fn show_app_notification(app: &tauri::AppHandle, title: String, body:
 
 /// agent 主动提醒（MCP 工具 notify_user，chat_files.rs）：灵动岛 + Bark + 系统通知，三路各自由调用方决定发不发
 /// （与上面 liveness 循环同一套：灵动岛与 Bark 只看「正在看」，系统通知另外过按种类的开关）。
-/// 「需要你决定」用决策版 toast（长驻 + 打开会话按钮）与 Bark 加急，同待审批。返回 Bark 这一路的去向。
+/// 需要本人介入时用决策版 toast（长驻 + 打开会话按钮）与 Bark 加急，同待审批。
 pub(crate) fn show_agent_notification(
     app: &tauri::AppHandle,
     settings: &crate::settings::Settings,
     session_id: i64,
-    needs_you: bool,
+    level: meowo_agent::images::NotifyLevel,
     message: &str,
     toast: bool,
 ) -> crate::push::PushOutcome {
@@ -1125,12 +1131,13 @@ pub(crate) fn show_agent_notification(
         .filter(|t| !t.trim().is_empty())
         .unwrap_or_else(|| project.clone());
     let pid = header.as_ref().and_then(|h| h.pid).unwrap_or(0);
-    let label = tr(lang, if needs_you { "notify.agentNeedsYou" } else { "notify.agentSays" });
+    let (kind, toggle) = crate::chat_files::notify_route(level);
+    let label = crate::settings::status_word(lang, "notify", level.as_str());
     let title = format!("{project} · {label}");
     emit_island_alert(
         app,
         session_id,
-        if needs_you { "blocked" } else { "waiting" },
+        toggle,
         &display_title,
         &project,
         Some(message.to_string()),
@@ -1141,7 +1148,7 @@ pub(crate) fn show_agent_notification(
             title: title.clone(),
             body: message.to_string(),
             session_id,
-            urgent: needs_you,
+            urgent: decision_toast(kind),
         },
     );
     if toast {
@@ -1155,7 +1162,7 @@ pub(crate) fn show_agent_notification(
             cwd,
             None,
             false,
-            if needs_you { NotifyKind::Blocked } else { NotifyKind::Waiting },
+            kind,
             lang.to_string(),
             settings.notification_sound,
         );
@@ -1479,10 +1486,11 @@ pub(crate) fn spawn_liveness_watch(
                 // 活跃即存活」这一半；收尾（end_orphaned_idle / reap_and_alive_ids）有意用比看板更窄
                 // 的口径（只收确证的孤儿），下面的通知准入则与看板同一个 live_view（见 notify_view）。
                 // try_state：本线程可能早于 AppState 注册，拿不到就按空集处理（等同旧行为）。
-                let pty_live = app
+                let mut pty_live = app
                     .try_state::<crate::AppState>()
                     .map(|state| state.ptys.active_session_ids())
                     .unwrap_or_default();
+                pty_live.extend(crate::acp::active_session_ids());
                 let orphaned = store
                     .end_orphaned_idle(RESUME_GRACE_MS, now_ms(), &pty_live)
                     .unwrap_or(0);
@@ -1617,6 +1625,8 @@ pub(crate) fn spawn_liveness_watch(
                         continue;
                     }
                     // 后台还有活儿在跑（子任务或后台命令）：托盘与看板 tab_class 同一原料。
+                    crate::acp::adapter::background_counts(s.session.id)
+                        .merge(&mut info.busy_shells, &mut info.busy_subagents);
                     let background_busy = info.background_busy();
                     let meowo_agent::TranscriptInfo {
                         mut title,
@@ -1941,13 +1951,12 @@ mod attention_tests {
         }
     }
 
-    /// 被「正在看」抑制只作用于等待，且抑制时不写指纹：用户切走后下一轮照常补发。
-    /// 要人做决定的三种正在看也发。
     #[test]
-    fn viewing_suppresses_waiting_without_recording_it() {
+    fn viewed_completion_stays_read_until_next_turn() {
         let mut notified = Notified::default();
         assert!(!notified.step("s", Some(Attention::Waiting), true, true));
-        assert_eq!(notified.recorded(NotifyKind::Waiting, "s"), None);
+        assert!(!notified.step("s", Some(Attention::Waiting), false, true));
+        assert!(!notified.step("s", None, false, true));
         assert!(notified.step("s", Some(Attention::Waiting), false, true));
         for hit in [Attention::Error("e"), Attention::Pending("approval"), Attention::Blocked] {
             let mut notified = Notified::default();

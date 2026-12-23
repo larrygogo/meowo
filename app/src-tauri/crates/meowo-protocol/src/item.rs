@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 #[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
 #[serde(rename_all = "camelCase")]
 pub struct ItemAttachmentDto {
-    /// "image" | "file" | "url"
+    // "image" | "file" | "url"
     pub kind: String,
     pub path: String,
     pub name: String,
@@ -25,7 +25,7 @@ pub struct ItemSessionLinkDto {
     pub item_id: i64,
     #[cfg_attr(test, ts(type = "number"))]
     pub session_id: i64,
-    /// "main" | "child"
+    // "main" | "child"
     pub role: String,
     pub summary: String,
     #[cfg_attr(test, ts(type = "number"))]
@@ -45,7 +45,7 @@ pub struct ItemLedgerEntryDto {
     pub external_id: Option<String>,
     pub text: String,
     pub note: String,
-    /// "open" | "active" | "done" | "dropped"
+    // "open" | "active" | "done" | "dropped"
     pub status: String,
     #[cfg_attr(test, ts(type = "number"))]
     pub order_idx: i64,

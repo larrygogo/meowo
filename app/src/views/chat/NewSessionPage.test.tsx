@@ -12,7 +12,9 @@ const api = vi.hoisted(() => ({
   getSessionAdminPage: vi.fn(),
   savePastedAttachment: vi.fn(),
   leadProviderInstallations: vi.fn(),
+  delegationCapabilities: vi.fn(),
 }));
+vi.mock("../../platform", async (orig) => ({ ...(await orig<typeof import("../../platform")>()), isWindows: () => true }));
 vi.mock("../../api", async (orig) => ({ ...(await orig<typeof import("../../api")>()), ...api }));
 const dialog = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("@tauri-apps/plugin-dialog", () => dialog);
@@ -27,14 +29,21 @@ vi.mock("../../remoteMode", async (orig) => ({ ...(await orig<typeof import("../
 const picker = vi.hoisted(() => ({ pickFilesViaInput: vi.fn() }));
 vi.mock("./pickFiles", () => picker);
 vi.mock("./prepareUpload", async (orig) => ({ ...(await orig<typeof import("./prepareUpload")>()), prepareUploadQueued: (file: File) => Promise.resolve(file) }));
+// 画框要真实画布，jsdom 没有：标注层换成一个直接交回结果的桩。
+const annotator = vi.hoisted(() => ({ props: null as null | { path: string; initialBoxes?: unknown[]; onDone: (result: unknown) => void } }));
+vi.mock("./ImageAnnotator", () => ({ ImageAnnotator: (props: NonNullable<typeof annotator.props>) => { annotator.props = props; return <div data-testid="annotator" />; } }));
 import { NewSessionPage } from "./NewSessionPage";
 import { descriptors } from "../../test/agents";
 import { zh } from "../../i18n/zh";
 import { normalizePath } from "../../paths";
+import { loadAllAgentsTier } from "../permissionDefault";
 
 beforeEach(() => {
+  localStorage.removeItem("meowo-last-agent");
   localStorage.removeItem("meowo-new-session-draft");
   localStorage.removeItem("meowo-launch-selections");
+  localStorage.removeItem("meowo-launch-selections-v2");
+  localStorage.removeItem("meowo-permission-all");
   Object.values(api).forEach((m) => m.mockReset());
   dialog.open.mockReset();
   api.recentCwds.mockResolvedValue(["C:/work/meowo", "C:/work/site"]);
@@ -50,6 +59,35 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("新建会话页（对话窗主区，对照 Kimi）", () => {
+  it.each(["claude", "codex"])("%s 用普通对话启动，保留原权限选择，不需要勾选协调角色", async (provider) => {
+    api.getSettings.mockResolvedValue({ delegation_enabled: true, agent_default_ui: "chat" });
+    api.delegationCapabilities.mockResolvedValue({ coordinator: true, delegate: true });
+    api.newSession.mockResolvedValue(11);
+    render(<NewSessionPage prefill={{ cwd: "C:/isolated", provider }} onLaunched={vi.fn()} />);
+    await screen.findByTestId("nsp-agent");
+    await waitFor(() => expect(api.getSettings).toHaveBeenCalled());
+    expect(screen.queryByRole("button", { name: "只协调" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "允许子会话写入" })).toBeNull();
+    expect(api.delegationCapabilities).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalled());
+    const sent = api.newSession.mock.calls[0][2];
+    expect(sent["meowo.ui"]).toBe("chat");
+    expect(sent["meowo.coordinator"]).toBeUndefined();
+    expect(sent["meowo.coordinatorWrite"]).toBeUndefined();
+  });
+
+  it("普通会话忽略已存选项里的协调权限", async () => {
+    localStorage.setItem("meowo-launch-selections", JSON.stringify({ claude: { "meowo.coordinator": "1", "meowo.coordinatorWrite": "1" } }));
+    api.newSession.mockResolvedValue(12);
+    render(<NewSessionPage prefill={{ cwd: "C:/isolated", provider: "claude" }} onLaunched={vi.fn()} />);
+    await screen.findByTestId("nsp-agent");
+    expect(screen.queryByRole("button", { name: "只协调" })).toBeNull();
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalled());
+    expect(api.newSession.mock.calls[0][2]["meowo.coordinator"]).toBeUndefined();
+    expect(api.newSession.mock.calls[0][2]["meowo.coordinatorWrite"]).toBeUndefined();
+  });
   // 新建会话一律原生 TUI（leader 2026-11-13：对话依托官方 CLI，托管会话路线已删除）。Lead 关卡的自动继续
   // 由原生会话自己完成（lead_native）。兄弟场景：四家无论装没装 Lead 都走原生、保留启动选项，
   // 新建页也不查 Lead 安装状态。
@@ -79,10 +117,33 @@ describe("新建会话页（对话窗主区，对照 Kimi）", () => {
     expect(pill.textContent).toContain("Claude Code");
   });
 
-  it("codex keeps its approval launch option", async () => {
-    api.listAgents.mockResolvedValue(descriptors(["codex"]));
-    render(<NewSessionPage prefill={{ cwd: "C:/isolated", provider: "codex" }} onLaunched={vi.fn()} />);
-    expect(await screen.findByTestId("nsp-option-approval")).toBeTruthy();
+  it.each([
+    ["claude", "permission", "bypassPermissions"],
+    ["codex", "approval", "yolo"],
+    ["kimi", "permission", "auto"],
+    ["antigravity", "approval", "fullAccess"],
+  ])("初次安装时 %s 显示并使用完全访问，启动后继续跟随全局", async (provider, option, choice) => {
+    api.listAgents.mockResolvedValue(descriptors([provider]));
+    api.newSession.mockResolvedValue(-7);
+    const onLaunched = vi.fn();
+    render(<NewSessionPage prefill={{ cwd: "C:/isolated", provider }} onLaunched={onLaunched} />);
+    expect((await screen.findByTestId("nsp-option-" + option)).textContent).toContain("完全访问");
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(onLaunched).toHaveBeenCalled());
+    expect(api.newSession).toHaveBeenCalledWith(normalizePath("C:/isolated"), provider, expect.objectContaining({ [option]: choice }));
+    expect(loadAllAgentsTier()).toBe("fullAccess");
+    expect(JSON.parse(localStorage.getItem("meowo-launch-selections")!)[provider][option]).toBeUndefined();
+  });
+
+  it.each([
+    ["meowo-launch-selections-v2", "1"],
+    ["meowo-launch-selections", JSON.stringify({ claude: { permission: "default" } })],
+    ["meowo-permission-all", "own"],
+  ])("已有 %s 的用户沿用各 Agent 自己的设置", async (key, value) => {
+    localStorage.setItem(key, value);
+    render(<NewSessionPage prefill={{ cwd: "C:/isolated", provider: "claude" }} onLaunched={vi.fn()} />);
+    expect((await screen.findByTestId("nsp-option-permission")).textContent).toContain("使用 Claude 自己的设置");
+    expect(loadAllAgentsTier()).toBe("own");
   });
 
   it("默认选中最近的工作区，写下第一句话回车即启动，并把这句话交回去", async () => {
@@ -95,7 +156,7 @@ describe("新建会话页（对话窗主区，对照 Kimi）", () => {
     fireEvent.change(input, { target: { value: "  看看测试为什么挂了 " } });
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(onLaunched).toHaveBeenCalledWith(-7, "claude", "看看测试为什么挂了", []));
-    expect(api.newSession).toHaveBeenCalledWith(normalizePath("C:/work/meowo"), "claude", { "meowo.ui": "chat" });
+    expect(api.newSession).toHaveBeenCalledWith(normalizePath("C:/work/meowo"), "claude", { permission: "bypassPermissions", "meowo.ui": "chat" });
   });
 
   it("切走再打开恢复未启动的正文、附件和选项；启动成功后下一份是空草稿", async () => {
@@ -112,7 +173,7 @@ describe("新建会话页（对话窗主区，对照 Kimi）", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Codex" }));
     const approval = await screen.findByTestId("nsp-option-approval");
     fireEvent.click(approval.querySelector("button")!);
-    fireEvent.click(screen.getByRole("menuitem", { name: /^完全访问/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^只读/ }));
     fireEvent.click(screen.getByTestId("nsp-surface").querySelector("button")!);
     fireEvent.click(screen.getByRole("menuitem", { name: zh.newSession.surfaceCli }));
 
@@ -123,7 +184,7 @@ describe("新建会话页（对话窗主区，对照 Kimi）", () => {
     expect(screen.getByText("spec.md")).toBeTruthy();
     expect(screen.getByTestId("nsp-workspace").textContent).toContain("site");
     expect(screen.getByTestId("nsp-agent").textContent).toContain("Codex");
-    expect(screen.getByTestId("nsp-option-approval").textContent).toContain("完全访问");
+    expect(screen.getByTestId("nsp-option-approval").textContent).toContain("只读");
     expect(screen.getByTestId("nsp-surface").textContent).toBe(zh.newSession.surfaceCli);
 
     fireEvent.click(screen.getByTestId("nsp-send"));
@@ -250,7 +311,7 @@ describe("新建会话页（对话窗主区，对照 Kimi）", () => {
     fireEvent.click(screen.getByTestId("nsp-send"));
     await waitFor(() => expect(onLaunched).toHaveBeenCalledWith(-3, "codex", "", []));
     // 预填目录不在最近列表里也照用，不被最近一项顶掉。
-    expect(api.newSession).toHaveBeenCalledWith(normalizePath("D:/other"), "codex", { "meowo.ui": "chat" });
+    expect(api.newSession).toHaveBeenCalledWith(normalizePath("D:/other"), "codex", { approval: "yolo", "meowo.ui": "chat" });
   });
 
   it("粘贴截图成附件缩略图，可删除；纯文字粘贴不拦截；只有图片也能发出去", async () => {
@@ -276,6 +337,52 @@ describe("新建会话页（对话窗主区，对照 Kimi）", () => {
     fireEvent.click(screen.getByTestId("nsp-send"));
     await waitFor(() => expect(onLaunched).toHaveBeenCalledWith(-5, "claude", "", [
       expect.objectContaining({ path: "C:/tmp/meowo-paste/1-0/shot.png", image: true }),
+    ]));
+  });
+
+  it("粘进来的图能标注：换成带框的图、说明进正文并随会话发出；删图带走说明", async () => {
+    api.newSession.mockResolvedValue(-7);
+    let n = 0;
+    api.savePastedAttachment.mockImplementation((name: string) => Promise.resolve(`C:/tmp/meowo-paste/${++n}/${name}`));
+    const onLaunched = vi.fn();
+    render(<NewSessionPage prefill={{}} onLaunched={onLaunched} />);
+    await waitFor(() => expect(screen.getByTestId("nsp-workspace").textContent).toContain("meowo"));
+    const input = screen.getByTestId("nsp-input") as HTMLTextAreaElement;
+    const file = { name: "shot.png", size: 3, arrayBuffer: () => Promise.resolve(new Uint8Array([1]).buffer) } as unknown as File;
+    fireEvent.change(input, { target: { value: "看这里" } });
+    fireEvent.paste(input, { clipboardData: { files: [file] } });
+    await screen.findByAltText("shot.png");
+
+    const boxes = [{ x: 1, y: 1, w: 20, h: 20, note: "按钮歪了" }];
+    const png = { arrayBuffer: () => Promise.resolve(new Uint8Array([2]).buffer) };
+    const annotated = `看这里\n\n${zh.chat.annotateNotesIntro("A")}\nA1. 按钮歪了`;
+    fireEvent.click(screen.getByRole("button", { name: `${zh.chat.annotate} shot.png` }));
+    expect(annotator.props?.path).toBe("C:/tmp/meowo-paste/1/shot.png");
+    annotator.props?.onDone({ png, notes: ["按钮歪了"], boxes });
+    await screen.findByAltText("screenshot-A.png");
+    expect(screen.queryByTestId("annotator")).toBeNull();
+    expect(screen.queryByAltText("shot.png")).toBeNull();
+    expect(input.value).toBe(annotated);
+
+    // 再标一次：从原图和原来的框接着改。
+    fireEvent.click(screen.getByRole("button", { name: `${zh.chat.annotate} screenshot-A.png` }));
+    expect(annotator.props?.path).toBe("C:/tmp/meowo-paste/1/shot.png");
+    expect(annotator.props?.initialBoxes).toEqual(boxes);
+    annotator.props?.onDone({ png, notes: ["按钮歪了"], boxes });
+    await waitFor(() => expect(screen.queryByTestId("annotator")).toBeNull());
+    expect(input.value).toBe(annotated);
+
+    fireEvent.click(screen.getByRole("button", { name: `${zh.chat.removeAttachment} screenshot-A.png` }));
+    expect(input.value).toBe("看这里");
+
+    // 重新粘一张标好，随第一句话发出去的是带框的图。
+    fireEvent.paste(input, { clipboardData: { files: [file] } });
+    fireEvent.click(await screen.findByRole("button", { name: `${zh.chat.annotate} shot.png` }));
+    annotator.props?.onDone({ png, notes: ["按钮歪了"], boxes });
+    await screen.findByAltText("screenshot-A.png");
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(onLaunched).toHaveBeenCalledWith(-7, "claude", annotated, [
+      expect.objectContaining({ path: "C:/tmp/meowo-paste/5/screenshot-A.png" }),
     ]));
   });
 

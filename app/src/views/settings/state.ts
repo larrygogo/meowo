@@ -42,6 +42,7 @@ export const SETTINGS_DEFAULTS: Settings = {
   sticker_style: "flat",
   sticker_color: "neutral",
   island_compact: "counts",
+  island_visible: true,
   island_strip: false,
   island_auto_strip: true,
   island_alerts: ["waiting", "approval", "question", "error"],
@@ -55,6 +56,7 @@ export const SETTINGS_DEFAULTS: Settings = {
   remote_access_enabled: false,
   remote_access_port: 18620,
   remote_access_bind: "all",
+  remote_direct_origin: "",
   remote_preview_enabled: true,
   remote_access_token: "",
   bark_url: "",
@@ -150,6 +152,7 @@ export function useSettingsState() {
         sharedRef.current = next;
         setSettingsState(next);
         await setSettings(next);
+        if (p.default_agent) rememberAgent(null);
         setLastError(null);
         return null;
       } catch (err) {
@@ -175,3 +178,4 @@ export function useSettingsState() {
   const clearError = () => setLastError(null);
   return [settings, patch, lastError, clearError] as const;
 }
+import { rememberAgent } from "../lastAgent";

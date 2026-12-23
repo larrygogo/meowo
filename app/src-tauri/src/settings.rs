@@ -275,6 +275,9 @@ pub(crate) struct Settings {
     /// 贴纸底色预设 key（neutral/classic/slate/moss/plum/rose/amber）。缺省 neutral，兼容老 settings.json。
     #[serde(default = "default_sticker_color")]
     pub(crate) sticker_color: String,
+    /// 老配置缺字段时继续显示。隐藏不改极简模式、位置和各类提醒的选择。
+    #[serde(default = "default_true")]
+    pub(crate) island_visible: bool,
     /// 灵动岛（Windows）收起时显示什么：counts（状态计数，默认）/ focus（最要紧的会话）/ minimal（只有色点）。
     #[serde(default = "default_island_compact")]
     pub(crate) island_compact: String,
@@ -347,8 +350,7 @@ pub(crate) struct Settings {
     /// API 中转元数据。密钥单独存储，绝不随 Settings 序列化或事件下发。
     #[serde(default)]
     pub(crate) relay: crate::relay::RelaySettings,
-    /// 使用引导是否已看过。缺省 false —— 新装用户及老用户升级后首次启动各自动弹一次引导窗口，
-    /// 看完（或点关闭）即置 true，之后只能从托盘/设置手动再看。
+    /// 首次启动是否完成。沿用旧版引导标记，避免老用户升级后被打断。
     #[serde(default)]
     pub(crate) onboarding_seen: bool,
     /// 远程访问总开关（手机浏览器经局域网/Tailscale 使用对话页，见 remote.rs）。
@@ -363,6 +365,13 @@ pub(crate) struct Settings {
     /// tailscale 模式找不到接口时拒绝启动而非回退 0.0.0.0（见 remote.rs resolve_bind_addr）。
     #[serde(default = "default_remote_bind")]
     pub(crate) remote_access_bind: String,
+    /// 留空时不联系协商服务，升级不会自动开启跨网直连。
+    #[serde(default)]
+    pub(crate) remote_direct_origin: String,
+    /// 自建中转连接串 `turn://密钥@地址:端口`。直连打不通时经它转发。含密钥，和远程
+    /// token 一样不随 get_settings/settings-changed 下发，只经 set_direct_relay 写入。
+    #[serde(default)]
+    pub(crate) remote_direct_relay: String,
     /// 手机预览（remote_preview.rs）：手机上点对话里的本机链接，经远程桥旁开一个端口代理到
     /// 电脑上的 dev server。缺省开（leader 2026-11-24 关卡 B 选「远程访问开着就自动可用」），
     /// 只在远程访问开着时生效；关掉后已开的预览代理立即回收。
@@ -437,6 +446,7 @@ impl Default for Settings {
             chat_content_width: default_chat_content_width(),
             sticker_style: default_sticker_style(),
             sticker_color: default_sticker_color(),
+            island_visible: true,
             island_compact: default_island_compact(),
             island_strip: false,
             island_auto_strip: true,
@@ -460,6 +470,8 @@ impl Default for Settings {
             remote_access_enabled: false,
             remote_access_port: default_remote_port(),
             remote_access_bind: default_remote_bind(),
+            remote_direct_origin: String::new(),
+            remote_direct_relay: String::new(),
             remote_preview_enabled: true,
             remote_access_token: String::new(),
             bark_url: String::new(),
@@ -527,8 +539,6 @@ pub(crate) fn tr(lang: &str, key: &str) -> &'static str {
     match (lang, key) {
         ("en", "notify.open") => "Open session",
         ("en", "notify.pushTest") => "Phone push is working",
-        ("en", "notify.agentNeedsYou") => "AI needs you",
-        ("en", "notify.agentSays") => "Message from AI",
         ("en", "tray.chat") => "Open chat window",
         ("en", "tray.recall") => "Recall sticker",
         ("en", "tray.guide") => "Getting started",
@@ -562,8 +572,6 @@ pub(crate) fn tr(lang: &str, key: &str) -> &'static str {
         ("en", "menu.close") => "Close Window",
         (_, "notify.open") => "打开会话",
         (_, "notify.pushTest") => "手机推送已接通",
-        (_, "notify.agentNeedsYou") => "AI 需要你决定",
-        (_, "notify.agentSays") => "AI 提醒你",
         (_, "tray.chat") => "打开对话窗口",
         (_, "tray.recall") => "找回贴纸",
         (_, "tray.guide") => "使用引导",
@@ -664,7 +672,9 @@ fn save_settings_unlocked(s: &Settings) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(write_failed)?;
     }
     // 原子写：后台轮询线程每 5s 裸读本文件，直写可能被读到半截而回退默认值。
-    crate::fsutil::write_atomic(&path, &body).map_err(write_failed)
+    crate::fsutil::write_atomic(&path, &body).map_err(write_failed)?;
+    crate::island::set_enabled(s.island_visible);
+    Ok(())
 }
 
 /// settings.json 写不进去时的统一 reason（见 [`save_settings_unlocked`]）。
@@ -815,6 +825,7 @@ mod load_tests {
 /// （preserve_independently_managed_fields）。纯函数便于单测。
 fn without_remote_token(mut s: Settings) -> Settings {
     s.remote_access_token = String::new();
+    s.remote_direct_relay = String::new();
     s
 }
 
@@ -825,18 +836,19 @@ pub(crate) async fn get_settings() -> Result<Settings, String> {
         .map_err(|e| e.to_string())
 }
 
-/// 引导窗口用：把「已看过引导」落盘。刻意不走 set_settings（那条会校验代理、写各 agent 配置、
-/// 重建托盘、广播事件），引导只需翻一个布尔，用轻量的 update_settings 单改单存即可。
+// 首次建窗和手动关闭引导都只需翻一个布尔，避免 set_settings 重写各 Agent 配置。
+pub(crate) fn finish_first_run() -> Result<(), String> {
+    update_settings(|s| {
+        s.onboarding_seen = true;
+        Ok(())
+    })
+}
+
 #[tauri::command]
 pub(crate) async fn mark_onboarding_seen() -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        update_settings(|s| {
-            s.onboarding_seen = true;
-            Ok(())
-        })
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(finish_first_run)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// 工作区分组的手动顺序（侧栏拖分组头）。单独开口子而不走 set_settings：手机页也要能拖，
@@ -953,6 +965,8 @@ fn preserve_independently_managed_fields(incoming: &mut Settings, current: &Sett
     // 远程 token 由 remote_access_info 惰性生成落盘；设置窗打开期间刚生成的 token
     // 不得被旧快照的空串抹掉（enabled/port 是设置窗自己编辑的字段，仍以快照为准）。
     incoming.remote_access_token = current.remote_access_token.clone();
+    // 中转连接串含密钥，窗口拿到的是空串，只由 set_direct_relay 改。
+    incoming.remote_direct_relay = current.remote_direct_relay.clone();
     // 贴纸窗口几何（W-17）由贴纸窗经 set_sticker_window_state 独立维护；设置窗不编辑它，
     // 一次外观保存不得把窗口打开期间的移动/吸附/pin 变更用旧快照盖掉。
     incoming.sticker_window = current.sticker_window.clone();
@@ -1431,6 +1445,7 @@ mod tests {
     fn local_egress_strips_remote_token_only() {
         let s = Settings {
             remote_access_token: "1f1325d4deadbeef".into(),
+            remote_direct_relay: "turn://relaysecretfeedface00@203.0.113.5:3478".into(),
             remote_access_port: 18621,
             remote_access_bind: "tailscale".into(),
             ..Default::default()
@@ -1442,6 +1457,7 @@ mod tests {
         let json = serde_json::to_string(&out).unwrap();
         assert!(json.contains(r#""remote_access_token":"""#));
         assert!(!json.contains("deadbeef"));
+        assert!(!json.contains("feedface"));
     }
 
     #[test]
@@ -1576,6 +1592,20 @@ mod tests {
     }
 
     #[test]
+    fn island_visibility_defaults_on_and_round_trips_without_changing_alerts() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(serde_json::to_value(&old).unwrap()["island_visible"], true);
+        let hidden: Settings = serde_json::from_str(
+            r#"{"island_visible":false,"island_strip":true,"island_alerts":["approval"]}"#,
+        ).unwrap();
+        let saved = serde_json::to_value(hidden).unwrap();
+        assert_eq!(saved["island_visible"], false);
+        assert_eq!(saved["island_strip"], true);
+        assert_eq!(saved["island_alerts"], serde_json::json!(["approval"]));
+        assert_eq!(serde_json::to_value(Settings::default()).unwrap()["island_visible"], true);
+    }
+
+    #[test]
     fn island_settings_out_of_range_fall_back() {
         let mut s = Settings { island_alert_seconds: 999, island_compact: "huge".into(), ..Settings::default() };
         sanitize_island(&mut s);
@@ -1624,5 +1654,13 @@ mod tests {
             assert_eq!(s.theme, "dark", "{old}：其余设置照常读");
             assert!(!serde_json::to_string(&s).unwrap().contains("github_connection"), "{old}：保存时去掉旧字段");
         }
+    }
+}
+
+#[test]
+fn delegation_native_settings_ignore_the_old_switch() {
+    for raw in ["{}", r#"{"delegation_enabled":false}"#, r#"{"delegation_enabled":true}"#] {
+        let settings: Settings = serde_json::from_str(raw).unwrap();
+        assert!(serde_json::to_value(settings).unwrap().get("delegation_enabled").is_none());
     }
 }

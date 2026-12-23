@@ -509,7 +509,8 @@ describe("会话里切模型 / 模式的分派", () => {
     expect(setSendError).not.toHaveBeenCalled();
     apply.mockResolvedValueOnce({ kind: "applied", sessionId: 7, confirmed: false, reason: null });
     await act(async () => result.current.request({ modes: { agent: "build" }, label: "必要时询问" }));
-    expect(setSendError).toHaveBeenCalledWith("已切换，发送下一条消息时会确认是否生效");
+    expect(setSendError).not.toHaveBeenCalled();
+    expect(result.current.notice).toBe("已切换，发送下一条消息时会确认是否生效");
   });
 
   /// 回合结束（running → 空闲）读一次会话此刻的模型 / 模式并写回存档（做空 M5），不轮询。

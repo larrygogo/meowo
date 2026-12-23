@@ -2,12 +2,13 @@
 // （游标对不上）用 since 补齐。手机页没有事件通道：兜底轮询带回的游标比手里新时用 since 补（cursorHint），
 // 时间线与桌面同一套。对话会话页和终端会话页的「加载更早」都经这里往上翻。
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { chatJournalSince, chatJournalSnapshot } from "../../api";
 import { JournalTimeline } from "../../chat/journal";
 import type { JournalBatch } from "../../generated/contracts/JournalBatch";
 import type { JournalItem } from "../../generated/contracts/JournalItem";
 import { useTauriEvent } from "../../hooks/useTauriEvent";
+import { remoteUi } from "../../remoteMode";
 
 type Options = {
   sessionId: number;
@@ -20,6 +21,8 @@ type Options = {
 };
 
 export type JournalState = {
+  /** 仍在运行的跨页任务只进停靠栏，不把前一页的孤立工具插到正文顶部。 */
+  dockList?: JournalItem[];
   /** 日志条目原样；不是日志会话或快照还没到时为 null。 */
   list: JournalItem[] | null;
   ready: boolean;
@@ -32,12 +35,37 @@ export type JournalState = {
   loadEarlier: () => Promise<boolean | null>;
 };
 
+type OwnedJournal = {
+  owner: number;
+  dockList?: JournalItem[];
+  list: JournalItem[] | null;
+  ready: boolean;
+  hasMore: boolean;
+  turnRunning: boolean;
+};
+
+const emptyJournal = (owner: number): OwnedJournal => ({
+  owner,
+  list: null,
+  ready: false,
+  hasMore: false,
+  turnRunning: false,
+});
+
 export function useJournal({ sessionId, live, cursorHint, onLoaded }: Options): JournalState {
-  const [list, setList] = useState<JournalItem[] | null>(null);
-  const [ready, setReady] = useState(false);
-  const [hasMore, setHasMore] = useState(false);
-  const [turnRunning, setTurnRunning] = useState(false);
+  // 日志状态挂上归属（owner），与 useSessionTimeline 同口径：切会话那一帧 effect 还没跑，
+  // 若不按归属屏蔽，下游的 useSessionActivity → useSessionChanges 会把上一会话改过的文件
+  // 当成本会话的 touched 发给后端，把别的项目的仓库永久粘进本会话（2026-12-14 客户反馈）。
+  // 手机返回列表时 ChatWindow 仍在，复用最近几条正文。只保存数据，旧请求不能改到新挂载的时间线。
+  const [recent] = useState(() => new Map<number, JournalBatch>());
+  const [state, setState] = useState<OwnedJournal>(() => emptyJournal(sessionId));
+  const owns = live && state.owner === sessionId;
+  const list = owns ? state.list : null;
+  const ready = owns ? state.ready : false;
+  const hasMore = owns ? state.hasMore : false;
+  const turnRunning = owns ? state.turnRunning : false;
   const turnRunningRef = useRef(false);
+  turnRunningRef.current = turnRunning;
   const timelineRef = useRef<JournalTimeline | null>(null);
   const sessionRef = useRef(sessionId);
   sessionRef.current = sessionId;
@@ -47,33 +75,57 @@ export function useJournal({ sessionId, live, cursorHint, onLoaded }: Options): 
   const render = useCallback((timeline: JournalTimeline) => {
     if (timelineRef.current !== timeline || sessionRef.current !== timeline.sessionId) return;
     const next = timeline.list();
-    setList(next);
+    const floor = timeline.floor;
+    const pinned = floor !== null && next.some((item) => item.ord < floor && item.body.kind === "tool_call");
+    if (remoteUi() && timeline.ready && timeline.sessionId > 0) {
+      const { sessionId: id, cursor, hasMore } = timeline;
+      recent.delete(id);
+      // 回合和仍在跑的跨页任务单独缓存，避免回放拉低下沿、翻页跳过中间内容。
+      const turns = floor === null ? [] : next.filter((item) => item.ord < floor);
+      const items = floor === null ? next : next.filter((item) => item.ord >= floor);
+      recent.set(id, { sessionId: id, cursor, hasMore, items, ...(turns.length > 0 ? { turns } : {}), from: 0, reset: true });
+      if (recent.size > 8) {
+        const oldest = recent.keys().next().value;
+        if (oldest !== undefined) recent.delete(oldest);
+      }
+    }
     const running = next.some((item) => item.body.kind === "turn" && item.body.state === "running");
     turnRunningRef.current = running;
-    setTurnRunning(running);
-  }, []);
+    setState({
+      owner: timeline.sessionId,
+      list: pinned && floor !== null ? next.filter((item) => item.ord >= floor || item.body.kind === "turn") : next,
+      dockList: pinned ? next : undefined,
+      ready: timeline.ready,
+      hasMore: timeline.hasMore,
+      turnRunning: running,
+    });
+  }, [recent]);
 
+  const pending = useRef<{ timeline: JournalTimeline; cursor: number } | null>(null);
   const catchUp = useCallback(async (timeline: JournalTimeline) => {
+    if (pending.current?.timeline === timeline && pending.current.cursor === timeline.cursor) return;
+    const request = { timeline, cursor: timeline.cursor };
+    pending.current = request;
     try {
       const batch = await chatJournalSince(timeline.sessionId, timeline.cursor);
       if (timeline.apply(batch) === "applied") render(timeline);
     } catch {
       // 补不上就等下一批或兜底轮询发现游标落后再补。
+    } finally {
+      if (pending.current === request) pending.current = null;
     }
   }, [render]);
 
-  useEffect(() => {
-    setList(null);
-    setHasMore(false);
+  // 在浏览器绘制空态前恢复缓存。
+  useLayoutEffect(() => {
     if (!live) {
+      setState(emptyJournal(sessionId));
       timelineRef.current = null;
       turnRunningRef.current = false;
-      setTurnRunning(false);
       return;
     }
     const timeline = new JournalTimeline(sessionId);
     timelineRef.current = timeline;
-    setReady(false);
     let retry: number | undefined;
     const load = () => {
       chatJournalSnapshot(sessionId)
@@ -82,8 +134,6 @@ export function useJournal({ sessionId, live, cursorHint, onLoaded }: Options): 
           const result = timeline.apply(batch);
           if (result !== "ignored") render(timeline);
           if (result === "gap") void catchUp(timeline);
-          setReady(true);
-          setHasMore(timeline.hasMore);
           // 长会话只读了尾部一页：顶上给「加载更早」（6.14）。
           onLoadedRef.current?.(timeline.hasMore);
         })
@@ -92,12 +142,21 @@ export function useJournal({ sessionId, live, cursorHint, onLoaded }: Options): 
           if (timelineRef.current === timeline) retry = window.setTimeout(load, 1000);
         });
     };
-    load();
+    const cached = recent.get(sessionId);
+    if (cached) {
+      timeline.apply(cached);
+      render(timeline);
+      onLoadedRef.current?.(timeline.hasMore);
+      void catchUp(timeline);
+    } else {
+      setState(emptyJournal(sessionId));
+      load();
+    }
     return () => {
       window.clearTimeout(retry);
       if (timelineRef.current === timeline) timelineRef.current = null;
     };
-  }, [live, sessionId, render, catchUp]);
+  }, [live, sessionId, render, catchUp, recent]);
 
   useTauriEvent<JournalBatch>("chat-journal", (event) => {
     const timeline = timelineRef.current;
@@ -112,7 +171,7 @@ export function useJournal({ sessionId, live, cursorHint, onLoaded }: Options): 
   useEffect(() => {
     const timeline = timelineRef.current;
     if (timeline?.ready && cursorHint > timeline.cursor) void catchUp(timeline);
-  }, [cursorHint, ready, catchUp]);
+  }, [cursorHint, ready, list, catchUp]);
 
   const loadEarlier = useCallback(async () => {
     const timeline = timelineRef.current;
@@ -122,9 +181,8 @@ export function useJournal({ sessionId, live, cursorHint, onLoaded }: Options): 
     if (timelineRef.current !== timeline || sessionRef.current !== timeline.sessionId) return timeline.hasMore;
     timeline.prepend(batch);
     render(timeline);
-    setHasMore(timeline.hasMore);
     return timeline.hasMore;
   }, [render]);
 
-  return { list, ready, hasMore, turnRunning, turnRunningRef, loadEarlier };
+  return { list, dockList: owns ? state.dockList : undefined, ready, hasMore, turnRunning, turnRunningRef, loadEarlier };
 }

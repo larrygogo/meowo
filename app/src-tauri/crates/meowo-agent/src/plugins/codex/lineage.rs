@@ -158,7 +158,7 @@ pub(super) fn chat_path(current: &Path, thread_id: &str) -> PathBuf {
     compose(current, thread_id).unwrap_or_else(|| current.to_path_buf())
 }
 
-fn compose(current: &Path, thread_id: &str) -> Option<PathBuf> {
+fn parent_chain(current: &Path) -> Option<Vec<(PathBuf, u64)>> {
     // 父段链（从近到远）：(父段文件, 取它前多少字节)。
     let mut parents: Vec<(PathBuf, u64)> = Vec::new();
     let mut child = current.to_path_buf();
@@ -167,16 +167,35 @@ fn compose(current: &Path, thread_id: &str) -> Option<PathBuf> {
             return None;
         }
         let parent = segment_path(&child, &segment_id)?;
-        if !ends_on_line(&parent, end) || parents.iter().any(|(path, _)| *path == parent) {
+        if parent == current
+            || !ends_on_line(&parent, end)
+            || parents.iter().any(|(path, _)| *path == parent)
+        {
             return None;
         }
         parents.push((parent.clone(), end));
         child = parent;
     }
+    parents.reverse();
+    Some(parents)
+}
+
+/// 0.179 实测，分叉只记 history_base，少一个父段就会报 missing source rollout。
+/// 交给 Codex 的必须是按原路径保存的各段，供对话页读取的拼接缓存无法用来恢复。
+pub(super) fn resume_files(current: &Path) -> Result<Vec<PathBuf>, String> {
+    let parents = parent_chain(current).ok_or("session/incomplete-history")?;
+    Ok(parents
+        .into_iter()
+        .map(|(path, _)| path)
+        .chain([current.to_path_buf()])
+        .collect())
+}
+
+fn compose(current: &Path, thread_id: &str) -> Option<PathBuf> {
+    let parents = parent_chain(current)?;
     if parents.is_empty() {
         return None;
     }
-    parents.reverse();
     let prefix_len: u64 = parents.iter().map(|(_, end)| end).sum();
 
     let safe: String = thread_id
@@ -187,6 +206,10 @@ fn compose(current: &Path, thread_id: &str) -> Option<PathBuf> {
     if safe.is_empty() {
         return None;
     }
+    // 切号会原样复制文件名。把账号的 sessions 根也纳入缓存前缀，清旧代时只清本账号。
+    let mut scope = DefaultHasher::new();
+    sessions_root(current)?.hash(&mut scope);
+    let safe = format!("{safe}-{:016x}", scope.finish());
     // 代号 = 整条链（含当前段文件名）的指纹：又回溯一次链就变，换文件名让宿主重置。
     let mut hasher = DefaultHasher::new();
     for (path, end) in &parents {
@@ -261,6 +284,33 @@ fn compose(current: &Path, thread_id: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn account_handoff_requires_native_ancestors_in_order() {
+        let home = std::env::temp_dir().join(format!("meowo-fork-chain-{}", std::process::id()));
+        let root = home.join("sessions/2026/12/16/rollout-16-root.jsonl");
+        let child = home.join("sessions/2026/12/17/rollout-17-child.jsonl");
+        let latest = home.join("sessions/2026/12/18/rollout-18-child_edit.jsonl");
+        for path in [&root, &child, &latest] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        }
+        std::fs::write(&root, "{}\n").unwrap();
+        let link = |path: &Path, base: &str, end: u64| {
+            let meta = serde_json::json!({"type":"session_meta","payload":{
+                "history_base":{"thread_id":base,"end_byte_offset":end}
+            }});
+            std::fs::write(path, format!("{meta}\n")).unwrap();
+        };
+        link(&child, "root", 3);
+        link(&latest, "child", child.metadata().unwrap().len());
+        assert_eq!(
+            resume_files(&latest).unwrap(),
+            [&root, &child, &latest].map(PathBuf::from)
+        );
+        std::fs::remove_file(root).unwrap();
+        assert!(resume_files(&latest).is_err());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
     /// 0.166 真机形态：根段 + 回溯后的续写段（history_base 指根段的行边界）。拼出「根段前缀 +
     /// 续写段」，续写段增长时原地追加，再回溯一次（新续写段挂在上一段下）换一代文件。
     #[test]
@@ -302,6 +352,16 @@ mod tests {
         let composed = chat_path(&current, tid);
         let body = std::fs::read_to_string(&composed).unwrap();
         assert!(body.contains("先做甲") && body.contains("改做丙") && !body.contains("再做乙"));
+
+        // 同名同长的分段在另一个账号里可能有不同的续写。
+        let other_day = home.join("api/sessions/2026/10/30");
+        std::fs::create_dir_all(&other_day).unwrap();
+        std::fs::copy(&root, other_day.join(root.file_name().unwrap())).unwrap();
+        let other = other_day.join(seg1.file_name().unwrap());
+        std::fs::write(&other, format!("{}{}", meta(Some((tid, kept.len()))), line("改做丁"))).unwrap();
+        let api_cache = chat_path(&other, tid);
+        assert!(std::fs::read_to_string(&api_cache).unwrap().ends_with(&line("改做丁")));
+        assert_eq!(std::fs::read_to_string(&composed).unwrap(), body);
 
         // 续写段增长 → 同一文件原地追加。
         std::fs::OpenOptions::new()

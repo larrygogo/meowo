@@ -223,6 +223,8 @@ export const QA_SHOTS = [
   { name: "qa-m-form-kbd", page: "mobile", scene: "mobile-images-form", size: [375, 476], steps: [["tick", 600], ["eval", "[...document.querySelectorAll('.chat-form')].pop().scrollIntoView({ block: 'start' })"], ["tick", 200], ["click", ".chat-form input >> nth=0"], ["tick", 400]] },
   { name: "qa-m-form-kbd-long", page: "mobile", scene: "mobile-images-form", size: [375, 476], steps: [["tick", 600], ["eval", "[...document.querySelectorAll('.chat-form')].pop().scrollIntoView({ block: 'start' })"], ["tick", 200], ["click", ".chat-form textarea >> nth=-1"], ["tick", 400]] },
   // AI 交文件 + 主动提醒（FileCard.tsx）：桌面看文件卡的三个动作和「已清理」，手机看「下载」。
+  { name: "qa-notify", scene: "flow-images-notify", langs: ["zh", "en"], size: [1100, 1080], sel: ".chat-notify-link a" },
+  { name: "qa-m-notify", page: "mobile", scene: "mobile-images-notify", langs: ["zh", "en"], size: [375, 1150], sel: ".chat-notify-link a" },
   { name: "qa-deliver", scene: "flow-images-deliver", size: [1100, 900], sel: ".chat-file", steps: [["tick", 600], ["eval", "[...document.querySelectorAll('.chat-file')].pop().scrollIntoView({ block: 'center' })"], ["tick", 200]] },
   { name: "qa-deliver-hover", scene: "flow-images-deliver", size: [1100, 900], sel: ".chat-file", steps: [["tick", 600], ["eval", "[...document.querySelectorAll('.chat-file')].pop().scrollIntoView({ block: 'center' })"], ["tick", 200], ["hover", ".chat-file-btn.is-icon >> nth=-1"], ["tick", 400]] },
   { name: "qa-lift", scene: "flow-images-lift", size: [1100, 1000], sel: ".chat-message.is-assistant", steps: [["tick", 600]] },

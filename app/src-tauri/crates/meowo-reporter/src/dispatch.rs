@@ -3,6 +3,9 @@ use meowo_store::{PendingReview, SessionStatus, Store, StoreError};
 
 use std::path::Path;
 
+/// 只有这个原生会话的发话由结构化宿主记。它启动的其它会话仍按各自的 hook 落库。
+pub const PROMPT_OWNER: &str = "MEOWO_HOST_PROMPT_SESSION";
+
 /// 把一个 hook 事件落到库。未知/缺字段一律降级为「无操作」，绝不报错冒泡。
 ///
 /// `provider` 是**原始字符串**（可能是本版本尚不认识的 id）：SessionStart 时原样写进
@@ -14,6 +17,10 @@ pub fn dispatch(
     now_ms: i64,
     provider: &str,
 ) -> Result<(), StoreError> {
+    // 对话里换引擎后，旧引擎迟到的上报：那条对话已经归新引擎管，不改它的状态，更不能另建一张卡片。
+    if !ev.session_id.is_empty() && store.is_retired_native(&ev.session_id)? {
+        return Ok(());
+    }
     // 事件名先由该 agent 译成规范名。现役五家都原样透传（antigravity 的事件名在负载改写时已译好；
     // 这一步最初为已移除的 gemini 插件的 `BeforeAgent` / `AfterAgent` 引入）；未注册的 provider 同样透传，其未知事件
     // 照旧落到末尾的 `_ => {}`。翻译表归插件所有——这里刻意不出现任何 agent 的名字。
@@ -91,7 +98,9 @@ pub fn dispatch(
                 // 同理:现有待办属于上一个任务,新任务的清单还没写出来——标成「上一任务」
                 // 残留(stale),而不是删行(读不到 ≠ 已清空,旧任务的完成记录要留得下来)。
                 store.mark_todos_stale(sid)?;
-                if let Some(prompt) = ev.prompt_text() {
+                // 宿主有真实的发话来源。CLI 将用户输入和自动投递都回报成 UserPromptSubmit。
+                let host_owned = std::env::var(PROMPT_OWNER).as_deref() == Ok(ev.session_id.as_str());
+                if let Some(prompt) = ev.prompt_text().filter(|_| !host_owned) {
                     // on_user_prompt 内部会 touch；避免文本消息对 sessions 做两次相同 UPDATE。
                     store.on_user_prompt(sid, &prompt, now_ms)?;
                     store.set_last_user_text(sid, &prompt, now_ms)?;
@@ -237,7 +246,7 @@ pub fn dispatch(
                 crate::checkpoint::finish_turn(store, sid, store.session_turns(sid)? + 1, now_ms);
                 store.clear_pending_review(sid, now_ms)?;
                 store.clear_current_activity(sid, now_ms)?;
-                store.set_session_status(sid, SessionStatus::Waiting, now_ms)?;
+                store.finish_turn(sid, None, now_ms)?;
             }
         }
         "PermissionResult" => {
@@ -501,7 +510,8 @@ fn create_session(
     // best-effort：profile 写失败绝不能中断建会话。曾因迁移漏 bump 版本、老库缺 profile 列，
     // 这里一个 `?` 让 profile 会话的 SessionStart 半途而废——排在后面的 cwd/pid 全没写上，
     // 会话从此识别不到工作区、还会在 120s 无事件后被误收尾成掉线。
-    if let Some(p) = profile_from_env() {
+    // HTTP 不可用时 reporter 在本地写库，也不能绕过 App 的恢复确认。
+    if let Some(p) = profile_from_env().filter(|_| crate::resume::token_for(&ev.session_id).is_none()) {
         if let Err(e) = store.set_session_profile(sid, Some(&p)) {
             eprintln!("meowo-reporter: 记录会话 profile 失败（继续建会话）: {e}");
         }

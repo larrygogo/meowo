@@ -37,3 +37,18 @@ describe("矮窗新建页勾上 worktree 后输入框不出窗口", () => {
     expect(block).toContain(".nsp-hero-mark { display: none; }");
   });
 });
+
+describe("对话滚动区只纵向滚动、不因触屏热区撑出横向滚动条", () => {
+  it(".chat-scroll 显式禁止横向滚动，不依赖隐藏滚动条掩盖横向溢出", () => {
+    const body = rule(styles, ".chat-scroll");
+    expect(body).toContain("overflow-x: hidden;");
+    expect(body).toContain("overflow-y: auto;");
+    expect(body).not.toMatch(/\boverflow:\s*auto;/);
+  });
+
+  it("右对齐的引用/表格复制钮触屏热区往右不超出手机紧凑态 6px 留白", () => {
+    const body = rule(mobile, "body.remote-ui .chat-md-table-copy::after,\r\n  body.remote-ui .chat-md-quote-copy::after")
+      || rule(mobile, "body.remote-ui .chat-md-table-copy::after,\n  body.remote-ui .chat-md-quote-copy::after");
+    expect(body).toContain("right: -6px;");
+  });
+});

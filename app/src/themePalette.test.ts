@@ -15,17 +15,14 @@ const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({
 }));
 
 describe("深色调色板只有一份", () => {
-  it("共用块同时挂在根元素与终端页签上", () => {
-    expect(rules.filter((r) => r.sel === ":where(.chat-window.is-terminal), :root")).toHaveLength(1);
-  });
-  it("终端页签块不再重抄调色板（只剩不透明底色）", () => {
+  it("调色板只在根元素定义，不再在 .chat-window.is-terminal 另抄一份或强行锁深色", () => {
     const own = rules.filter((r) => r.sel === ".chat-window.is-terminal").flatMap((r) => [...r.body.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
-    expect(own).toEqual(["--cc-bg"]);
+    expect(own).toEqual([]);
   });
   it("调色板变量在深色侧只定义一次", () => {
     for (const tok of ["--cc-accent", "--cc-border", "--fill-hover", "--shadow-menu", "--cc-menu-bg", "--cc-syn-func"]) {
       const darkDefs = rules.filter((r) => !r.sel.includes('data-theme="light"') && new RegExp(`(^|[;\\s])${tok}\\s*:`).test(r.body));
-      expect(darkDefs.map((r) => r.sel), tok).toEqual([":where(.chat-window.is-terminal), :root"]);
+      expect(darkDefs.map((r) => r.sel), tok).toEqual([":root"]);
     }
   });
 });

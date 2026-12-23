@@ -72,18 +72,22 @@ pub(super) fn activity_events(item: &Value, timestamp: Option<String>) -> Vec<Tr
     }]
 }
 
+fn activity(line: &str) -> Option<(Value, Option<String>)> {
+    if !line.contains("\"SubAgentActivity\"") {
+        return None;
+    }
+    let mut value: Value = serde_json::from_str(line).ok()?;
+    if value["payload"]["type"] != "item_completed" {
+        return None;
+    }
+    let timestamp = value.get("timestamp").and_then(Value::as_str).map(str::to_string);
+    let item = value.pointer_mut("/payload/item")?.take();
+    (item["type"] == "SubAgentActivity").then_some((item, timestamp))
+}
+
 /// 主线程 rollout 里这次委派的子线程：id、路径，以及记录里最后一个明确的状态。
 fn spawned_thread(main_transcript: &Path, call_id: &str) -> Option<(String, String, Option<String>, Option<String>)> {
     let main = std::fs::read_to_string(main_transcript).ok()?;
-    let activity = |line: &str| -> Option<(Value, Option<String>)> {
-        if !line.contains("\"SubAgentActivity\"") {
-            return None;
-        }
-        let value: Value = serde_json::from_str(line).ok()?;
-        let timestamp = value.get("timestamp").and_then(Value::as_str).map(str::to_string);
-        let item = value.pointer("/payload/item")?.clone();
-        (item.get("type").and_then(Value::as_str) == Some("SubAgentActivity")).then_some((item, timestamp))
-    };
     let field = |item: &Value, key: &str| item.get(key).and_then(Value::as_str).map(str::to_string);
     let (thread, path) = main.lines().find_map(|line| {
         let (item, _) = activity(line)?;
@@ -137,6 +141,7 @@ impl SubagentSpec for CodexSubagents {
         };
         thread_rollout(main_transcript, &thread)
             .map(|rollout| SubagentStream {
+                time_window_ms: None,
                 label: Some(path),
                 status,
                 finished_at,
@@ -169,6 +174,22 @@ impl SubagentSpec for CodexSubagents {
             .unwrap_or(0)
     }
 
+    fn thread_ends(&self, text: &str) -> Option<std::collections::HashMap<String, crate::transcript::ThreadEnd>> {
+        use crate::transcript::ThreadEnd;
+        // 旧对话只存子线程编号。结束通知的条目编号与派出不同，同名路径也可能复用。
+        let mut ends = std::collections::HashMap::new();
+        for (item, _) in text.lines().filter_map(activity) {
+            let Some(id) = item["agent_thread_id"].as_str().filter(|id| !id.is_empty()) else { continue };
+            match item["kind"].as_str() {
+                Some("completed") => { ends.insert(id.to_owned(), ThreadEnd::Completed); }
+                Some("interrupted") => { ends.insert(id.to_owned(), ThreadEnd::Interrupted); }
+                Some("started") => { ends.remove(id); }
+                _ => {}
+            }
+        }
+        Some(ends)
+    }
+
     fn streams_for_threads(&self, main_transcript: Option<&Path>, thread_ids: &[String]) -> Vec<SubagentStream> {
         thread_ids
             .iter()
@@ -177,7 +198,7 @@ impl SubagentSpec for CodexSubagents {
                     Some(main) => thread_rollout(main, thread),
                     None => super::telemetry::find_rollout(thread),
                 }?;
-                Some(SubagentStream { label: None, status: None, finished_at: None, path })
+                Some(SubagentStream { label: None, status: None, finished_at: None, path, time_window_ms: None })
             })
             .collect()
     }
@@ -189,6 +210,21 @@ mod tests {
     use crate::transcript::ChatItem;
 
     /// 对话会话按子线程 id 找 rollout：在主会话文件旁边找文件名以 `-<子线程 id>.jsonl` 结尾的。
+    #[test]
+    fn thread_ends_are_keyed_by_thread_not_display_path() {
+        use crate::transcript::ThreadEnd::{Completed, Interrupted};
+        let child = "01a1cefb-7030-74f2-ba1e-7c74e9e51051";
+        let same_path = COMPLETED.replace(child, "other");
+        let ends = |lines: &[&str]| CodexSubagents.thread_ends(&lines.join("\n")).unwrap();
+        assert_eq!(ends(&[STARTED, &same_path, INTERACTED]), [("other".to_string(), Completed)].into());
+        assert_eq!(ends(&[STARTED, COMPLETED])[child], Completed);
+        assert_eq!(ends(&[STARTED, COMPLETED, INTERRUPTED])[child], Interrupted);
+        assert_eq!(ends(&[INTERRUPTED, COMPLETED])[child], Completed);
+        assert!(ends(&[INTERRUPTED, STARTED]).is_empty());
+        assert!(ends(&[COMPLETED, STARTED]).is_empty());
+        assert!(ends(&[&COMPLETED.replace("item_completed", "item_started")]).is_empty());
+    }
+
     #[test]
     fn streams_for_threads_find_child_rollouts_beside_main() {
         let dir = std::env::temp_dir().join(format!("meowo-codex-threads-{}", std::process::id()));

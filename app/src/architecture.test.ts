@@ -106,6 +106,7 @@ const KEYED_ALLOWED: Record<string, string> = {
   "providers.tsx": "各家的品牌图标与底色：纯展示，不决定任何功能有无",
   "views/island/islandParts.tsx": "灵动岛用量环的品牌色：纯展示",
   "views/chatWindow.harness.tsx": "测试夹具（不叫 .test 所以被扫到）：按 id 造各家的终端画面样本",
+  "views/chat/modelLabels.ts": "模型品牌词表只用于把未知模型 ID 格式化为稳定的展示名",
 };
 
 describe("架构守卫", () => {

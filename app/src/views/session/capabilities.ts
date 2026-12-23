@@ -22,7 +22,7 @@ export type SessionCapabilities = {
   fork: boolean;
 };
 
-type HistoryFacts = Pick<ChatHistory, "acp" | "chatSession" | "chatMidTurnInput" | "acpFork">;
+type HistoryFacts = Pick<ChatHistory, "acp" | "chatSession" | "chatMidTurnInput" | "acpFork" | "coordinator">;
 
 /** 历史还没取到（null）时按终端会话算：那时窗口还在认领，什么都还没开始。 */
 export function sessionCapabilities(history: HistoryFacts | null | undefined, chatUi?: Pick<ChatUi, "fork"> | null): SessionCapabilities {
@@ -34,6 +34,6 @@ export function sessionCapabilities(history: HistoryFacts | null | undefined, ch
     queuesMidTurn: hostDriven && history?.chatMidTurnInput !== true,
     agentSlashCatalog: hostDriven,
     // 对话会话按宿主报的（各协议的分叉能力），终端会话按插件声明的 CLI 分叉命令。
-    fork: hostDriven ? history?.acpFork === true : !!chatUi?.fork,
+    fork: hostDriven ? history?.acpFork === true && !history.coordinator : !!chatUi?.fork,
   };
 }

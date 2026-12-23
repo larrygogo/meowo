@@ -29,7 +29,9 @@ mod lead;
 mod models;
 mod proto;
 mod relay;
+pub use relay::{split_variant, LEVELS};
 mod store;
+mod subagents;
 pub mod telemetry;
 
 use crate::{
@@ -185,6 +187,10 @@ impl AgentPlugin for Antigravity {
     fn dir_grant(&self, dirs: &[&std::path::Path], _env: &[(String, String)]) -> Option<crate::lead_paths::LeadDirGrant> {
         Some(crate::lead_paths::LeadDirGrant::Args(crate::lead_paths::add_dir_args(dirs)))
     }
+    fn reports_token_usage(&self) -> bool {
+        true
+    }
+
     fn usage_name(&self) -> &'static str {
         "Antigravity"
     }
@@ -581,6 +587,11 @@ impl AgentPlugin for Antigravity {
     /// 只有 API 账号（模型网关），没有多个登录账号：见 relay.rs。
     fn relay(&self) -> Option<&'static dyn crate::RelayCap> {
         Some(&relay::RELAY)
+    }
+    /// Windows 实测登录和中转会话都在同一个 conversations/ 下（见 relay.rs）。
+    /// 重启只需按当前账号注入网关变量，不能复制正在使用的 SQLite 库。
+    fn supports_cross_account_resume(&self) -> bool {
+        true
     }
     /// 每次模型调用都记了已用量与窗口大小（gen_metadata 的 context_window_metadata）。
     fn provides_context(&self) -> bool {

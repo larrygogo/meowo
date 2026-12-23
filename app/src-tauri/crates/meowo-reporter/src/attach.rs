@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+mod color;
+
 /// 连接握手的上限。审批本身要等用户，但**建连**不该等——见 `request_approval` 的超时说明。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -337,14 +339,30 @@ fn enable_vt_input() {}
 /// 服务端滤掉（strip_dsr_queries）——曾经每次重开外部同步终端都把历史查询再代答一遍，
 /// 迟到的应答打进 agent 输入框（composer 里凭空多个 C）。本过滤器如今只会遇到订阅
 /// 之后、首帧之后的**实时**查询，那才是它该答的。
+#[derive(Default)]
 struct DsrFilter {
     pending: Vec<u8>,
+    ansi256: bool,
 }
 
 impl DsrFilter {
-    fn new() -> Self {
+    fn local() -> Self {
+        if !cfg!(target_os = "macos") {
+            return Self::default();
+        }
+        Self::for_terminal(
+            &std::env::var("TERM_PROGRAM").unwrap_or_default(),
+            sysinfo::System::os_version().as_deref(),
+        )
+    }
+
+    fn for_terminal(program: &str, macos_version: Option<&str>) -> Self {
+        // Apple 在 macOS Tahoe 的 Terminal 才加入 24 位色。shell 可能自行设置 COLORTERM，
+        // 不能据此放行旧版。只在本地镜像上降色，同一 PTY 的内置终端仍需要原始 RGB。
+        let major = macos_version.and_then(|v| v.split('.').next()?.parse::<u32>().ok());
         Self {
             pending: Vec::new(),
+            ansi256: program == "Apple_Terminal" && major.is_none_or(|v| v < 26),
         }
     }
 
@@ -368,6 +386,28 @@ impl DsrFilter {
                 } else if PATTERN.starts_with(rest) {
                     self.pending = rest.to_vec();
                     break;
+                }
+                if self.ansi256 && rest.starts_with(b"\x1b[") {
+                    // 回放和实时输出都可能在 RGB 参数中间断开。只暂存有可能是 SGR 的
+                    // 前缀，并限制长度，避免残缺控制串卡住后续输出或让缓存无限增长。
+                    const MAX_PARAMS: usize = 256;
+                    let params = &rest[2..];
+                    let end = params
+                        .iter()
+                        .take(MAX_PARAMS)
+                        .position(|b| !matches!(b, b'0'..=b'9' | b';' | b':'));
+                    match end {
+                        Some(n) if params[n] == b'm' => {
+                            color::write_sgr(&params[..n], &mut out);
+                            i += n + 3;
+                            continue;
+                        }
+                        None if params.len() < MAX_PARAMS => {
+                            self.pending = rest.to_vec();
+                            break;
+                        }
+                        _ => {}
+                    }
                 }
             }
             out.push(data[i]);
@@ -475,12 +515,12 @@ pub(crate) fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 
     let mut stdout = std::io::stdout().lock();
     let mut buf = [0u8; 16 * 1024];
-    let mut dsr = DsrFilter::new();
+    let mut filter = DsrFilter::local();
     loop {
         match stream.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                let (visible, queries) = dsr.feed(&buf[..n]);
+                let (visible, queries) = filter.feed(&buf[..n]);
                 // 代答光标位置查询：TUI 只是要一个答案当基准，(1,1) 足够；真实排版
                 // 靠的是后续的清屏与绝对定位序列，不依赖这个值。
                 for _ in 0..queries {
@@ -585,8 +625,74 @@ mod tests {
     }
 
     #[test]
+    fn apple_terminal_converts_rgb_even_across_replay_and_live_output() {
+        // 102 原本是红色分量，旧 Terminal 却会把它当亮绿背景，39 复位前景后擦行就会染绿。
+        let input = "\x1b[38;2;102;217;239m喵\x1b[39m\x1b[K\x1b[6n\x1b[48;2;255;0;0m!\x1b[0m";
+        let expected = "\x1b[38;5;81m喵\x1b[39m\x1b[K\x1b[48;5;196m!\x1b[0m";
+        for split in 0..=input.len() {
+            let mut filter = DsrFilter::for_terminal("Apple_Terminal", Some("14.7"));
+            let (first, a) = filter.feed(&input.as_bytes()[..split]);
+            let (second, b) = filter.feed(&input.as_bytes()[split..]);
+            assert_eq!(
+                [first, second].concat(),
+                expected.as_bytes(),
+                "split={split}"
+            );
+            assert_eq!(a + b, 1);
+        }
+    }
+
+    #[test]
+    fn apple_terminal_preserves_styles_and_indexed_colors() {
+        let input =
+            b"\x1b[1;38;5;38;2;48;2;128;128;128;4mA\x1b[0m\x1b[38:2::0:255:0;48:2:0:0:255mB";
+        let expected = b"\x1b[1;38;5;38;2;48;5;244;4mA\x1b[0m\x1b[38;5;46;48;5;21mB";
+        let mut filter = DsrFilter::for_terminal("Apple_Terminal", Some("15.7.1"));
+        let visible: Vec<u8> = input
+            .chunks(1)
+            .flat_map(|chunk| filter.feed(chunk).0)
+            .collect();
+        assert_eq!(visible, expected);
+    }
+
+    #[test]
+    fn only_legacy_apple_terminal_needs_color_conversion() {
+        let rgb = b"\x1b[38;2;255;255;255m\x1b[48;2;0;0;0m";
+        let indexed = b"\x1b[38;5;231m\x1b[48;5;16m";
+        for (program, version, convert) in [
+            ("Apple_Terminal", Some("15.6"), true),
+            ("Apple_Terminal", None, true),
+            ("Apple_Terminal", Some("26.0"), false),
+            ("Apple_Terminal", Some("27.1"), false),
+            ("iTerm.app", Some("14.7"), false),
+            ("ghostty", Some("15.0"), false),
+            ("", None, false),
+        ] {
+            let mut filter = DsrFilter::for_terminal(program, version);
+            let expected = if convert {
+                indexed.as_slice()
+            } else {
+                rgb.as_slice()
+            };
+            assert_eq!(filter.feed(rgb).0, expected, "{program} {version:?}");
+        }
+    }
+
+    #[test]
+    fn legacy_terminal_handles_non_color_controls_and_recovers_after_malformed_input() {
+        let mut filter = DsrFilter::for_terminal("Apple_Terminal", Some("15"));
+        let mut input = b"\x1b]0;38;2;41;42;47\x07\x1b[?25l\x1b[2J\x1b[38;2H\x1b[38;2;300;1;2m\x1b[38;2;1m\x1b[m\x1b[".to_vec();
+        input.extend([b'1'; 512]);
+        assert_eq!(filter.feed(&input).0, input);
+        let (visible, hits) =
+            filter.feed(b"m\x1b[6n\x1b[58;2;41;42;47m\x1b[4;58:2::41:42:47;38;2;0;0;0m");
+        assert_eq!(visible, b"m\x1b[4;38;5;16m");
+        assert_eq!(hits, 1);
+    }
+
+    #[test]
     fn dsr_filter_intercepts_queries_including_split_chunks() {
-        let mut filter = DsrFilter::new();
+        let mut filter = DsrFilter::default();
         // 完整查询被吞、可见内容保留。
         let (visible, hits) = filter.feed(b"ab\x1b[6ncd");
         assert_eq!((visible.as_slice(), hits), (b"abcd".as_slice(), 1));

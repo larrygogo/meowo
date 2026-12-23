@@ -107,6 +107,8 @@ fn watchdog_ends_hook_at_budget_and_logs() {
 fn fast_event_leaves_no_slow_log() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("board.db");
+    // #406、#281 的 Windows CI 在空库上触发了慢日志。先建表，让计时只覆盖日常事件。
+    drop(meowo_store::Store::open(&db).unwrap());
     let json = r#"{"hook_event_name":"SessionStart","session_id":"fast-1","cwd":"/tmp/x"}"#;
     assert_eq!(run_with(json, Some(db.to_str().unwrap())), Some(0));
     assert!(!dir.path().join("logs").join("reporter.log").exists());

@@ -66,13 +66,40 @@ async function lead(mode, payload) {
   } catch { try { child?.kill() } catch {} return null }
   finally { clearTimeout(timer) }
 }
-export const MeowoLead = async ({ directory }) => ({
+// OpenCode 1.19.6 实测：子任务写入时 sessionID 是执行者。面板和答复属于主会话，
+// 只沿原生父链认领，不从工具参数推断。普通对话的上下文仍只交给原会话。
+async function leadOwner(client, directory, id) {
+  try {
+    const seen = new Set()
+    const signal = AbortSignal.timeout(2000)
+    // 内嵌 SDK 的请求有时不走网络，不能只靠 fetch 取消来解除工具等待。
+    const expired = new Promise(resolve => signal.addEventListener("abort", () => resolve(null), { once: true }))
+    let project
+    while (seen.size < 16 && !signal.aborted) {
+      if (typeof id !== "string" || !/^[a-zA-Z0-9_-]+$/.test(id) || seen.has(id)) return
+      seen.add(id)
+      const result = await Promise.race([client.session.get({ path: { id }, query: { directory }, signal }), expired])
+      const data = result?.data
+      if (signal.aborted || result?.error || data?.id !== id || data.directory !== directory) return
+      if (typeof data.projectID !== "string" || !data.projectID) return
+      project ??= data.projectID
+      if (data.projectID !== project) return
+      if (data.parentID == null) return id
+      id = data.parentID
+    }
+  } catch { return }
+}
+export const MeowoLead = async ({ directory, client }) => ({
   "chat.message": async (input, output) => {
     await lead("session", { hook_event_name: "chat.message", cwd: directory, input, output })
   },
   "tool.execute.after": async (input, output) => {
-    if (!JSON.stringify(input?.args ?? {}).includes(".lead")) return
-    await lead("claim", { hook_event_name: "tool.execute.after", cwd: directory, input, output })
+    // 与 reporter 的 OpenCode 写入工具保持一致。读文件、正文提到 .lead 都无需查询会话。
+    const target = input?.tool === "bash" ? input.args?.command
+      : ["write", "edit"].includes(input?.tool) ? input.args?.filePath : null
+    if (typeof target !== "string" || !target.includes(".lead")) return
+    const sessionID = await leadOwner(client, directory, input.sessionID)
+    if (sessionID) await lead("claim", { hook_event_name: "tool.execute.after", cwd: directory, input: { ...input, sessionID }, output })
   },
   "experimental.chat.system.transform": async (input, output) => {
     const result = await lead("session", { hook_event_name: "experimental.chat.system.transform", cwd: directory, input })

@@ -1,19 +1,14 @@
-import { memo, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, memo, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useFlash } from "../hooks/useFlash";
-import { ChatCwdContext } from "./chat/chatCwd";
+import { LinkIcon } from "./chat/LinkIcon";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
 import type { PluggableList } from "unified";
-import { openLink, revealTerminalPath } from "../api";
-import { markPathMissing, usePathExists } from "./pathLinks";
-import { remoteUi } from "../remoteMode";
-import { openInPanel } from "./chat/panelLinks";
+import { useLinkPreview } from "./chat/useLinkPreview";
 import { localFileTarget } from "./chat/panelReveal";
 import { FileTarget } from "./chat/FileTarget";
-import { openPhonePreview } from "./chat/phonePreview";
 import { useT } from "../i18n";
-import { formatBackendError } from "../i18n/errors";
 // 语法高亮复用文件/diff 面板的同一套 hljs 基建（highlight.ts）：语言表、回退策略、
 // --cc-syn-* 主题变量全部现成，不另引第二套高亮引擎——两处不分叉。
 import { highlightCode, languageForFence, useHighlighter } from "./chat/highlight";
@@ -335,8 +330,35 @@ function CopyableTable({ children }: { children?: ReactNode }) {
   );
 }
 
+/// 带「复制」按钮的引用块兜底：AI 没调 show_copyable、或历史消息里用引用块起草了给别人发的话时，
+/// 仍可直接一键复制纯文本（与 CopyableTable 同风格，避免用户手动跨行划选）。
+function CopyableBlockquote({ children }: { children?: ReactNode }) {
+  const t = useT();
+  const quoteRef = useRef<HTMLQuoteElement>(null);
+  const { shown: copied, flash: flashCopied, fx: copiedFx } = useFlash();
+  const copy = async () => {
+    const el = quoteRef.current;
+    if (!el) return;
+    const text = (el.innerText ?? el.textContent ?? "").trim();
+    if (!text) return;
+    if (await copyPlainText(text)) flashCopied();
+  };
+  return (
+    <div className="chat-md-quote">
+      <blockquote ref={quoteRef}>{children}</blockquote>
+      <button
+        type="button"
+        className={"chat-md-quote-copy fb-press" + copiedFx}
+        onClick={() => void copy()}
+      >
+        {copied ? t.chat.codeCopied : t.chat.codeCopy}
+      </button>
+    </div>
+  );
+}
+
 /// 行内代码里的网址和本地绝对路径可以点（用户 2026-11-06：回复里给的安装包路径想点开）。
-/// 网址在默认浏览器打开；路径在文件管理器里选中，不打开也不运行（.exe 点一下就装上太危险）。
+/// 网址走网页入口。文件交给 FileTarget，安装包只定位，不执行。
 /// 路径只认绝对路径：`C:\…`、`\\server\…`，或至少两段的 `/a/b`。单段的 `/model` 是斜杠命令，不算。
 const CODE_URL = /^https?:\/\/[^\s<>"]+$/i;
 const CODE_PATH = /^(?:[A-Za-z]:[\\/]|\\\\[^\\/\s]+[\\/]|\/[^/\s]+\/)[^\n<>"|?*]*$/;
@@ -344,11 +366,12 @@ const CODE_PATH = /^(?:[A-Za-z]:[\\/]|\\\\[^\\/\s]+[\\/]|\/[^/\s]+\/)[^\n<>"|?*]
 // 定位，只认两类，免得分支名（`fix/scm-switch-flash`）、`owner/repo` 被当成路径：`./`、`../`、`~/` 开头的；
 // 或至少两段、最后一段带扩展名的（`docs/a.md`、`.lead/x/progress.md`）。没有工作目录时相对路径不做成链接。
 const CODE_REL_DOT = /^(?:\.{1,2}|~)[\\/][^\s<>"|?*]+$/;
-const CODE_REL_FILE = /^[\w.@-][\w.@ -]*(?:[\\/][\w.@ -]+)+\.[A-Za-z0-9]{1,8}(?::\d+(?::\d+)?)?$/;
+const CODE_REL_FILE = /^[\p{L}\p{N}_.@-][\p{L}\p{N}_.@ -]*(?:[\\/][\p{L}\p{N}_.@ -]+)+\.[A-Za-z0-9]{1,8}(?::\d+(?::\d+)?)?$/u;
 export function codeLinkKind(text: string): "url" | "path" | "relpath" | null {
   const value = text.trim();
   if (!value || value.includes("\n")) return null;
   if (CODE_URL.test(value)) return "url";
+  if (/^file:/i.test(value) && localFileTarget(value)) return "path";
   if (CODE_PATH.test(value)) return "path";
   if (CODE_REL_DOT.test(value) || CODE_REL_FILE.test(value)) return "relpath";
   return null;
@@ -376,67 +399,22 @@ export function breakableCode(text: string): ReactNode {
   return out;
 }
 
-/// 相对路径：有会话工作目录才做成可点的（接在它后面定位），没有就是普通代码。
-function RelPathCode({ text }: { text: string }) {
-  const cwd = useContext(ChatCwdContext);
-  if (!cwd) return <code>{breakableCode(text)}</code>;
-  return <PathCode text={text} cwd={cwd} />;
-}
+// 显式链接的标题也可以是行内代码。此时只认外层目标，避免嵌套链接打开两个文件。
+const InsideLink = createContext(false);
 
-/// 路径先问在不在（pathLinks.ts），存在才做成链接；不存在、还没问到的是普通代码。原先一律做成链接，点了才在
-/// 句子中间插「路径不存在 ×」（2026-12-04 用户实拍）。
-function PathCode({ text, cwd = "" }: { text: string; cwd?: string }) {
-  const exists = usePathExists(cwd, stripLineSuffix(text.trim()));
-  if (exists !== true) return <code>{breakableCode(text)}</code>;
-  return <LinkCode text={text} kind="path" cwd={cwd} />;
-}
-
-function LinkCode({ text, kind, cwd = "" }: { text: string; kind: "url" | "path"; cwd?: string }) {
-  const t = useT();
-  // 点了打不开（路径已删、被移走）要说出来：这里没有 toast，静默吞掉就是「点了没反应」，
-  // 必然引来连点。错误就地跟在链接后面。
-  // 带原因的提示不自动消失（做空第一轮 #13，2026-11-12）：原先 4 秒自收，「路径不存在」这类原因
-  // 还没读完就没了。现在停留到用户点 × 或下一次点开成功（设计准则「含原因的提示读完前不消失」）。
-  const [failed, setFailed] = useState<string | null>(null);
-  const codeRef = useRef<HTMLElement>(null);
-  const open = () => {
-    // 拖选这段文字（想复制）松手时也会触发 click：有选区就当是在选字，不打开。
-    if (window.getSelection()?.toString()) return;
-    const value = text.trim();
-    // 手机上的本机网址：经电脑上的预览代理打开（phonePreview.ts），打不开的原因同样就地显示。
-    const preview = kind === "url" ? openPhonePreview(value, t.chat.previewOpening) : null;
-    void (preview ?? (kind === "url" ? openLink(value) : revealTerminalPath(cwd, stripLineSuffix(value)))).then(
-      () => setFailed(null),
-      (e) => {
-        // 查过在、点开时已经没了（被删、被移走）：退回普通代码就说明了一切，不在句子里另插提示。
-        if (kind === "path" && String(e) === "路径不存在") markPathMissing(cwd, stripLineSuffix(value));
-        else setFailed(formatBackendError(e, t.locale));
-      },
-    );
-  };
-  return (
-    <>
-      <code
-        ref={codeRef}
-        className="chat-md-link-code"
-        role="link"
-        tabIndex={0}
-        data-tip={kind === "url" ? t.chat.codeOpenLink : t.chat.codeRevealPath}
-        onClick={open}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") open();
-        }}
-      >{breakableCode(text)}</code>
-      {failed && (
-        <span className="chat-md-link-error">
-          <span role="status">{failed}</span>
-          {/* × 随提示卸载，焦点交还给这条链接，不掉到 body（设计准则「焦点」）。 */}
-          <button type="button" className="chat-md-link-error-close" aria-label={t.chat.close} data-tip={t.chat.close}
-            onClick={() => { setFailed(null); codeRef.current?.focus(); }}>×</button>
-        </span>
-      )}
-    </>
-  );
+function InlineLink({ text, kind }: { text: string; kind: "url" | "path" | "relpath" }) {
+  const inside = useContext(InsideLink);
+  if (inside) return <code>{breakableCode(text)}</code>;
+  if (kind === "url") return <MarkdownLink href={text.trim()} code>{breakableCode(text)}</MarkdownLink>;
+  // 行内路径是原始文件名，不能像 URL 那样把 %20 和 # 当编码或锚点处理。
+  const raw = text.trim();
+  if (/^file:/i.test(raw)) {
+    const file = localFileTarget(raw);
+    return file ? <FileTarget {...file} appearance="code">{breakableCode(text)}</FileTarget> : <code>{breakableCode(text)}</code>;
+  }
+  const path = stripLineSuffix(raw);
+  const line = Number(raw.slice(path.length).match(/\d+/)?.[0]) || null;
+  return <FileTarget path={path} line={line} appearance="code">{breakableCode(text)}</FileTarget>;
 }
 
 /// react-markdown 默认的 urlTransform 会把非 http(s)/mailto 的 src 置空（防 javascript:）。
@@ -461,6 +439,7 @@ function HighlightedCode({ className, text, lang, children }: { className?: stri
 export const components: Components = {
   pre: ({ children }) => <CopyablePre>{children}</CopyablePre>,
   table: ({ children }) => <CopyableTable>{children}</CopyableTable>,
+  blockquote: ({ children }) => <CopyableBlockquote>{children}</CopyableBlockquote>,
   // ASCII 框图的对齐前提是「中文恰为两倍拉丁宽」，但代码字体 Consolas 没有中文字形，
   // 中文会回退到比例失配的雅黑；Windows 自带字体里也不存在框线半角 + 中文两倍宽的组合。
   // 故检测到框线字符的代码块直接按网格重排（见 renderGrid）；普通代码块原样输出。
@@ -474,13 +453,10 @@ export const components: Components = {
     // 文件头「不要换成 dangerouslySetInnerHTML 方案」的禁令针对的是**渲染消息里的
     // 原始 HTML**（XSS 面）；这里的 HTML 由 hljs 从纯文本转义生成（文本全部经它
     // 转义、只插入无属性值注入面的 span），与那条禁令不冲突。
-    // 行内代码（没有语言类、不带换行）里是网址或本地路径就做成可点的。手机端的路径对着的是
-    // 电脑上的文件，点了也打不开，只给网址。
+    // 行内网址和路径共用正文链接的打开方式，代码块保持原样。
     if (!className && !text.includes("\n")) {
       const kind = codeLinkKind(text);
-      if (kind === "url") return <LinkCode text={text} kind={kind} />;
-      if (kind === "path" && !remoteUi()) return <PathCode text={text} />;
-      if (kind === "relpath" && !remoteUi()) return <RelPathCode text={text} />;
+      if (kind) return <InlineLink text={text} kind={kind} />;
       return <code>{breakableCode(text)}</code>;
     }
     const tag = /language-([\w+-]+)/.exec(className ?? "")?.[1];
@@ -505,43 +481,40 @@ export const components: Components = {
     // 后端 open_link 只放行 http/https：mailto:/xmpp: 这类链接点了必然被拒，
     // 「可点却必失败」比不可点更糟——渲染层直接降级为纯文本（终端侧另有显示
     // 拒绝原因的通道，见 ManagedTerminal；消息气泡里没有错误展示位）。
-    // 指向本地文件的（`[x.ts](src/x.ts:42)`）：文件在，就点了在右侧面板打开、有行号定位到那一行；
-    // 手机上、文件不在时照旧是纯文字（见 chat/FileTarget）。
-    if (!href) return <>{children}</>;
+    const label = <InsideLink.Provider value={true}>{children}</InsideLink.Provider>;
+    if (!href) return label;
     if (!/^https?:\/\//i.test(href)) {
       const file = localFileTarget(href);
-      return file ? <FileTarget path={file.path} line={file.line} className="chat-md-file-link">{children}</FileTarget> : <>{children}</>;
+      return file ? <FileTarget path={file.path} line={file.line} appearance="markdown">{label}</FileTarget> : label;
     }
-    return <MarkdownLink href={href}>{children}</MarkdownLink>;
+    return <MarkdownLink href={href}>{label}</MarkdownLink>;
   },
 };
 
-function MarkdownLink({ href, children }: { href: string; children: ReactNode }) {
+export function MarkdownLink({ href, children, code = false }: { href: string; children: ReactNode; code?: boolean }) {
   const t = useT();
-  // 手机预览打不开（还没启动、不是本会话的端口……）要说出来，同 LinkCode：就地跟在链接后面，点 × 收起。
   const [failed, setFailed] = useState<string | null>(null);
-  const linkRef = useRef<HTMLAnchorElement>(null);
+  const linkRef = useRef<HTMLElement | null>(null);
+  const link = useLinkPreview(href, setFailed);
+  const Tag = code ? "code" : "a";
   return (
     <>
-      <a
-        ref={linkRef}
-        href={href}
-        data-tip={href}
+      <Tag
+        ref={(node) => { linkRef.current = node; }}
+        {...(code ? { className: "chat-md-link-code", role: "link", tabIndex: 0 } : { href })}
+        {...link.events}
+        onKeyDown={(event) => {
+          if (code && event.key === "Enter" && !event.altKey) link.open();
+          else link.events.onKeyDown(event);
+        }}
         onClick={(event) => {
           event.preventDefault();
-          // 本机地址（dev server）：桌面在右侧面板的浏览器里打开，手机经电脑上的预览代理打开；
-          // 其余交给系统浏览器。
-          if (openInPanel(href)) return;
-          const preview = openPhonePreview(href, t.chat.previewOpening);
-          if (preview) {
-            void preview.then(() => setFailed(null), (e) => setFailed(formatBackendError(e, t.locale)));
-            return;
-          }
-          void openLink(href).catch(() => {});
+          if (!window.getSelection()?.toString()) link.open();
         }}
       >
-        {children}
-      </a>
+        <LinkIcon />{children}
+      </Tag>
+      {link.preview}
       {failed && (
         <span className="chat-md-link-error">
           <span role="status">{failed}</span>

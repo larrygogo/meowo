@@ -51,7 +51,7 @@ describe("keepFormFieldInView：键盘弹起后把表单里聚焦的框挪回可
 
   it("弹窗里的框（图片标注的说明）落到键盘后面：滚弹窗本身，挪到弹窗中间", () => {
     vi.stubGlobal("requestAnimationFrame", (fn: FrameRequestCallback) => { fn(0); return 0; });
-    document.body.innerHTML = `<div class="chat-modal"><ol class="chat-annotator-notes"><li><input /></li></ol></div>`;
+    document.body.innerHTML = `<div class="chat-modal"><div class="chat-annotator-note"><input /></div></div>`;
     const modal = document.querySelector<HTMLElement>(".chat-modal")!;
     const input = document.querySelector("input")!;
     modal.getBoundingClientRect = () => rect(12, 388);

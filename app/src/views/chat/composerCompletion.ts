@@ -13,9 +13,8 @@ import {
   type RefObject,
   type SetStateAction,
 } from "react";
-import { fileMentionCandidates, listDirEntries, searchProjectFiles } from "../../api";
+import { fileMentionCandidates } from "../../api";
 import { pushEscLayer } from "../../escLayers";
-import { remoteUi } from "../../remoteMode";
 import { NO_SESSION_SCOPE, useSessionState, type SessionScope } from "./sessionScope";
 
 /** 光标前的 @token(无空白)。全角 ＠ 一并触发(中文输入法下 Shift+2 常打出全角)。 */
@@ -25,7 +24,7 @@ export function detectAtToken(value: string, caret: number): string | null {
   return match ? match[2] : null;
 }
 
-/** `@` 文件补全:光标前的 @token(无空白)触发,查 search_project_files 的名称命中,
+/** `@` 文件补全:光标前的 @token(无空白)触发,只查目录与文件名,
  *  选中把 token 替换为 @相对路径。含空白的路径剔除——claude 的提及解析在空白处截断,
  *  后半截会变成正文(与 promptWithAttachments 的 mention 门槛同一条实测结论)。 */
 export function useAtFileCompletion({ cwd, prompt, setPrompt, promptInputRef, scope = NO_SESSION_SCOPE }: {
@@ -39,47 +38,24 @@ export function useAtFileCompletion({ cwd, prompt, setPrompt, promptInputRef, sc
   const [atQuery, setAtQuery] = useSessionState<string | null>(scope, null);
   const [atFiles, setAtFiles] = useSessionState<string[]>(scope, () => []);
   const [atIndex, setAtIndex] = useState(0);
-  const atSeqRef = useRef(0);
   const atActive = atFiles.length ? Math.min(atIndex, atFiles.length - 1) : -1;
   useEffect(() => {
-    if (atQuery === null || !cwd) { setAtFiles([]); return; }
-    const seq = ++atSeqRef.current;
-    // 两种模式:
-    // - 目录浏览:`@` 一打出立即列 cwd 顶层(Claude Code 惯例——不是打满 2 个字符才有
-    //   反应);token 含 `/` 时列对应子目录,末段做前缀过滤。目录带 `/` 后缀,可下钻。
-    // - 全局模糊:纯文件名片段(≥2 字符、不含 `/`)走 search_project_files 的名称命中,
-    //   跨目录直达(后端对 <2 字节直接回空,单字符噪声太大)。
-    const slash = atQuery.lastIndexOf("/");
-    const dirPart = slash >= 0 ? atQuery.slice(0, slash) : "";
-    const leaf = slash >= 0 ? atQuery.slice(slash + 1) : atQuery;
-    const browse = slash >= 0 || leaf.length < 2;
+    setAtFiles([]);
+    if (atQuery === null || !cwd) return;
+    let cancelled = false;
+    // 桌面和手机都只列名字。清空 token 时也要作废在途结果，避免菜单自己重新弹出。
+    const browse = atQuery.includes("/") || atQuery.length < 2;
     const timer = window.setTimeout(() => {
-      const apply = (list: string[]) => {
-        if (atSeqRef.current !== seq) return;
-        setAtFiles(list.slice(0, 8));
+      fileMentionCandidates(cwd, atQuery).then((files) => {
+        if (cancelled) return;
+        setAtFiles(files);
         setAtIndex(0);
-      };
-      // 远程:list_dir_entries / search_project_files 是 /rpc 拒绝项(前者能列任意目录,
-      // 后者带回文件内容)。手机走只回名字的 file_mention_candidates,浏览/搜索的分法在后端
-      // 按同一规则做(2026-11-04 用户决定放行)。
-      if (remoteUi()) {
-        fileMentionCandidates(cwd, atQuery).then(apply).catch(() => {});
-      } else if (browse) {
-        listDirEntries(cwd, dirPart)
-          .then((entries) => apply(entries
-            .filter((entry) => !/\s/.test(entry.relPath)
-              && (leaf === "" || entry.name.toLowerCase().startsWith(leaf.toLowerCase())))
-            .map((entry) => entry.relPath + (entry.isDir ? "/" : ""))))
-          .catch(() => {});
-      } else {
-        searchProjectFiles(cwd, atQuery)
-          .then((result) => apply(result.files
-            .filter((file) => !file.isDir && file.nameMatch && !/\s/.test(file.relPath))
-            .map((file) => file.relPath)))
-          .catch(() => {});
-      }
+      }).catch(() => {});
     }, browse ? 80 : 200);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps -- 会话级状态（sessionScope 的 useSessionState / useSessionRef）的 setter 与 ref 引用稳定，依赖同原来
   }, [atQuery, cwd]);
   // 输入框清空(发送成功/切会话)时收起补全。
@@ -134,7 +110,7 @@ export function slashArgCommand<C extends { name: string }>(commands: C[] | unde
 /** "/xx" 且尚未输入空格时给补全候选；带上参数后收成一行参数提示（slashArgHint）。
  *  键盘交互：默认高亮第一项，↑↓ 移动，Enter/Tab 选中写入（不是发送），Esc 收起本次
  *  （dismissed 期间不再弹出，继续输入即恢复）。高亮随每次输入重置回第一项。 */
-export function useSlashCompletion<C extends { name: string }>(
+export function useSlashCompletion<C extends { name: string; kind?: string | null }>(
   prompt: string,
   commands: C[] | undefined,
   /** 换一种匹配（对话界面会话按名字和说明搜、分组限条数）。拿到的是 `/xx` 这段输入，已排除带空格的。 */
@@ -146,11 +122,17 @@ export function useSlashCompletion<C extends { name: string }>(
   const [slashDismissed, setSlashDismissed] = useSessionState(scope, false);
   const slashMenuRef = useRef<HTMLDivElement>(null);
   const triggered = (prompt.charAt(0) === "/" || prompt.charAt(0) === "$") && !/\s/.test(prompt);
+  const matched = !slashDismissed && match && triggered ? match(prompt) : [];
+  const skillFirst = matched.some((command) => command.name === prompt && command.kind === "skill");
   const slashMatches = slashDismissed
     ? []
     : match
       // 换了匹配的（对话界面会话）保留和输入完全相同的那条并排在最前，回车直接发它。
-      ? triggered ? match(prompt).sort((a, b) => Number(b.name === prompt) - Number(a.name === prompt)) : []
+      ? triggered ? matched.sort((left, right) => {
+        const exact = Number(right.name === prompt) - Number(left.name === prompt);
+        if (exact) return exact;
+        return (Number(left.kind === "skill") - Number(right.kind === "skill")) * (skillFirst ? -1 : 1);
+      }) : []
       : slashMatchesFor(commands, prompt);
   const slashArgHint = slashDismissed ? null : slashArgCommand(commands, prompt);
   // 候选变少时高亮可能越界（如退格删字后），钳回最后一项；无候选时无高亮。

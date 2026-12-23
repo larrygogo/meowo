@@ -75,6 +75,12 @@ pub(crate) struct Assembler {
     settled_set: HashSet<String>,
 }
 
+/// 开始和完成复用同一条日志。开始时只更新运行条，避免提前画出「上下文已压缩」。
+pub(crate) fn compaction_status(done: bool) -> JournalBody {
+    let presentation = if done { "compaction" } else { "compacting" };
+    JournalBody::Status { text: String::new(), label: None, presentation: presentation.into() }
+}
+
 /// 快照是否处在进行中（回合结束时要收尾的）。
 fn running(body: &JournalBody) -> bool {
     match body {
@@ -158,9 +164,19 @@ impl Assembler {
             }
             TimelineEvent::TurnEnd { turn, at, state, open_tools, divider } => self.end_turn(turn, at, state, open_tools, divider, &mut out),
             TimelineEvent::Item { id, body, close } => {
-                let body = *body;
+                let mut body = *body;
                 if self.is_settled(&id) {
                     return out;
+                }
+                if let JournalBody::ToolCall { name, tool_kind, detail, title, input, output, .. } = &mut body {
+                    meowo_agent::tool_semantics::canonicalize_tool_call(
+                        name,
+                        tool_kind,
+                        title,
+                        detail,
+                        input.as_deref(),
+                        output.as_deref(),
+                    );
                 }
                 // 工具、改动打断没名字的文字流（之后的文字另起一行）；状态行（重试、出错）不打断。
                 if matches!(body, JournalBody::ToolCall { .. } | JournalBody::Diff { .. }) {
@@ -168,9 +184,17 @@ impl Assembler {
                 }
                 if close {
                     self.open.remove(&id);
+                    if self.texts.remove(&id).is_some() {
+                        self.text_order.retain(|t| t != &id);
+                    }
                     self.remember_settled(id.clone());
                 } else if running(&body) {
-                    self.open.insert(id.clone(), body.clone());
+                    if let (JournalBody::Message { role, text, .. }, Some(slot)) = (&body, self.texts.get_mut(&id)) {
+                        // 流式缓冲已建立时同步更新它，不另写一份进 self.open，避免两处状态分叉。
+                        *slot = (*role, text.clone());
+                    } else {
+                        self.open.insert(id.clone(), body.clone());
+                    }
                 } else {
                     self.open.remove(&id);
                 }
@@ -183,13 +207,24 @@ impl Assembler {
                 }
                 let streamed = self.texts.remove(&id);
                 self.text_order.retain(|t| t != &id);
+                // OpenCode 可能先经 Item(Running) 写入初始片段，随后直接或经 delta 再 TextClose；
+                // 必须同时移出 self.open，否则 TurnEnd 会把旧的 Running 快照再写一遍覆盖终态。
+                let open_text = match self.open.remove(&id) {
+                    Some(JournalBody::Message { role: r, text: t, .. }) => Some((r, t)),
+                    Some(other) => {
+                        self.open.insert(id.clone(), other);
+                        None
+                    }
+                    None => None,
+                };
                 if self.anon.as_ref().is_some_and(|(_, a)| a == &id) {
                     self.anon = None;
                 }
-                let (role, full) = match (text, streamed) {
-                    (Some(text), _) => (role, text),
-                    (None, Some((r, t))) => (r, t),
-                    (None, None) => (role, String::new()),
+                let (role, full) = match (text, streamed, open_text) {
+                    (Some(text), _, _) => (role, text),
+                    (None, Some((r, t)), _) => (r, t),
+                    (None, None, Some((r, t))) => (r, t),
+                    (None, None, None) => (role, String::new()),
                 };
                 self.remember_settled(id.clone());
                 // 文字为空也写：之前写过的进行中条目靠这一条才变成已完成（界面不显示空文字）。
@@ -240,7 +275,17 @@ impl Assembler {
         };
         let entry = self.texts.entry(id.clone()).or_insert_with(|| {
             self.text_order.push(id.clone());
-            (role, String::new())
+            // OpenCode 的 message.part.updated 可能先以 Item(Running) 写入开头片段，随后再推
+            // message.part.delta；把已有正文迁进流式缓冲并移出 self.open，既不丢前文也不在 TurnEnd 重复收尾。
+            let seed = match self.open.remove(&id) {
+                Some(JournalBody::Message { text: prev, .. }) => prev,
+                Some(other) => {
+                    self.open.insert(id.clone(), other);
+                    String::new()
+                }
+                None => String::new(),
+            };
+            (role, seed)
         });
         entry.1.push_str(text);
         let body = JournalBody::Message { role: entry.0, text: entry.1.clone(), state: Some(JournalItemState::Running) };
@@ -256,6 +301,9 @@ impl Assembler {
         }
         self.texts.clear();
         for (id, body) in std::mem::take(&mut self.open) {
+            if self.is_settled(&id) {
+                continue;
+            }
             out.push(self.out(id.clone(), settle_body(body, open_tools)));
             self.remember_settled(id);
         }
@@ -275,6 +323,12 @@ impl Assembler {
         self.turn = None;
         self.turn_started = None;
         self.anon = None;
+    }
+
+    pub(crate) fn reopen_subagent(&mut self, id: &str) {
+        if self.settled_set.remove(id) {
+            self.settled.retain(|key| key != id);
+        }
     }
 
     fn remember_settled(&mut self, id: String) {
@@ -399,5 +453,168 @@ mod tests {
         assert_eq!(a.apply(TimelineEvent::Item { id: "e".into(), body: Box::new(row("1")), close: false }).len(), 1);
         assert_eq!(a.apply(TimelineEvent::Item { id: "e".into(), body: Box::new(row("2")), close: false }).len(), 1, "同一行可以再写");
         assert!(a.is_idle());
+    }
+
+    #[test]
+    fn running_message_then_delta_and_close_never_rewritten_at_turn_end() {
+        let mut a = Assembler::new("oc");
+        a.apply(TimelineEvent::TurnOpen { turn: "t1".into(), at: 1 });
+        let init = a.apply(TimelineEvent::Item {
+            id: "oc:msg:p1".into(),
+            body: Box::new(JournalBody::Message {
+                role: JournalRole::Assistant,
+                text: "Hello".into(),
+                state: Some(JournalItemState::Running),
+            }),
+            close: false,
+        });
+        assert_eq!(text(&init[0]), "Hello");
+
+        // 增量必须续在已有初始文本后面，不能抹掉 "Hello"。
+        let delta = a.apply(TimelineEvent::TextDelta {
+            item: TextItem::Named("oc:msg:p1".into()),
+            role: JournalRole::Assistant,
+            text: " world".into(),
+        });
+        assert_eq!(text(&delta[0]), "Hello world");
+
+        let closed = a.apply(TimelineEvent::TextClose {
+            id: "oc:msg:p1".into(),
+            role: JournalRole::Assistant,
+            text: Some("Hello world".into()),
+        });
+        assert_eq!(text(&closed[0]), "Hello world");
+
+        // TurnEnd 不得再吐出一条旧的 "Hello" 快照覆盖已完成的回复。
+        let end = a.apply(TimelineEvent::TurnEnd {
+            turn: None,
+            at: 2,
+            state: JournalTurnState::Completed,
+            open_tools: JournalToolState::Completed,
+            divider: false,
+        });
+        assert!(
+            !end.iter().any(|o| matches!(o.body, JournalBody::Message { .. })),
+            "已 TextClose 的消息不应在 TurnEnd 被重写: {end:?}"
+        );
+        assert!(a.is_idle());
+    }
+
+    #[test]
+    fn running_message_closed_directly_without_delta_is_not_rewritten_at_turn_end() {
+        let mut a = Assembler::new("oc");
+        a.apply(TimelineEvent::TurnOpen { turn: "t1".into(), at: 1 });
+        a.apply(TimelineEvent::Item {
+            id: "oc:think:r1".into(),
+            body: Box::new(JournalBody::Message {
+                role: JournalRole::Reasoning,
+                text: "先想想".into(),
+                state: Some(JournalItemState::Running),
+            }),
+            close: false,
+        });
+        let closed = a.apply(TimelineEvent::TextClose {
+            id: "oc:think:r1".into(),
+            role: JournalRole::Reasoning,
+            text: Some("先想想，再动手".into()),
+        });
+        assert_eq!(text(&closed[0]), "先想想，再动手");
+
+        let end = a.apply(TimelineEvent::TurnEnd {
+            turn: None,
+            at: 2,
+            state: JournalTurnState::Completed,
+            open_tools: JournalToolState::Completed,
+            divider: false,
+        });
+        assert!(
+            !end.iter().any(|o| matches!(o.body, JournalBody::Message { .. })),
+            "直接 TextClose 的思考条目不应在 TurnEnd 被旧快照覆盖: {end:?}"
+        );
+        assert!(a.is_idle());
+    }
+
+    /// 跨管线矩阵测试：不论哪个对话管线（OpenCode / KAP / ACP）经 Assembler 写入工具调用，
+    /// Meowo 8 种卡片工具名、发图（ToolKind::Image + ToolDetail::Image）以及各家提问工具（ToolKind::Ask +
+    /// ToolDetail::Ask）都由公共层统一规整，不再因管线漏写逻辑而退化。
+    #[test]
+    fn cross_pipeline_matrix_canonicalizes_meowo_cards_and_ask_tools() {
+        use meowo_protocol::ipc::{AskAnswerPair, ToolDetail, ToolKind};
+        use super::super::acp_dialect;
+        use super::super::acp_journal::AcpJournal;
+        use super::super::kap::journal::KimiJournal;
+        use super::super::opencode::journal::OpencodeJournal;
+        use serde_json::json;
+
+        // 1. OpenCode 原生 SSE 管线：meowo_* 8 种卡片 + question
+        let mut oc = OpencodeJournal::new();
+        oc.on_event(&json!({"type": "session.status", "properties": {"status": {"type": "busy"}}}), 1);
+        for short in meowo_agent::images::IMAGE_TOOLS {
+            let raw_name = format!("meowo_{short}");
+            let input = if *short == "send_image" {
+                json!({"source": "C:/oc.png", "caption": "OC图"})
+            } else {
+                json!({"x": 1})
+            };
+            let (outs, _, _) = oc.on_event(&json!({
+                "type": "message.part.updated",
+                "properties": {"part": {"id": format!("p_{short}"), "messageID": "m1", "type": "tool", "callID": short, "tool": raw_name, "state": {"status": "completed", "input": input, "output": "ok"}}}
+            }), 2);
+            let want_name = format!("mcp__meowo__{short}");
+            assert!(matches!(&outs[0].body, JournalBody::ToolCall { name, .. } if name == &want_name), "opencode {short}: {outs:?}");
+            if *short == "send_image" {
+                assert!(matches!(&outs[0].body, JournalBody::ToolCall { tool_kind: ToolKind::Image, detail: Some(ToolDetail::Image { source, .. }), .. } if source == "C:/oc.png"));
+            }
+        }
+        let (oc_ask, _, _) = oc.on_event(&json!({
+            "type": "message.part.updated",
+            "properties": {"part": {"id": "p_ask", "messageID": "m1", "type": "tool", "callID": "ask1", "tool": "question", "state": {"status": "completed", "input": {"questions": [{"question": "继续吗？"}]}, "output": r#"{"0":"继续"}"#}}}
+        }), 3);
+        assert!(matches!(
+            &oc_ask[0].body,
+            JournalBody::ToolCall { tool_kind: ToolKind::Ask, detail: Some(ToolDetail::Ask { questions, answers: Some(answers) }), .. }
+            if questions == &["继续吗？"] && answers == &[AskAnswerPair { question: "继续吗？".into(), answer: "继续".into() }]
+        ), "opencode ask: {oc_ask:?}");
+
+        // 2. Kimi KAP 管线：裸名 send_image
+        let mut kap = KimiJournal::new();
+        let _ = kap.on_frame(&json!({"type": "turn.started", "turn": {"turn_id": "t1", "status": "running"}}), 9);
+        let (kap_img, _) = kap.on_frame(&json!({
+            "type": "item.started",
+            "item": {"type": "tool_call", "item_id": "k1", "name": "send_image", "status": "running", "input": {"source": "C:/kap.png", "caption": "KAP图"}}
+        }), 10);
+        assert!(matches!(
+            &kap_img.last().unwrap().body,
+            JournalBody::ToolCall { name, tool_kind: ToolKind::Image, detail: Some(ToolDetail::Image { source, .. }), .. }
+            if name == "mcp__meowo__send_image" && source == "C:/kap.png"
+        ), "kap send_image: {kap_img:?}");
+
+        // 3. 通用 ACP（Qwen / Antigravity）管线：ask_user_question / ask_question 均归 Ask 且带结构化问答。
+        for (dialect, tool_name, use_meta) in [
+            (meowo_agent::acp::AcpDialect::Generic, "ask_user_question", true),
+            (meowo_agent::acp::AcpDialect::Antigravity, "ask_question", false),
+        ] {
+            let mut acp = AcpJournal::new(acp_dialect::of(dialect));
+            acp.begin_prompt("问我", 1);
+            let mut update = json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "a1",
+                "kind": "other",
+                "status": "completed",
+                "rawInput": {"questions": [{"question": "选哪项？"}]},
+                "content": [{"type": "content", "content": {"type": "text", "text": r#"{"0":"选项一"}"#}}]
+            });
+            if use_meta {
+                update["_meta"] = json!({"toolName": tool_name});
+            } else {
+                update["name"] = json!(tool_name);
+            }
+            let outs = acp.on_update(&json!({"update": update}), 2);
+            assert!(matches!(
+                &outs[0].body,
+                JournalBody::ToolCall { tool_kind: ToolKind::Ask, detail: Some(ToolDetail::Ask { questions, answers: Some(answers) }), .. }
+                if questions == &["选哪项？"] && answers == &[AskAnswerPair { question: "选哪项？".into(), answer: "选项一".into() }]
+            ), "acp {tool_name}: {outs:?}");
+        }
     }
 }

@@ -3,13 +3,14 @@
 // 后端把页面存成快照（chat_views.rs），回执最后一行 `[View: {JSON}]` 是标题、指纹、大小、可选高度。
 // 页面从独立的源出（桌面 meowo-view 协议、手机 /view/ 路由），iframe 只给 allow-scripts：页面碰不到
 // Meowo 的 DOM、存储和接口。宿主和页面只走 postMessage，消息名用 MCP Apps 的子集：
-//   页面 → 宿主：ui/notifications/size-changed（高度）、ui/message（放进输入框，不替用户发）、
+//   页面 → 宿主：ui/notifications/initialized（滚动通道）、ui/notifications/size-changed（高度）、ui/message（放进输入框，不替用户发）、
 //               ui/open-link（打开链接）、meowo/view-missing（快照已被回收）
 //   宿主 → 页面：ui/notifications/host-context-changed（主题）
 // 只认来自本卡 iframe 的消息（event.source 比对），字段逐个校验。
-import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { viewSrc } from "../../assetSrc";
+import { directMode, directStatus, directViewHtml, subscribeDirect } from "../../direct/client";
 import { Icon } from "../../icons/Icon";
 import { icClose, icRefresh } from "../../icons/glyphs";
 import { icCollapse, icExpand } from "../../icons/glyphs.chat";
@@ -19,9 +20,10 @@ import { pushEscLayer } from "../../escLayers";
 import { remoteUi } from "../../remoteMode";
 import { ChatActionsContext } from "./chatActions";
 import { ImageFailure } from "./ChatImage";
-import { openInPanel } from "./panelLinks";
+import { openInPanel, safeLink } from "./panelLinks";
 import { openPhonePreview } from "./phonePreview";
 import { useToolRunState } from "./toolState";
+import { RELEASE_FOLLOW_EVENT } from "./useStickToBottom";
 import type { ToolCall, ToolOutcome } from "./toolSteps";
 
 export type ViewReceipt = { title: string; id: string; bytes: number; height: number | null };
@@ -72,18 +74,6 @@ function asMessage(data: unknown): Message | null {
   return { method: record.method, params };
 }
 
-/** 只认 http(s) 绝对地址，返回规范化后的写法；其余（javascript:、file:、相对地址）一律不认。 */
-function safeLink(href: string): string | null {
-  try {
-    const url = new URL(href);
-    // 带账号密码的地址（https://github.com@evil.example/）专门用来骗眼睛，不认。
-    if (url.username || url.password) return null;
-    return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
-  } catch {
-    return null;
-  }
-}
-
 /** 页面里 http(s) 链接：本机地址桌面进右侧面板、手机走预览代理，其余交给系统浏览器（与正文链接同一套）。
  *  只在用户点了卡片上的「打开」时调用（用户手势里，手机浏览器不会拦新页面）。 */
 function openFromView(href: string, opening: string) {
@@ -127,9 +117,42 @@ export function ViewFrame({ id, title, fixedHeight, maxHeight, onMissing, onEsca
   const theme = useDocumentTheme();
   const actions = useContext(ChatActionsContext);
   const frame = useRef<HTMLIFrameElement>(null);
+  const [scrollPort, setScrollPort] = useState<MessagePort | null>(null);
   const [reported, setReported] = useState<number | null>(null);
   // 地址只按首次的主题定：之后换主题发消息过去，不重载页面（重载会丢掉用户在页面里点出来的状态）。
-  const [src] = useState(() => viewSrc(id, theme));
+  const [src] = useState(() => (directMode ? null : viewSrc(id, theme)));
+  const [directDoc, setDirectDoc] = useState<{ html: string | null; failed: boolean }>({ html: null, failed: false });
+  const [directAttempt, setDirectAttempt] = useState(0);
+  const initialTheme = useRef(theme);
+  initialTheme.current = theme;
+  useEffect(() => {
+    if (!directMode) return;
+    let active = true;
+    const controller = new AbortController();
+    setDirectDoc(prev => (prev.html ? prev : { html: null, failed: false }));
+    void directViewHtml(id, initialTheme.current, controller.signal)
+      .then(html => {
+        if (active) setDirectDoc({ html, failed: false });
+      })
+      .catch(() => {
+        if (active && !controller.signal.aborted) setDirectDoc({ html: null, failed: true });
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [id, directAttempt]);
+  // 直连失败（如碰上断线重连）后，连接恢复时自动重试拉取视图 HTML。
+  useEffect(() => {
+    if (!directMode || !directDoc.failed) return;
+    if (directStatus() === "connected") {
+      setDirectAttempt(n => n + 1);
+      return;
+    }
+    return subscribeDirect(() => {
+      if (directStatus() === "connected") setDirectAttempt(n => n + 1);
+    });
+  }, [directDoc.failed]);
   const fillPrompt = actions?.fillPrompt;
   const missing = useRef(onMissing);
   missing.current = onMissing;
@@ -140,12 +163,18 @@ export function ViewFrame({ id, title, fixedHeight, maxHeight, onMissing, onEsca
   escape.current = onEscape;
   const link = useRef(onLink);
   link.current = onLink;
-  useEffect(() => {
+  // 桥在页面脚本之前交出端口，可能早于首帧绘制。只认第一次，页面后发的普通消息不能滚动对话。
+  useLayoutEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (!frame.current || event.source !== frame.current.contentWindow) return;
       const message = asMessage(event.data);
       if (!message) return;
       switch (message.method) {
+        case "ui/notifications/initialized": {
+          const port = event.ports[0];
+          if (interactive && port) setScrollPort((current) => current ?? port);
+          break;
+        }
         case "ui/notifications/size-changed": {
           const height = Number(message.params.height);
           if (Number.isFinite(height) && height > 0) setReported(Math.ceil(height));
@@ -189,19 +218,57 @@ export function ViewFrame({ id, title, fixedHeight, maxHeight, onMissing, onEsca
     return () => window.removeEventListener("message", onMessage);
   }, [fillPrompt, interactive]);
 
+  useEffect(() => () => scrollPort?.close(), [scrollPort]);
+  useLayoutEffect(() => {
+    if (!scrollPort) return;
+    const chat = !fill && interactive ? frame.current?.closest<HTMLElement>(".chat-scroll") : null;
+    scrollPort.postMessage(!!chat);
+    if (!chat) return;
+    // 起手就在边缘时浏览器可能已把整次滑动交给对话。位置一旦由别处改变，就不再补滚，避免走两倍。
+    let expected: number | null = null;
+    scrollPort.onmessage = ({ data }: MessageEvent<unknown>) => {
+      if (data === "start") {
+        expected = chat.scrollTop;
+        return;
+      }
+      if (data === "end" || chat.scrollTop !== expected) {
+        expected = null;
+        return;
+      }
+      if (typeof data !== "number" || !Number.isFinite(data) || !data || Math.abs(data) > chat.clientHeight) return;
+      if (data < 0 && chat.scrollTop > 0) chat.dispatchEvent(new Event(RELEASE_FOLLOW_EVENT));
+      chat.scrollBy({ top: data, behavior: "instant" });
+      expected = chat.scrollTop;
+    };
+    return () => { scrollPort.onmessage = null; };
+  }, [scrollPort, fill, interactive]);
+
   // 主题变了告诉页面（桥把它写到 <html data-theme> 与 color-scheme 上）。
   useEffect(() => {
     frame.current?.contentWindow?.postMessage({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { theme } }, "*");
   }, [theme]);
 
-  if (!src) return null;
+  if (!directMode && !src) return null;
   const natural = reported ?? INITIAL_HEIGHT;
   const height = fixedHeight ?? Math.max(MIN_HEIGHT, maxHeight ? Math.min(natural, maxHeight) : natural);
+  if (directMode && directDoc.html === null) {
+    return (
+      <div
+        className={className}
+        style={{ height: fill ? "100%" : height, display: "flex", alignItems: "center", justifyContent: "center" }}
+      >
+        {directDoc.failed
+          ? <button type="button" className="chat-view-btn" onClick={() => setDirectAttempt(n => n + 1)}>{t.chat.viewReload}</button>
+          : <span className="chat-model-spinner" aria-hidden="true" />}
+      </div>
+    );
+  }
   return (
     <iframe
       ref={frame}
       className={className}
-      src={src}
+      src={directMode ? undefined : src ?? undefined}
+      srcDoc={directMode ? directDoc.html ?? undefined : undefined}
       title={title}
       // 只给脚本：不给 allow-same-origin（否则页面与 Meowo 同源级别可触达接口）、不给弹窗 / 顶层跳转 / 表单。
       sandbox="allow-scripts"
@@ -209,6 +276,11 @@ export function ViewFrame({ id, title, fixedHeight, maxHeight, onMissing, onEsca
       loading="lazy"
       tabIndex={interactive ? undefined : -1}
       aria-hidden={interactive ? undefined : true}
+      onLoad={() => {
+        if (directMode) {
+          frame.current?.contentWindow?.postMessage({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { theme } }, "*");
+        }
+      }}
       // 页面的 prefers-color-scheme 跟着 iframe 元素的 color-scheme 走。
       style={{ height: fill ? "100%" : height, colorScheme: theme, pointerEvents: interactive ? undefined : "none" }}
     />
@@ -339,7 +411,7 @@ export function ViewCard({ view }: { view: ViewReceipt }) {
         </div>
         <div className="chat-view-body">
           {ask.url && <LinkAsk url={ask.url} onOpen={() => ask.settle(ask.url, true)} onDismiss={() => ask.settle(ask.url, false)} />}
-          <ViewFrame key={reload} id={view.id} title={view.title} className="chat-view-frame"
+          <ViewFrame key={reload} id={view.id} title={view.title} className="chat-view-frame" fill={zoomed}
             fixedHeight={zoomed ? null : view.height} maxHeight={zoomed ? undefined : maxHeight}
             onMissing={() => setMissing(true)} onEscape={zoomed ? close : undefined} onLink={ask.request} />
         </div>

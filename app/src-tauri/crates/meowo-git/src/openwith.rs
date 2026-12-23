@@ -55,6 +55,28 @@ impl Drop for ComGuard {
     }
 }
 
+/// 对话链接要能判断系统是否接受了打开请求。只启动 explorer 无法区分缺少文件关联和打开成功。
+pub(crate) fn try_default(path: &Path) -> bool {
+    use windows::core::{w, HSTRING};
+    use windows::Win32::UI::Shell::{
+        ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let _com = ComGuard::new();
+    let file = HSTRING::from(path.as_os_str());
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
+        lpVerb: w!("open"),
+        lpFile: PCWSTR(file.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // file 在调用期间有效。阻塞线程没有消息泵，等待 Shell 接手即可，无需等待查看器退出。
+    unsafe { ShellExecuteExW(&mut info).is_ok() }
+}
+
 /// 小写点前缀扩展名（".rs"）；无扩展名/点文件返回空串（无从枚举关联）。
 fn ext_key(path: &Path) -> String {
     path.extension()

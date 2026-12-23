@@ -8,6 +8,7 @@ import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react
 import { chatUi } from "../test/agents";
 import type { QueuedPromptDto, TerminalScreenFrameDto } from "../api";
 import { outgoingStore } from "./chat/outgoingPrompts";
+import { resetPathLinks } from "./pathLinks";
 
 const invoke = vi.hoisted(() => vi.fn());
 const openDialog = vi.hoisted(() => vi.fn());
@@ -68,6 +69,7 @@ export function respondWithHistory(history: unknown, approval: unknown = null) {
     // 增量语义必须模拟：组件把每次轮询返回的 items **追加**进 transcript，真实后端
     // 只回 offset 之后的新事件。无视 offset 每轮都回整批，慢机上测试跨过 650ms
     // 轮询间隔时同一批会被追加两遍——Windows CI 上「找到多个元素」的抖动即源于此。
+    if (command === "browser_pane_open") return Promise.resolve({ id: 1, url: args?.url, title: "" });
     if (command === "get_chat_history") {
       // connected 是 DTO 必填字段(存活校正的数据源):老夹具没写它时补 true,
       // 避免 mock 形状与真实后端分叉、被 `?? false` 静默降级成离线语义。
@@ -189,6 +191,8 @@ export function stubEarlierObserver(): { revealEarlier: () => void } {
 
 afterEach(() => {
   cleanup();
+  // 正文里的路径会延迟合批查询，必须在撤掉 IPC 模拟前清掉计时器。
+  resetPathLinks();
   vi.unstubAllGlobals();
   promptQueues.clear();
   invoke.mockReset();

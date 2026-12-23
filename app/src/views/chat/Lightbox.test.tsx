@@ -27,6 +27,19 @@ const fire = (target: Element, type: string, id: number, x: number, y: number, t
 };
 
 describe("灯箱与窗口顶栏", () => {
+  it("鼠标在图片上按下时由图片捕获指针，浏览器不会把双击的第一下派给空白背景", () => {
+    const close = vi.fn();
+    render(<Lightbox items={one} onClose={close} />);
+    let captured: Element | null = null;
+    for (const el of [img(), stage()]) Object.defineProperty(el, "setPointerCapture", { value: () => { captured = el; } });
+    fire(img(), "pointerdown", 1, 20, 20, 1000, "mouse");
+    fire(img(), "pointerup", 1, 20, 20, 1010, "mouse");
+    fireEvent.click(captured ?? img());
+    expect(close).not.toHaveBeenCalled();
+    fireEvent.doubleClick(img());
+    expect(scaleOf()).toBeGreaterThan(1);
+  });
+
   it("有窗口顶栏（Windows/Linux）时从顶栏下沿开始，工具栏不压在最小化/最大化/关闭上", () => {
     const bar = document.createElement("header");
     bar.className = "chat-topbar";
@@ -184,6 +197,9 @@ describe("灯箱触屏手势", () => {
     fire(img(), "pointerdown", 2, 50, 50, 1200);
     fire(img(), "pointerup", 2, 50, 50, 1200);
     expect(scaleOf()).toBe(2.5);
+    // Android Chromium 在两个触屏 pointerup 后还会合成一次 dblclick。
+    fireEvent.doubleClick(img());
+    expect(scaleOf()).toBe(2.5);
     fire(img(), "pointerdown", 3, 50, 50, 2000);
     fire(img(), "pointerup", 3, 50, 50, 2000);
     fire(img(), "pointerdown", 4, 50, 50, 2100);
@@ -195,8 +211,8 @@ describe("灯箱触屏手势", () => {
   it("轻点一下切换界面显隐（等一拍确认不是双击）", () => {
     vi.useFakeTimers();
     render(<Lightbox items={one} onClose={() => {}} />);
-    fire(img(), "pointerdown", 1, 50, 50, 1000);
-    fire(img(), "pointerup", 1, 50, 50, 1000);
+    fire(img(), "pointerdown", 1, 50, 50, 150);
+    fire(img(), "pointerup", 1, 50, 50, 150);
     expect(document.querySelector(".chat-lightbox")!.getAttribute("data-chrome")).toBeNull();
     act(() => { vi.advanceTimersByTime(320); });
     expect(document.querySelector(".chat-lightbox")!.getAttribute("data-chrome")).toBe("hidden");

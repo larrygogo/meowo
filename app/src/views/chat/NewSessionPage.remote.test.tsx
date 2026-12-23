@@ -17,6 +17,7 @@ import { descriptors } from "../../test/agents";
 import { zh } from "../../i18n/zh";
 
 beforeEach(() => {
+  localStorage.removeItem("meowo-last-agent");
   localStorage.removeItem("meowo-new-session-draft");
   (globalThis as Record<string, unknown>).__MEOWO_REMOTE__ = true;
   Object.values(api).forEach((m) => m.mockReset());
@@ -34,14 +35,19 @@ beforeEach(() => {
 afterEach(() => { cleanup(); delete (globalThis as Record<string, unknown>).__MEOWO_REMOTE__; });
 
 describe("手机新建会话页", () => {
-  it("API 账号的模型在手机上照旧置灰（远程不开放改账号）", async () => {
+  it("手机选取中转模型后随本次新会话提交", async () => {
+    api.newSession.mockResolvedValue(-5);
     api.getAccounts.mockResolvedValue([
       { provider: "claude", account: null, usage: null, usage_supported: false, active_is_api: true, pinned_model: "m-a", api_models: ["m-a", "m-b"], api_profile_id: "acc" },
     ]);
     render(<NewSessionPage prefill={{ cwd: "C:/work/web-app" }} onLaunched={vi.fn()} onClose={vi.fn()} />);
     const model = await screen.findByTestId("nsp-option-model");
-    await waitFor(() => expect(model.textContent).toContain("m-a"));
-    expect((model.querySelector("button") ?? model as HTMLButtonElement).hasAttribute("disabled") || (model as HTMLButtonElement).disabled).toBe(true);
+    await waitFor(() => expect(model.textContent).toContain("M A"));
+    fireEvent.click(model.querySelector("button") ?? model);
+    fireEvent.click(await screen.findByRole("menuitem", { name: /M B/ }));
+    expect(model.textContent).toContain("M B");
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(api.newSession).toHaveBeenCalledWith(expect.any(String), "claude", expect.objectContaining({ model: "m-b", relay_profile: "acc" })));
   });
 
   it("点最近项目芯片选目录，不写第一句话也能启动", async () => {
@@ -59,6 +65,26 @@ describe("手机新建会话页", () => {
     fireEvent.click(screen.getByTestId("nsp-send"));
     await waitFor(() => expect(onLaunched).toHaveBeenCalledWith(-5, "claude", "", []));
     expect(api.newSession.mock.calls[0][0]).toMatch(/billing$/);
+  });
+
+  it("触屏上回车换行不启动，Ctrl+Enter 仍启动", async () => {
+    const matchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) => ({ matches: query === "(pointer: coarse)", addEventListener() {}, removeEventListener() {} })) as never;
+    try {
+      api.newSession.mockResolvedValue(-6);
+      const onLaunched = vi.fn();
+      render(<NewSessionPage prefill={{ cwd: "C:/work/web-app" }} onLaunched={onLaunched} onClose={vi.fn()} />);
+      const input = screen.getByTestId("nsp-input");
+      expect(input.getAttribute("enterkeyhint")).toBe("enter");
+      fireEvent.change(input, { target: { value: "第一段" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(api.newSession).not.toHaveBeenCalled();
+      fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+      await waitFor(() => expect(onLaunched).toHaveBeenCalled());
+    } finally {
+      window.matchMedia = matchMedia;
+    }
   });
 
   it("最近目录多时，排在后面的从「当前目录」底部面板一下选中，不用横滑到底", async () => {

@@ -5,6 +5,8 @@
 
 pub mod bridge;
 pub mod broker;
+pub mod delegation;
+pub mod earlier;
 pub mod ipc;
 pub mod item;
 pub mod journal;

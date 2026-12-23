@@ -174,7 +174,8 @@ impl JournalStore {
         Ok(())
     }
 
-    fn row(&self, session_id: i64, item_id: &str) -> Result<JournalRow, StoreError> {
+    /// 按会话内的条目主键取一条，供分页时补回越过窗口的活动任务。
+    pub fn row(&self, session_id: i64, item_id: &str) -> Result<JournalRow, StoreError> {
         Ok(self.conn.query_row(
             "SELECT item_id, ord, seq, kind, turn_id, body, created_at, updated_at
              FROM journal_items WHERE session_id = ?1 AND item_id = ?2",
@@ -235,6 +236,17 @@ impl JournalStore {
             |r| r.get(0),
         )?;
         Ok((rows, more))
+    }
+
+    /// 显示顺序在 `before_ord`（不含）之前的全部回合行（`kind = 'turn'`），按显示顺序。
+    /// 长回合超过首屏分页时，用于补回被裁在前面页面里的回合起点（在跑状态、开始时刻，2026-12-17）。
+    pub fn turns_before(&self, session_id: i64, before_ord: i64) -> Result<Vec<JournalRow>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT item_id, ord, seq, kind, turn_id, body, created_at, updated_at
+             FROM journal_items WHERE session_id = ?1 AND kind = 'turn' AND ord < ?2 ORDER BY ord",
+        )?;
+        let rows = stmt.query_map(params![session_id, before_ord], read_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     /// 这条会话用户说的第一句（对话窗起标题时判断库里标题是不是还停在首句）。
@@ -361,6 +373,21 @@ mod tests {
         assert_eq!((ids(&from), more), (vec!["i1".into(), "i2".into(), "i3".into(), "i4".into()], true));
         // 整页正好取完：前面没有了
         assert!(!store.page(7, None, 5).unwrap().1);
+    }
+
+    #[test]
+    fn turns_before_returns_only_turn_rows_before_floor() {
+        let store = JournalStore::open_in_memory().unwrap();
+        let row = |id: &str, kind: &str, turn: &str, at: i64| JournalWrite {
+            item_id: id.into(), kind: kind.into(), turn_id: Some(turn.into()), body: "{}".into(), at,
+        };
+        store
+            .write(7, &[row("turn:t1", "turn", "t1", 1), row("u1", "message", "t1", 2), row("turn:t2", "turn", "t2", 3), row("a2", "message", "t2", 4)])
+            .unwrap();
+        let before_a2 = store.turns_before(7, 4).unwrap();
+        assert_eq!(before_a2.iter().map(|r| r.item_id.as_str()).collect::<Vec<_>>(), ["turn:t1", "turn:t2"]);
+        let before_t2 = store.turns_before(7, 3).unwrap();
+        assert_eq!(before_t2.iter().map(|r| r.item_id.as_str()).collect::<Vec<_>>(), ["turn:t1"]);
     }
 
     #[test]

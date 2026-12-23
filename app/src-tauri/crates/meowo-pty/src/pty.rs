@@ -509,10 +509,9 @@ impl ReaderFront {
         let data = if self.probe_scanner.painted() {
             raw
         } else {
-            let (cleaned, probes) = self.probe_scanner.feed(&raw);
-            for _ in 0..probes {
-                let _ = managed.input_tx.try_send(CURSOR_REPORT.to_vec());
-            }
+            let cleaned = self.probe_scanner.feed_with_reply(&raw, |reply| {
+                let _ = managed.input_tx.try_send(reply.to_vec());
+            });
             std::borrow::Cow::Owned(cleaned)
         };
         if data.is_empty() {
@@ -557,6 +556,9 @@ struct ManagedPty {
     backlog: Mutex<VecDeque<u8>>,
     /// 自 PTY 启动以来累计输出的字节位置；与 backlog 锁内更新，供快照和实时帧去重排序。
     output_end: AtomicU64,
+    /// 只有负责回收进程的线程能确认它活过了启动观察期。
+    startup_confirmed: AtomicBool,
+    resume_token: Option<String>,
     subscribers: Mutex<Vec<AttachSubscriber>>,
     /// 屏幕检测状态（终端仿真 + 防抖）。见 [`ScreenProbe`]。
     probe: ScreenProbe,
@@ -567,6 +569,8 @@ struct ManagedPty {
     /// 输出流里此刻开着的 DEC 私有模式位图（位序 = [`ModeTracker::TRACKED`] 下标），
     /// 由 reader 线程单趟维护，snapshot 无锁读取。用途见 DTO `modes` 字段注释。
     modes: AtomicU32,
+    /// 会话级附加守卫（如 Antigravity 本机网关代理），收尾时显式释放、避免被停滞的读线程长持。
+    gateway: Mutex<Option<Box<dyn host::SessionGuard>>>,
 }
 
 /// 一个在线的外部同步终端（attach 客户端）。pid 是客户端上报的自身进程号，供查重
@@ -1107,6 +1111,9 @@ fn finalize_exit(
     if managed.finalized.swap(true, Ordering::AcqRel) {
         return;
     }
+    if let Some(token) = managed.resume_token.as_deref() {
+        host().cancel_resume(token);
+    }
     // reap 本身有界（宽限 + kill 后限时收尸，见 reap_child），锁也必须有界：child 锁的
     // 持有者理论上都短持，但保证路径不赌这个——拿不到就放弃退出码，一个退出码不值得
     // 拿整个收尾陪葬（与 reap 内部的原则一脉相承）。
@@ -1176,6 +1183,9 @@ fn finalize_exit(
     // 清掉 tx → 转发线程 rx 断开并关 socket → 客户端收到 EOF 正常退出。
     if let Ok(mut subscribers) = managed.subscribers.lock() {
         subscribers.clear();
+    }
+    if let Ok(mut gateway) = managed.gateway.lock() {
+        drop(gateway.take());
     }
     // 会话结束，面板里它开的终端和浏览器一起关（用户要求）。等一会儿再判：就地重启
     // （切模型、接管换参数）也会先走这里退出，紧接着起新进程——那种不算结束，
@@ -1368,11 +1378,21 @@ use screen::*;
 mod approval;
 use approval::*;
 mod host;
-pub use host::{set_host, LaunchPlan, McpSession, PtyHost, RemoteLaunch};
+pub use host::{set_host, LaunchPlan, McpSession, PtyHost, RemoteLaunch, SessionGuard};
 
 /// 宿主能力入口（见 pty/host.rs）。宿主在 run() 第一步注册，正常不会走到未注册。
 /// 测试（本 crate 的单测、宿主经 test-support 跑的单测）不经 run()，回退到空实现；发行构建未注册
 /// 说明装配错了，直接报错，不静默降级成「没有 Lead、没有面板、不杀进程」。
+/// 按当前终端明暗返回标准 `COLORFGBG`（前景色;背景色）：浅底黑字 `0;15`，深底白字 `15;0`。
+/// 不走 OSC 11 或先于前端挂接启动的 CLI 靠它第一时间选对浅色/深色配色。
+pub(crate) fn colorfgbg(light: bool) -> &'static str {
+    if light {
+        "0;15"
+    } else {
+        "15;0"
+    }
+}
+
 pub(crate) fn host() -> &'static dyn PtyHost {
     #[cfg(any(test, feature = "test-support"))]
     {
@@ -1622,6 +1642,18 @@ impl PtyBroker {
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         command.env("FORCE_COLOR", "1");
+        command.env("COLORFGBG", colorfgbg(host().terminal_is_light(&app)));
+        // 本机网关代理（Antigravity OpenAI 网关档位还原）：必须在 env 写入 command 之后，
+        // 把 AGY_LLM_GATEWAY_URL 改写到本机监听端口；spawn 失败时随局部变量 drop 自动停掉。
+        let gateway = match host().attach_gateway(provider, env, &mut command) {
+            Ok(gateway) => gateway,
+            Err(error) => {
+                if let Some(scoped) = &issued_scoped {
+                    self.revoke_scoped_token(scoped);
+                }
+                return Err(error);
+            }
+        };
         // Lead 原生续跑（Codex）：在环境与 MCP 参数都定稿后，把配置覆盖交给每会话 app-server、
         // TUI 改以 --remote 连它；条件不满足时原样内嵌启动（见宿主 lead_native::codex_app_server，经 PtyHost::prepare_remote_launch）。
         let codex_remote = host().prepare_remote_launch(
@@ -1678,11 +1710,15 @@ impl PtyBroker {
             stop_requested_at: Mutex::new(None),
             backlog: Mutex::new(VecDeque::new()),
             output_end: AtomicU64::new(0),
+            startup_confirmed: AtomicBool::new(false),
+            resume_token: env.iter().find(|(key, _)| key == "MEOWO_RESUME")
+                .and_then(|(_, marker)| marker.split_once(':')).map(|(token, _)| token.to_owned()),
             subscribers: Mutex::new(Vec::new()),
             finalized: AtomicBool::new(false),
             probe: ScreenProbe::new(pty_size.rows, pty_size.cols, provider.to_string()),
             last_size: AtomicU32::new(pack_size(pty_size.cols, pty_size.rows)),
             modes: AtomicU32::new(0),
+            gateway: Mutex::new(gateway),
         });
         // writer 线程：唯一直接触碰 ConPTY 输入管道的地方。写失败（管道断）即退出；
         // ManagedPty 被收尾丢弃后 tx 断开，recv 出错线程随之结束。它若卡死在一次
@@ -1722,23 +1758,32 @@ impl PtyBroker {
         let waiter = managed.clone();
         let waiter_broker = self.clone();
         let waiter_app = app.clone();
+        let confirm_after = std::time::Instant::now() + std::time::Duration::from_secs(1);
         std::thread::spawn(move || {
             let mut tree_killed = false;
+            let mut startup = true;
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(200));
                 if waiter.finalized.load(Ordering::Acquire) {
                     return;
                 }
-                let exited = waiter
+                // 输出可能只是报错。先过观察期再探活，不能把上一次轮询的存活结论沿用到截止时间。
+                let confirm = startup && std::time::Instant::now() >= confirm_after;
+                let status = waiter
                     .child
                     .lock()
                     .ok()
-                    .and_then(|mut child| child.try_wait().ok())
-                    .flatten()
-                    .is_some();
-                if exited {
-                    finalize_exit(&waiter_broker, &waiter_app, &waiter, false);
-                    return;
+                    .and_then(|mut child| child.try_wait().ok());
+                match status {
+                    Some(Some(_)) => {
+                        finalize_exit(&waiter_broker, &waiter_app, &waiter, false);
+                        return;
+                    }
+                    Some(None) if confirm => {
+                        waiter.startup_confirmed.store(true, Ordering::Release);
+                        startup = false;
+                    }
+                    _ => {}
                 }
                 // 「结束会话」的升级链。stop() 只发 TerminateProcess，对卡死在 ConPTY 内核
                 // I/O 的进程它会静默无效（kill 恒返回 Ok 是谎报）——只等 try_wait 的话这里
@@ -2499,18 +2544,15 @@ impl PtyBroker {
         Some((completed.code, readable_tail(&completed.data, 240)))
     }
 
-    /// 该会话累计产出的输出字节数（仍在运行时）。读一个原子量，可用于高频轮询。
-    /// 秒退探测用它当「进程确实活起来了」的信号，好提前结束等待。
-    pub fn output_len(&self, session_id: i64) -> u64 {
-        self.sessions
-            .lock()
-            .ok()
-            .and_then(|sessions| {
-                sessions
-                    .get(&session_id)
-                    .map(|s| s.output_end.load(Ordering::Acquire))
+    /// 启动探测用。只读本次 PTY 的确认，不与 waiter 竞争回收子进程。
+    pub fn startup_confirmed(&self, session_id: i64) -> bool {
+        self.sessions.lock().is_ok_and(|sessions| {
+            sessions.get(&session_id).is_some_and(|session| {
+                session.startup_confirmed.load(Ordering::Acquire)
+                    && !session.finalized.load(Ordering::Acquire)
+                    && session.stop_requested_at.lock().is_ok_and(|at| at.is_none())
             })
-            .unwrap_or(0)
+        })
     }
 
     /// 临时 id → 真实会话 id 的绑定结果。**只读不消费**：对话窗口以 250ms 轮询它，前端

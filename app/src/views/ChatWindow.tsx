@@ -19,6 +19,7 @@ import { useJournal } from "./chatsession/useJournal";
 import { isApprovalEndedNotice } from "./chat/requestCard";
 import { useModelControls } from "./chat/useModelControls";
 import { ChatStatusBar } from "./chat/ChatStatusBar";
+import "./chat/macFloatingPanes.css";
 import { splitUserText } from "./chat/Message";
 import { parseUserText } from "./chat/localCommand";
 import { outgoingStore } from "./chat/outgoingPrompts";
@@ -39,7 +40,7 @@ import { agentDynamicModeChoices, type DynamicModeChoice } from "../api";
 import { useTypingRedirect } from "./chat/typingRedirect";
 import { pullRequestUrlsOfSteps, sessionPullRequestUrls } from "./chat/sessionPrs";
 import { liveToolActivity, runningActivityView, useCliStatusStore } from "./chat/RunningBar";
-import { currentPresetId } from "./chat/modelLabels";
+import { currentPresetId, modelDisplayLabel } from "./chat/modelLabels";
 import { requestRestarts, useSessionSettings, type TerminalAction } from "./chat/useSessionSettings";
 import { launchChoiceName, launchChoiceSub, screenShowsAny } from "./chat/modeChoices";
 import { peekSessionMeta } from "./chat/historyCache";
@@ -103,6 +104,7 @@ import { useTerminalViewTitleItems } from "../features/terminalView/titleBarItem
 import { useSessionView } from "../features/terminalView/useSessionView";
 import { useMainPages } from "./chat/useMainPages";
 import { ConversationView } from "../features/conversation/ConversationView";
+import { DelegationEditors } from "../features/delegation/DelegationEditors";
 import { ChatSidebarToggle, ChatWindowShell } from "../features/chatShell/ChatWindowShell";
 import { resolveChatPanes, useChatShellLayout, useRemoteSessionHistory } from "../features/chatShell/useChatShell";
 import { addMenuComposeItem } from "../features/composer/composeBarItems";
@@ -203,6 +205,11 @@ export function ChatWindow() {
   } = useSessionView({ sessionId, scope: sessionScope, hasTerminal: caps.terminal, cliView });
   const [sending, setSending] = useSessionState(sessionScope, false);
   const [sendError, setSendErrorText] = useSessionState(sessionScope, "");
+  useEffect(() => {
+    const warn = () => setSendErrorText(t.chat.saveDraftFailed);
+    window.addEventListener("draft-save-error", warn);
+    return () => window.removeEventListener("draft-save-error", warn);
+  }, [setSendErrorText, t]);
   // 错误条上的出路（重试 / 看终端画面，见 chat/SendErrorExits）。和错误文案一起写、一起清：
   // 任何一次 setSendError（换成别的错误、打字清空、发送前复位）都把上一条的出路作废，
   // 「重试」不会挂到不相干的下一条错误上。
@@ -429,6 +436,9 @@ export function ChatWindow() {
   // 切入设置页前快照对话滚动区与侧栏列表滚动位置，返回主界面时精确还原（display:none 会清空 scrollTop）。
   const savedChatScrollTopRef = useRef<number | null>(null);
   const savedSidebarScrollTopRef = useRef<number | null>(null);
+  // 对话页按会话保留阅读位置。ChatSessionPage 按 sessionId 重建，子会话往返不能依赖
+  // DOM 自己保存 scrollTop，因此由窗口级 ref 记录并传入每个页面实例。
+  const chatSessionScrollPositionsRef = useRef(new Map<number, number>());
   // 窗口级快捷键与它们开合的弹层（区内搜索、命令面板、快捷键速查表）：features/commands/useWindowShortcuts。
   // 两个监听必须排在下方 useTypingRedirect 之前注册（? 先被速查表拦下，不当正文）。
   const {
@@ -779,8 +789,14 @@ export function ChatWindow() {
   // 回合头署名。useMemo 保引用稳定:Transcript 是 memo 组件,每次渲染换新对象会让它白 memo。
   const agentDisplayName = currentAgentDescriptor?.display_name ?? provider ?? null;
   const transcriptAgent = useMemo<TranscriptAgent | null>(
-    () => (provider && agentDisplayName ? { provider, name: agentDisplayName, model: history?.model || null } : null),
-    [provider, agentDisplayName, history?.model],
+    () => (provider && agentDisplayName ? {
+      provider,
+      name: agentDisplayName,
+      model: modelDisplayLabel(history?.model,
+        modelCatalog.find((entry) => entry.id === history?.model)?.label
+          ?? modelPresets.find((preset) => preset.id === history?.model)?.label) || null,
+    } : null),
+    [provider, agentDisplayName, history?.model, modelCatalog, modelPresets],
   );
   const welcomeCommands = (chatUi?.slash_commands ?? []).map((command) => command.name);
   // 往输入框里插东西的入口（「+」菜单、面板「添加到对话」「交给 agent」、引用、建议回复、检查卡、起手句）见 useComposerDraft。
@@ -884,7 +900,9 @@ export function ChatWindow() {
       void cycleToMode(dimension, value, control.cycle_input, control.screen_markers ?? []);
       return true;
     },
-    modelLabel: (id) => modelCatalog.find((entry) => entry.id === id)?.label ?? id,
+    modelLabel: (id) => modelDisplayLabel(id,
+      modelCatalog.find((entry) => entry.id === id)?.label
+        ?? modelPresets.find((preset) => preset.id === id)?.label),
   });
   deferTerminalRef.current = (action, label) => sessionSettings.request({
     label,
@@ -894,7 +912,7 @@ export function ChatWindow() {
   // 识别窗口到点自灭、模式维度与权限维度、可切换的引擎、清不可达档、记住进计划之前那档：features/modelMode/useModelModeData。
   // 三个 effect 在这里按原来的先后注册。
   const modeData = useModelModeData({
-    sessionId, history, chatUi, provider, agentsForOptions, currentAgentDescriptor, permissionOption,
+    sessionId, chatPage, history, chatUi, provider, agentsForOptions, currentAgentDescriptor, permissionOption,
     menuWatchUntil: menus.menuWatchUntil, setUnreachableModes: menus.setUnreachableModes, beforePlanRef: menus.beforePlanRef,
   });
   const { switchTargets, menuWatching, modeControls, permissionDimension } = modeData;
@@ -1107,6 +1125,18 @@ export function ChatWindow() {
       },
     };
   }, [currentItem, itemsState.items, itemSessionsIndex, insertPanelPrompt, spawnChildForItem, selectSession, openDraftItem]);
+  useEffect(() => {
+    if (remoteUi() || pageCovered || sessionId <= 0) return;
+    // 快速切走时后台轮询可能看不到这次打开，前台直接确认已读。
+    const markRead = () => {
+      if (document.hasFocus() && !document.hidden) {
+        void invoke("mark_session_read", { sessionId }).catch(console.error);
+      }
+    };
+    markRead();
+    window.addEventListener("focus", markRead);
+    return () => window.removeEventListener("focus", markRead);
+  }, [sessionId, pageCovered]);
 
   // 右侧面板整块（页签状态、宽度、信息栏、快捷键、reveal、Lead、「更改」数据、面板模型）见 features/sidePanel。
   // 标题栏、命令面板、ReviewBar、停靠区、对话会话页读它的结果，<SidePanelHost> 渲染面板本身。
@@ -1296,6 +1326,7 @@ export function ChatWindow() {
   // 第一句话与交接注入）：features/send/useSendPipeline。它的 effect（补认领、注入、自动投递、回执对账、中断兜底）
   // 在这里按原来的先后注册。会弹菜单的斜杠命令改走下方的菜单编排（openTerminalMenu，按下发送那一刻才读）。
   const send = useSendPipeline({
+    uploading: composerFiles.uploading,
     scope: sessionScope, sessionId, t, history, chatUi, provider, cwd, dirGone, dirGoneOrigin, launchInfo, chatPage, chatShown, tone, toneRef, loading,
     items, itemsRef, setItemsFor, offsetRef, queueAcks, refreshRef, undoPendingRef, sending, setSending, setSendError,
     isCurrentOperation, activeSessionRef, leftBlockedRef, interactionBlockedRef, blockedMessage,
@@ -1402,6 +1433,14 @@ export function ChatWindow() {
   const modelMenu = useModelMenuOrchestration({
     t, sessionId, history, chatUi, provider, chatPage, tone, toneRef, sending, isCurrentOperation, setSendError, retryRef,
     setTerminalMonitorNeeded, sendText, terminalAttentionRef, setTerminalAttention, sessionSettings, startProviderCopy,
+    setSourceBusy: setSending,
+    saveBeforeSwitch: composer.saveBeforeSwitch,
+    refreshSource: () => {
+      void refresh();
+      void sessionLaunchSelections(sessionId).then((map) => {
+        if (isCurrentOperation()) setStoredSelections(map);
+      }).catch(() => {});
+    },
     selectModel, selectEffort, chooseTerminalOption, refs: menuRefs, menus, probe, data: modeData,
   });
   const { modelPickerItems, chatPagePickModelRef, onModelPick, cancelTerminalMenu, starredTargets } = modelMenu;
@@ -1442,7 +1481,7 @@ export function ChatWindow() {
     ...useTerminalViewTitleItems({
       terminalOn: view === "terminal",
       onToggleTerminal: chatPage || cliView ? undefined : () => { const next = view === "terminal" ? "chat" : "terminal"; rememberViewPref(next); setView(next); },
-      continueInTerminal: chatPage && chatUi?.fork ? { busy: forkingToTerminal, run: () => void forkToTerminal() } : undefined,
+      continueInTerminal: chatPage && !history?.coordinator && chatUi?.fork ? { busy: forkingToTerminal, run: () => void forkToTerminal() } : undefined,
       continueInChat: cliView && supportsChat && sessionId > 0 ? { busy: continuingInChat, run: () => void runContinueInChat() } : undefined,
     }),
     ...usePanelTitleItems({
@@ -1464,15 +1503,19 @@ export function ChatWindow() {
     }),
   ];
 
-  // 底部额度状态条全局统一：对话页、新建页、会话管理页、设置页都是同一条，内容不随当前对话变。
-  const statusBar = !remoteUi() ? (
+  // 抽屉收起或切到设置时，侧栏会隐藏。用量入口随之回到窗口底部。
+  // 固定节点引用，避免输入框每次击键都让 memo 过的侧栏重绘。
+  const usageInSidebar = isMac() && panes.dockedSidebar && !settingsOpen;
+  const statusBar = useMemo(() => !remoteUi() ? (
     <div className="chat-statusbar-wrap">
-      <ChatStatusBar />
+      <ChatStatusBar inSidebar={usageInSidebar} sessionId={sessionId} />
     </div>
-  ) : null;
+  ) : null, [usageInSidebar, sessionId]);
   const dialogMounts = <ChatWindowDialogs
     annotation={composerFiles.annotating ? {
       path: composerFiles.annotating.path,
+      label: composerFiles.annotating.label,
+      initialBoxes: composerFiles.annotating.initialBoxes,
       onDone: (result) => void composerFiles.finishAnnotation(result),
       onClose: composerFiles.closeAnnotation,
     } : null}
@@ -1485,7 +1528,9 @@ export function ChatWindow() {
     } : null}
     shortcuts={shortcutsOpen ? { onClose: () => setShortcutsOpen(false) } : null}
     modelMarket={modelMarketOpen ? {
-      items: modelPickerItems, current: history?.model ?? undefined, currentProvider: provider ?? undefined,
+      items: modelPickerItems,
+      current: modelDisplayLabel(history?.model, modelPickerItems.find((item) => item.id === history?.model)?.label) || undefined,
+      currentProvider: provider ?? undefined,
       onSelect: onModelPick, onClose: () => setModelMarketOpen(false),
     } : null}
   >
@@ -1514,6 +1559,7 @@ export function ChatWindow() {
         onPrefetch: prefetchSession,
       } : null}
       sidebar={{
+        statusBar: usageInSidebar ? statusBar : null,
         activeId: newSessionOpen ? 0 : sessionId,
         activeItemId: activeDraftItemId,
         itemsState,
@@ -1548,7 +1594,7 @@ export function ChatWindow() {
       mainRef={chatMainRef}
       mainHidden={adminOpen || !!newSessionOpen}
       panel={<SidePanelHost host={panelHost} width={shownPanelWidth} sessionPrUrls={sessionPrUrls} />}
-      statusBar={statusBar}
+      statusBar={usageInSidebar ? null : statusBar}
       dialogs={dialogMounts}
       pages={<>
       {adminOpen && (
@@ -1574,17 +1620,17 @@ export function ChatWindow() {
             }}
             // 手机是盖在列表上的整页，要有自己的关闭钮；桌面与宽屏网页靠侧栏选会话让位，不传。
             onClose={compactChrome ? closeNewSession : undefined}
-            onLaunched={(tempId, launchedProvider, message, files) => {
+            onLaunched={(tempId, launchedProvider, message, files, itemId) => {
               // 若是由某条事项发起的主线或子会话：把会话绑定到事项（临时负 id 在认领时自动迁移到真实 id）。
-              if (newSessionOpen.itemId != null) {
+              if (itemId != null) {
                 void itemLinkSession(
-                  newSessionOpen.itemId,
+                  itemId,
                   tempId,
                   newSessionOpen.itemRole ?? "main",
                   null,
                 )
                   .then(() => itemsState.refresh())
-                  .catch(() => {});
+                  .catch((error) => setSendError(formatBackendError(error, t.locale)));
               }
               // 手机：新建页那条历史原地换成对话记录，右滑从新会话直接回列表，不先「白退一步」。
               handOffToChat();
@@ -1597,7 +1643,15 @@ export function ChatWindow() {
                   const call = attachmentPaths.length > 0
                     ? sendAcpPrompt(tempId, prompt, attachmentPaths)
                     : sendAcpPrompt(tempId, prompt);
-                  void call.catch((error) => setSendError(formatBackendError(error, t.locale)));
+                  void call.catch((error) => {
+                    if (activeSessionRef.current !== tempId) {
+                      composer.restoreFailedPrompt(tempId, message, files);
+                      return;
+                    }
+                    composer.setOutgoing((current) => [message, current].filter(Boolean).join("\n\n"));
+                    setAttachments((current) => [...files.filter((file) => !current.some((kept) => kept.path === file.path)), ...current]);
+                    setSendError(formatBackendError(error, t.locale));
+                  });
                 }
                 return;
               }
@@ -1659,6 +1713,7 @@ export function ChatWindow() {
           </button>
         </div>
       )}
+      <DelegationEditors>
       <ConversationView
         chatPage={chatPage}
         chatPageProps={{
@@ -1677,14 +1732,15 @@ export function ChatWindow() {
           dirGone: dirGone && history ? <footer className="chat-compose is-dir-gone">{supersededGate ?? dirGoneGate}</footer> : null,
           superseded: dirGone ? null : supersededGate,
           onReset: (id) => resetTo(id),
+          onSelectSession: selectSession,
+          scrollPositions: chatSessionScrollPositionsRef,
           onFork: forkCurrent,
-          onForkToTerminal: () => void forkToTerminal(),
+          onForkToTerminal: history?.coordinator ? undefined : () => void forkToTerminal(),
           onResume: () => { if (provider) requestSidebarAgentFilter({ provider, name: agentDisplayName ?? provider }); focusSidebarSearch(); },
           onUsage: () => { if (provider) openAgentUsage(provider); },
           onNewSession: () => void openNewSessionWindow({ cwd: dirGone ? dirGoneOrigin : cwd, provider }).catch(() => {}),
           modelButtonRef, permissionButtonRef,
-          starred: starredTargets,
-          onModelMore: switchTargets.length > 0 ? () => setModelMarketOpen(true) : undefined,
+          starred: starredTargets, switcher: modelMenu.modelSelect.switcher,
           onPickOther: onModelPick,
           pickModelRef: chatPagePickModelRef,
           welcome: welcomeInfo,
@@ -1768,6 +1824,7 @@ export function ChatWindow() {
         terminalApproval={{ present: !!approval, timedOut: approvalTimedOut, countdown: approvalCountdown }}
         copyNotice={copyNotice}
       />
+      </DelegationEditors>
       {/* Kimi ChatDock：workbar pill + 向上弹出的面板 + composer，整体作为底部 dock。 */}
       {!chatPage && chatShown && sessionId !== 0 && (
         <div className="chat-dock">

@@ -20,11 +20,16 @@ pub mod adapter;
 pub mod claude_journal;
 pub mod codex_journal;
 pub mod timeline;
+#[cfg(test)]
+mod parity_tests;
 pub mod commands;
 pub mod options;
 pub mod failure;
 pub mod peer;
 pub mod requests;
+pub(crate) mod agy_gateway;
+mod unapplied;
+pub(crate) mod handoff_context;
 pub mod session;
 pub mod title;
 
@@ -34,6 +39,13 @@ pub(crate) const REQUEST_PREFIX: &str = "acp-";
 /// 旧日志里派子代理的工具卡（记子任务定位之前写的）：交给各家日志转换器认，各自只认自己写的条目 id 或字段格式。
 pub(crate) fn legacy_subagent_locator(item_id: &str, input: Option<&str>) -> Option<meowo_protocol::journal::SubagentLocator> {
     claude_journal::legacy_subagent_locator(item_id).or_else(|| codex_journal::legacy_subagent_locator(input))
+}
+
+/// 读旧日志也要有和新会话一样的子任务入口，不重写历史库。
+pub(crate) fn fill_legacy_subagent(item_id: &str, body: &mut meowo_protocol::journal::JournalBody) {
+    acp_journal::fill_legacy_subagent(item_id, body);
+    kap::journal::fill_delegation(item_id, body);
+    opencode::journal::fill_delegation(item_id, body);
 }
 
 /// 重新打开已结束的对话会话时沿用原会话行：复活成等待、记新进程 pid。各宿主的 `reopen` 共用。
@@ -56,7 +68,7 @@ pub(crate) fn revive_row(sid: i64, pid: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// 重新打开时原会话没存下来、新开了一个：同一行改指新的原生会话 id。
+/// 未存盘的空会话重开、跨服务商分叉后，仍沿用原会话行。
 pub(crate) fn rebind_row(sid: i64, new_id: &str) -> Result<(), String> {
     let store = crate::open_store(&crate::db_path())?;
     store.rebind_session_id(sid, new_id).map_err(|e| e.to_string())
@@ -151,18 +163,192 @@ fn opening() -> &'static std::sync::Mutex<std::collections::HashSet<i64>> {
 }
 
 /// 重新打开期间占住会话（见 [`owns_session`]），离开作用域（成功、出错、panic）时放开。
+/// 同一会话只许有一个并发 `reopen`：已占住时返回 `None`，避免同时起两个进程写坏同一会话行。
 struct Opening(i64);
 
 impl Opening {
-    fn mark(session_id: i64) -> Self {
-        opening().lock().unwrap_or_else(|e| e.into_inner()).insert(session_id);
-        Self(session_id)
+    fn try_mark(session_id: i64) -> Option<Self> {
+        let inserted = opening().lock().unwrap_or_else(|e| e.into_inner()).insert(session_id);
+        // 抢占失败时不能构造并立刻析构临时 Opening，否则会误删另一位调用者的占位。
+        if inserted { Some(Self(session_id)) } else { None }
     }
 }
 
 impl Drop for Opening {
     fn drop(&mut self) {
         opening().lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+    }
+}
+
+/// 对话宿主里挂着等人作答的审批/提问卡集合：
+/// 1. 读线程派发工作线程前先 [`Self::reserve`] 占号；取消或退出先发生时，工作线程进 [`Self::hold`]
+///    会立刻看到号已撤回，直接返回 `Pass`，不再把孤儿卡挂进无时限（`NO_DEADLINE`）审批表；
+/// 2. 取消或退出若落在工作线程刚过检查、还没进入 `broker.approvals.insert` 的窗口里，撤卡后在后台
+///    短暂重试撤卡直到工作线程离开 `hold`，彻底避免无时限卡永久挂起。
+#[derive(Default)]
+pub(crate) struct OpenRequests {
+    state: std::sync::Mutex<OpenRequestsState>,
+}
+
+#[derive(Default)]
+struct OpenRequestsState {
+    closed: bool,
+    next_id: u64,
+    entries: std::collections::HashMap<String, RequestEntry>,
+}
+
+enum RequestEntry {
+    Reserved,
+    Holding(std::sync::Arc<HoldingCard>),
+}
+
+struct HoldingCard {
+    request_id: String,
+    finished: std::sync::atomic::AtomicBool,
+}
+
+impl OpenRequests {
+    /// 读线程派发工作线程前占号；会话已关闭时返回 `None`，不再派发新卡。
+    pub(crate) fn reserve(&self, key: Option<String>) -> Option<String> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.closed {
+            return None;
+        }
+        let key = key.unwrap_or_else(|| {
+            state.next_id += 1;
+            state.next_id.to_string()
+        });
+        state.entries.insert(key.clone(), RequestEntry::Reserved);
+        Some(key)
+    }
+
+    /// 工作线程未挂卡就提前返回（如完全访问自动放行、表单无效）时释放占位。
+    pub(crate) fn release(&self, key: &str) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(state.entries.get(key), Some(RequestEntry::Reserved)) {
+            state.entries.remove(key);
+        }
+    }
+
+    /// 挂卡等人作答；占号已被撤回或会话已关闭时直接返回 `Pass`，绝不调 `run`。
+    pub(crate) fn hold(
+        &self,
+        key: &str,
+        request_id: &str,
+        run: impl FnOnce() -> meowo_protocol::broker::ApprovalDecision,
+    ) -> meowo_protocol::broker::ApprovalDecision {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let card = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.closed || !matches!(state.entries.get(key), Some(RequestEntry::Reserved)) {
+                state.entries.remove(key);
+                return meowo_protocol::broker::ApprovalDecision::Pass;
+            }
+            let card = Arc::new(HoldingCard {
+                request_id: request_id.to_string(),
+                finished: AtomicBool::new(false),
+            });
+            state.entries.insert(key.to_string(), RequestEntry::Holding(card.clone()));
+            card
+        };
+        struct FinishGuard<'a> {
+            open: &'a OpenRequests,
+            key: &'a str,
+            card: Arc<HoldingCard>,
+        }
+        impl Drop for FinishGuard<'_> {
+            fn drop(&mut self) {
+                self.card.finished.store(true, Ordering::Release);
+                if let Ok(mut state) = self.open.state.lock() {
+                    if matches!(
+                        state.entries.get(self.key),
+                        Some(RequestEntry::Holding(cur)) if Arc::ptr_eq(cur, &self.card)
+                    ) {
+                        state.entries.remove(self.key);
+                    }
+                }
+            }
+        }
+        let _guard = FinishGuard { open: self, key, card };
+        run()
+    }
+
+    /// 撤回单张卡（如 Claude 的 `control_cancel_request`）。
+    pub(crate) fn cancel_key(&self, broker: &crate::pty::PtyBroker, key: &str) {
+        let broker = broker.clone();
+        self.cancel_key_with(key, move |id| broker.cancel_external_approval(id));
+    }
+
+    /// 撤回全部挂着的卡；`close = true` 同时封口，阻止此后任何新卡进入。
+    pub(crate) fn cancel_all(&self, broker: &crate::pty::PtyBroker, close: bool) {
+        let broker = broker.clone();
+        self.cancel_all_with(close, move |id| broker.cancel_external_approval(id));
+    }
+
+    fn cancel_key_with(&self, key: &str, cancel: impl Fn(&str) + Send + 'static) {
+        let card = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            match state.entries.remove(key) {
+                Some(RequestEntry::Holding(card)) => Some(card),
+                _ => None,
+            }
+        };
+        if let Some(card) = card {
+            Self::cancel_holding(vec![card], cancel);
+        }
+    }
+
+    fn cancel_all_with(&self, close: bool, cancel: impl Fn(&str) + Send + 'static) {
+        let cards: Vec<_> = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if close {
+                state.closed = true;
+            }
+            state
+                .entries
+                .drain()
+                .filter_map(|(_, entry)| match entry {
+                    RequestEntry::Holding(card) => Some(card),
+                    RequestEntry::Reserved => None,
+                })
+                .collect()
+        };
+        Self::cancel_holding(cards, cancel);
+    }
+
+    fn cancel_holding(cards: Vec<std::sync::Arc<HoldingCard>>, cancel: impl Fn(&str) + Send + 'static) {
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+        if cards.is_empty() {
+            return;
+        }
+        for card in &cards {
+            cancel(&card.request_id);
+        }
+        let mut pending: Vec<_> = cards
+            .into_iter()
+            .filter(|c| !c.finished.load(Ordering::Acquire))
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("acp-cancel-retry".into())
+            .spawn(move || {
+                // 取消若正好撞在工作线程写日志之后、broker.approvals.insert 之前，首次 cancel 是空操作；
+                // 短暂重试直到工作线程退出 hold（FinishGuard 置位 finished），防止 NO_DEADLINE 卡挂死。
+                for step in 0..300 {
+                    std::thread::sleep(Duration::from_millis(if step < 80 { 25 } else { 200 }));
+                    pending.retain(|c| !c.finished.load(Ordering::Acquire));
+                    if pending.is_empty() {
+                        break;
+                    }
+                    for card in &pending {
+                        cancel(&card.request_id);
+                    }
+                }
+            });
     }
 }
 
@@ -182,9 +368,24 @@ pub(crate) fn start(
     env: &[(String, String)],
     selections: &std::collections::HashMap<String, String>,
 ) -> Result<i64, String> {
+    start_into(app, broker, provider, argv, cwd, env, selections, None)
+}
+
+/// 同 [`start`]，`adopt` 给定时新的原生会话接到那条已有的对话上，不另建会话行。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn start_into(
+    app: tauri::AppHandle,
+    broker: crate::pty::PtyBroker,
+    provider: &str,
+    argv: &[String],
+    cwd: &str,
+    env: &[(String, String)],
+    selections: &std::collections::HashMap<String, String>,
+    adopt: Option<&adapter::Adopt>,
+) -> Result<i64, String> {
     let agent = meowo_agent::registry::by_id(provider).ok_or("未知 agent")?;
     let protocol = agent.chat_protocol().ok_or("这个 agent 没有对话界面")?;
-    let launch = adapter::Launch { app, broker, provider, options: agent.launch_options(), argv, cwd, env, selections };
+    let launch = adapter::Launch { app, broker, provider, options: agent.launch_options(), argv, cwd, env, selections, adopt };
     adapter::for_protocol(&protocol).start(&launch)
 }
 
@@ -292,17 +493,20 @@ pub(crate) fn fork(
 ) -> Result<i64, String> {
     let agent = meowo_agent::registry::by_id(provider).ok_or("未知 agent")?;
     let protocol = agent.chat_protocol().ok_or("这个 agent 没有对话界面")?;
-    let launch = adapter::Launch { app, broker, provider, options: agent.launch_options(), argv, cwd, env, selections };
+    let launch = adapter::Launch { app, broker, provider, options: agent.launch_options(), argv, cwd, env, selections, adopt: None };
     adapter::for_protocol(&protocol).fork(&launch, native_id)
 }
 
-/// 这条对话会话能不能 `/fork`：Claude、Codex 的协议都能分叉；ACP 看这家 `initialize` 声明了没有。
-pub(crate) fn can_fork(session_id: i64) -> bool {
-    let Some(adapter) = adapter::of(session_id) else { return false };
-    match adapter.capabilities().fork {
-        adapter::ForkSupport::Always => true,
-        adapter::ForkSupport::Declared => adapter.forkable(session_id),
+/// 原生分叉只需要已保存的会话 ID，宿主重启后也可用。通用 ACP 必须由当前连接声明支持。
+pub(crate) fn can_fork(session_id: i64, saved_chat: bool, provider: &str, native_id: &str) -> bool {
+    if let Some(adapter) = adapter::of(session_id) {
+        return match adapter.capabilities().fork {
+            adapter::ForkSupport::Always => true,
+            adapter::ForkSupport::Declared => adapter.forkable(session_id),
+        };
     }
+    saved_chat && !native_id.trim().is_empty()
+        && adapter::capabilities(provider).is_some_and(|caps| caps.fork == adapter::ForkSupport::Always)
 }
 
 /// 对话会话里 Agent 报的模型、思考档（见 [`options`]），当前值以存档里用户选的为准。
@@ -348,7 +552,7 @@ pub(crate) fn reopen(
     selections: &std::collections::HashMap<String, String>,
 ) -> Result<(), String> {
     let agent = meowo_agent::registry::by_id(provider).ok_or("未知 agent")?;
-    let _opening = Opening::mark(sid);
+    let _opening = Opening::try_mark(sid).ok_or("这条对话正在打开，请稍候")?;
     failure::clear(sid);
     let protocol = agent.chat_protocol().ok_or("这个 agent 没有对话界面")?;
     let launch = adapter::Launch {
@@ -360,9 +564,13 @@ pub(crate) fn reopen(
         cwd,
         env,
         selections,
+        adopt: None,
     };
     let result = adapter::for_protocol(&protocol).reopen(&launch, sid, prior_id);
     crate::watch::emit_board_changed(&app, "chat-reopen");
+    if result.is_ok() {
+        crate::delegation::reopened(&app, sid);
+    }
     result
 }
 
@@ -374,12 +582,18 @@ pub(crate) fn commands(session_id: i64) -> Option<Vec<meowo_protocol::ipc::ChatC
     commands::get(session_id)
 }
 
-fn prompt(app: tauri::AppHandle, session_id: i64, input: adapter::PromptInput) -> Result<(), String> {
+pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, mut input: adapter::PromptInput) -> Result<(), String> {
+    // 另一个窗口可能同时换引擎或账号。拿到适配器到消息交出去之间，不能换掉底下的进程。
+    let _slot = crate::terminal::ContinueInChatSlot::take(session_id).ok_or("settings/source_busy")?;
+    let adapter = adapter::of(session_id).ok_or("对话界面会话已结束")?;
     failure::clear(session_id);
-    adapter::of(session_id).ok_or("对话界面会话已结束")?.prompt(app, session_id, input)
+    if !input.is_delegation() && adapter.kind() != adapter::Kind::Acp {
+        input.context = handoff_context::for_prompt(session_id, &input.text);
+    }
+    adapter.prompt(app, session_id, input)
 }
 
-fn cancel(session_id: i64) -> Result<(), String> {
+pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
     adapter::of(session_id).ok_or("对话界面会话已结束")?.cancel(session_id)
 }
 
@@ -395,7 +609,7 @@ pub(crate) async fn send_acp_prompt(
     attachments: Option<Vec<String>>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let input = adapter::PromptInput { text, attachments: attachments.unwrap_or_default() };
+        let input = adapter::PromptInput::user(text, attachments.unwrap_or_default());
         send_prompt_input_blocking(app, session_id, input)
     })
     .await
@@ -404,18 +618,24 @@ pub(crate) async fn send_acp_prompt(
 
 /// 后端自己替用户发一句（换账号前的压缩），和对话页发送同一条路。
 pub(crate) fn send_prompt_blocking(app: tauri::AppHandle, session_id: i64, text: String) -> Result<(), String> {
+    // 换账号前的自动压缩命令不是用户在子会话里给出的新要求。
+    crate::delegation::check_session_change(&crate::open_store(&crate::db_path())?, session_id)?;
     send_prompt_input_blocking(app, session_id, adapter::PromptInput::plain(text))
 }
 
-fn send_prompt_input_blocking(
+pub(crate) fn send_prompt_input_blocking(
     app: tauri::AppHandle,
     session_id: i64,
     input: adapter::PromptInput,
 ) -> Result<(), String> {
     let plain = input.to_plain_text();
     // 先判再写：CLI 收到这句就触发 UserPromptSubmit，答复得在那之前写好（同 write_managed_terminal）。
-    crate::typed_input::submitted(&crate::db_path(), session_id, &plain);
-    prompt(app, session_id, input)
+    crate::delegation::user_input(&app, session_id, &input, || {
+        crate::typed_input::submitted(&crate::db_path(), session_id, &plain);
+        prompt(app.clone(), session_id, input.clone())?;
+        crate::shared_memory::remember(session_id, &plain);
+        Ok(())
+    })
 }
 
 #[tauri::command]
@@ -482,8 +702,9 @@ pub(crate) async fn stop_acp_session(session_id: i64, for_terminal: Option<bool>
 /// 声明了 `fresh_session_args` 的（claude `--session-id`）没有会话文件也放行：终端那边按同一 id 新开
 /// （同 Orca 对话重启的做法，见 terminal/restart.rs `swap_resume_without_transcript`）。
 fn check_continue_in_terminal(session_id: i64) -> Result<(), String> {
-    crate::terminal::ensure_resumable_profile(session_id)?;
     let store = crate::open_store(&crate::db_path())?;
+    crate::delegation::reject_replacement(&store, session_id)?;
+    crate::terminal::ensure_resumable_profile(session_id)?;
     let header = store.session_header(session_id).map_err(|e| e.to_string())?;
     continue_in_terminal_verdict(
         &header.provider,
@@ -531,21 +752,88 @@ mod tests {
         assert!(verdict("claude", "waiting", || panic!("不该查文件")).is_ok());
     }
 
-    /// 重新打开期间（进程已起、还没登记）也算对话占着，出错返回或 panic 后放开。
+    #[test]
+    fn parity_stopped_native_chat_can_fork_without_reopening() {
+        let sid = -0x04ff_d159;
+        for provider in ["claude", "codex", "kimi", "opencode"] {
+            assert!(super::can_fork(sid, true, provider, "saved"), "{provider}");
+            assert!(!super::can_fork(sid, false, provider, "saved"));
+            assert!(!super::can_fork(sid, true, provider, "  "));
+        }
+        for provider in ["antigravity", "grok", "qwen-code", "unknown"] {
+            assert!(!super::can_fork(sid, true, provider, "saved"), "{provider}");
+        }
+    }
+
+    /// 重新打开期间（进程已起、还没登记）也算对话占着，并发重开被拒，出错返回或 panic 后放开。
     #[test]
     fn reopening_session_counts_as_chat_owned_until_done() {
         let sid = -0x5eed_3591;
         assert!(!super::owns_session(sid));
         {
-            let _opening = super::Opening::mark(sid);
+            let _opening = super::Opening::try_mark(sid).expect("首次打开应占住");
             assert!(super::owns_session(sid), "打开中的会话不许另起终端");
+            assert!(super::Opening::try_mark(sid).is_none(), "同一会话并发重开必须被拒");
         }
         assert!(!super::owns_session(sid), "打开结束（不论成败）就放开");
+        assert!(super::Opening::try_mark(sid).is_some(), "释放后允许再次打开");
         let _ = std::panic::catch_unwind(|| {
-            let _opening = super::Opening::mark(sid);
+            let _opening = super::Opening::try_mark(sid).unwrap();
             panic!("打开中途出错");
         });
         assert!(!super::owns_session(sid), "panic 也放开");
+    }
+
+    /// 审批卡挂进 broker 之前被取消或关闭：直接回 Pass 不进 hold；
+    /// 取消落在 hold 已开始、broker 刚插入之前的窗口里时，重试会把它唤醒不挂死。
+    #[test]
+    fn open_requests_prevent_orphaned_cards_on_pre_hold_and_in_flight_cancel() {
+        use meowo_protocol::broker::ApprovalDecision;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{mpsc, Arc};
+        use std::time::Duration;
+
+        let open = Arc::new(super::OpenRequests::default());
+        let ticket = open.reserve(Some("req-1".into())).unwrap();
+        open.cancel_key_with("req-1", |_| {});
+        let called = AtomicBool::new(false);
+        let decision = open.hold(&ticket, "card-1", || {
+            called.store(true, Ordering::SeqCst);
+            ApprovalDecision::Allow
+        });
+        assert_eq!(decision, ApprovalDecision::Pass);
+        assert!(!called.load(Ordering::SeqCst), "先撤回的占号不该再调 broker hold");
+
+        // 模拟取消撞在 hold 刚进入、尚未注册进 broker 的窗口：首次 cancel 扑空，随后重试唤醒等待线程。
+        let ticket = open.reserve(None).unwrap();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (allow_register_tx, allow_register_rx) = mpsc::channel();
+        let registered = Arc::new(AtomicBool::new(false));
+        let (wake_tx, wake_rx) = mpsc::channel();
+        let open_bg = open.clone();
+        let reg_bg = registered.clone();
+        let worker = std::thread::spawn(move || {
+            open_bg.hold(&ticket, "card-2", || {
+                let _ = entered_tx.send(());
+                let _ = allow_register_rx.recv();
+                reg_bg.store(true, Ordering::Release);
+                wake_rx.recv_timeout(Duration::from_secs(5)).unwrap_or(ApprovalDecision::Allow)
+            })
+        });
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let reg_cancel = registered.clone();
+        let wake_cancel = std::sync::Mutex::new(Some(wake_tx));
+        open.cancel_all_with(true, move |id| {
+            if id == "card-2" && reg_cancel.load(Ordering::Acquire) {
+                if let Some(tx) = wake_cancel.lock().unwrap().take() {
+                    let _ = tx.send(ApprovalDecision::Pass);
+                }
+            }
+        });
+        // 首次 cancel 发生在 reg_bg=false 时（扑空）；此时模拟 broker 刚完成插入，靠重试唤醒。
+        let _ = allow_register_tx.send(());
+        assert_eq!(worker.join().unwrap(), ApprovalDecision::Pass);
+        assert!(open.reserve(None).is_none(), "封口后不许再占号");
     }
 }
 

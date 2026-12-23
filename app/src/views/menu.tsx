@@ -9,6 +9,7 @@
 // - RelayAccess 的 ModelPicker 是 combobox（输入过滤 + aria-activedescendant），模式不同，不并入。
 // 方向键的 roving focus 另抽成 `moveMenuFocus`，卡片/终端右键菜单与路径菜单也用它。
 import { useCallback, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactElement } from "react";
+import { busyProps } from "../busyButton";
 import { useDismissable } from "../hooks/useDismissable";
 import { CheckIcon, ChevronDownIcon } from "./sticker/icons";
 import { Icon } from "../icons/Icon";
@@ -194,6 +195,8 @@ export function Dropdown<T extends string | number>({
   onChange,
   align = "right",
   disabled,
+  busy,
+  label,
 }: {
   value: T;
   options: {
@@ -214,6 +217,10 @@ export function Dropdown<T extends string | number>({
   align?: "left" | "right";
   /** 被上游设置门控时置灰（行保留 + 原因写在 row-desc），而不是整行隐藏。 */
   disabled?: boolean;
+  /** 操作进行中用 aria-disabled + 点击拦截（busyProps），不踢走键盘焦点。 */
+  busy?: boolean;
+  /** 触发按钮的可访问名称（需要从外部用无障碍名定位或补充语义时传入）。 */
+  label?: string;
 }) {
   const { open, setOpen, pos, ref, btnRef, menuRef, toggle, onKeyDown } = useMenuPopup({ align });
   const cur = options.find((o) => o.value === value);
@@ -226,10 +233,11 @@ export function Dropdown<T extends string | number>({
         ref={btnRef}
         type="button"
         className={"dd-btn" + (open ? " open" : "")}
+        aria-label={label}
         aria-haspopup="listbox"
         aria-expanded={open}
         disabled={disabled}
-        onClick={toggle}
+        {...busyProps(!!busy, toggle)}
       >
         <span className={"dd-val" + (cur?.risky ? " risk" : "")}>
           {cur?.prefix && <span className="dd-prefix">{cur.prefix}</span>}

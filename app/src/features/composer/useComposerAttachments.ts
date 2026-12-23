@@ -1,20 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { open } from "@tauri-apps/plugin-dialog";
-import { savePastedAttachment } from "../../api";
 import type { useT } from "../../i18n";
-import { formatBackendError } from "../../i18n/errors";
-import { remoteUi } from "../../remoteMode";
-import { attachmentOf, base64OfBuffer, type Attachment } from "../../views/chat/drafts";
+import { attachmentOf, type Attachment } from "../../views/chat/drafts";
 import { focusAfterRemoval } from "../../views/chat/focusAfterRemoval";
-import { pickFilesViaInput } from "../../views/chat/pickFiles";
-import { prepareUploadQueued, UploadPrepareError } from "../../views/chat/prepareUpload";
+import { ATTACHMENT_LIMIT, mergeAttachments, pickAttachments, uploadFailureText, uploadFiles } from "./attachmentUpload";
+import { useImageAnnotation } from "./useImageAnnotation";
 import { NO_SESSION_SCOPE, useSessionState, type SessionScope } from "../../views/chat/sessionScope";
 
 type T = ReturnType<typeof useT>;
 
-/** 输入框一次最多带几个附件（文件选择器、粘贴、拖放、标注同一个上限）。 */
-export const ATTACHMENT_LIMIT = 12;
+export { ATTACHMENT_LIMIT } from "./attachmentUpload";
 
 export type ComposerAttachmentsDeps = {
   sessionId: number;
@@ -45,109 +40,57 @@ export type ComposerAttachments = ReturnType<typeof useComposerAttachments>;
  * 拖放见同文件的 useAttachmentDrop（在装配层原来的位置注册，订阅先后不变）。
  */
 export function useComposerAttachments({
-  sessionId, t, setAttachments, attachmentsRef, promptRef, setPrompt, promptInputRef,
+  sessionId, t, setAttachments, attachmentsRef, setPrompt, promptInputRef,
   isCurrentOperation, claimedRef, mountedRef, activeSessionRef, partialImageDraftsRef, scope = NO_SESSION_SCOPE,
 }: ComposerAttachmentsDeps) {
   // 附件超上限被截断时给用户的可见提示（此前 .slice(0, 12) 静默丢弃）。换会话归零。
   const [attachmentNotice, setAttachmentNotice] = useSessionState(scope, "");
   // 终端输入框里有 Meowo 认不出、清不掉的残图：发送先拦下，等用户在终端清完点「已清理」。
   const [imageDraftBlocked, setImageDraftBlocked] = useState(false);
-  /// 图片标注：path 是要标的附件；replace 非空时标完替换掉这张附件。
-  const [annotating, setAnnotating] = useState<{ path: string; replace: string | null } | null>(null);
+  const { dropNotes, ...annotation } = useImageAnnotation({
+    t, setAttachments, attachmentsRef, setPrompt, promptInputRef, isCurrentOperation, onError: setAttachmentNotice, scope,
+  });
 
   /// 按路径加附件（文件选择器、拖放）：去重、截到上限，超了给提示。
   /// 提示按 ref 里的当前值预判；updater 内不做副作用。
   const addPaths = useCallback((paths: string[], limitNotice: string) => {
-    const fresh = (current: Attachment[]) => {
-      const known = new Set(current.map((file) => file.path));
-      return paths.filter((path) => !known.has(path)).map(attachmentOf);
-    };
+    const added = paths.map(attachmentOf);
     // 超上限必须让用户看见——此前 .slice(0, 12) 之外的部分无声消失，用户以为全发出去了。
-    setAttachmentNotice(attachmentsRef.current.length + fresh(attachmentsRef.current).length > ATTACHMENT_LIMIT ? limitNotice : "");
-    setAttachments((current) => [...current, ...fresh(current)].slice(0, ATTACHMENT_LIMIT));
+    setAttachmentNotice(mergeAttachments(attachmentsRef.current, added).overflow ? limitNotice : "");
+    setAttachments((current) => mergeAttachments(current, added).next);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- 会话级状态（sessionScope 的 useSessionState / useSessionRef）的 setter 与 ref 引用稳定，依赖同原来
   }, [attachmentsRef, setAttachments]);
 
   /// 移除一个附件。焦点交给下一个附件的「×」，没有了回输入框（走查 C-10）。
   const removeAttachment = (button: HTMLElement, path: string) => {
     focusAfterRemoval(button, { list: ".chat-attachments", item: "[data-attachment-remove]", fallback: () => promptInputRef.current });
+    dropNotes(path);
     setAttachments((items) => items.filter((item) => item.path !== path));
   };
   /// 粘贴文件/图片：webview 的剪贴板只给 File 内容、拿不到源路径，而附件协议是「路径列表
   /// 交给 CLI 自己读」——先经宿主落成临时文件拿到路径，再走与文件选择器完全相同的流程。
   /// 截图（剪贴板位图）与资源管理器里复制的文件都会出现在 clipboardData.files 里。
+  const [pending, setPending] = useSessionState(scope, 0);
   const pasteAttachments = async (files: File[]) => {
-    // 超过上限的那些不处理也不上传（之前先全部解码再截，多选的照片白白吃内存）。
-    const results = await Promise.allSettled(files.slice(0, ATTACHMENT_LIMIT).map(async (picked) => {
-      // 手机上：大照片先缩到 2048、HEIC 转 JPEG（prepareUpload.ts），模型收得下、传得动。
-      const file = remoteUi() ? await prepareUploadQueued(picked) : picked;
-      const data = base64OfBuffer(await file.arrayBuffer());
-      // 剪贴板截图统一叫 image.png；名字进的是带时间戳的独立子目录，不会互踩。
-      const path = await savePastedAttachment(file.name || "pasted.png", data);
-      // 缩略图不留 data: URL 副本：粘贴目录在 asset 协议作用域内（tauri.conf.json），
-      // ImageRef 按路径回读即可——base64 常驻 state 是每图 1.33 倍体积的白付内存（评审）。
-      return { ...attachmentOf(path), size: file.size };
-    }));
+    setPending(count => count + 1);
+    const { fresh, failed, overLimit } = await uploadFiles(files).finally(() => setPending(count => count - 1));
     const claimed = claimedRef.current;
     const claimedSelf = mountedRef.current && claimed?.from === sessionId && activeSessionRef.current === claimed.to;
     if (!isCurrentOperation() && !claimedSelf) return;
-    const fresh = results
-      .filter((entry): entry is PromiseFulfilledResult<Attachment & { size: number }> => entry.status === "fulfilled")
-      .map((entry) => entry.value);
-    const failed = results.find((entry) => entry.status === "rejected") as PromiseRejectedResult | undefined;
     // 失败原因（超限/落盘失败）必须可见；没失败再按数量上限给提示，与文件选择器同一套。
-    // formatBackendError 与其余错误路径同一口径——String(reason) 会把英文技术串原样上屏。
-    setAttachmentNotice(failed
-      ? failed.reason instanceof UploadPrepareError ? t.chat.photoHeicUnsupported : formatBackendError(failed.reason, t.locale)
-      : attachmentsRef.current.length + fresh.length > ATTACHMENT_LIMIT || files.length > ATTACHMENT_LIMIT ? t.chat.attachmentLimit(ATTACHMENT_LIMIT) : "");
-    setAttachments((current) => [...current, ...fresh].slice(0, ATTACHMENT_LIMIT));
+    setAttachmentNotice(failed !== undefined
+      ? uploadFailureText(t, failed)
+      : mergeAttachments(attachmentsRef.current, fresh).overflow || overLimit ? t.chat.attachmentLimit(ATTACHMENT_LIMIT) : "");
+    setAttachments((current) => mergeAttachments(current, fresh).next);
   };
   const chooseAttachments = async () => {
-    if (remoteUi()) {
-      // 手机没有系统文件对话框(plugin-dialog 也拿不到源路径):用原生 <input type=file> 取 File,
-      // 再走与粘贴完全相同的 base64→savePastedAttachment 落盘通道(该 command 已在远程白名单)。
-      const files = await pickFilesViaInput();
-      if (files.length && isCurrentOperation()) await pasteAttachments(files);
+    const picked = await pickAttachments(t);
+    if (!isCurrentOperation()) return;
+    if ("files" in picked) {
+      if (picked.files.length) await pasteAttachments(picked.files);
       return;
     }
-    const selected = await open({ multiple: true, directory: false, title: t.chat.chooseAttachments });
-    if (!isCurrentOperation()) return;
-    const paths = selected == null ? [] : Array.isArray(selected) ? selected : [selected];
-    addPaths(paths, t.chat.attachmentLimit(ATTACHMENT_LIMIT));
-  };
-  /// 附件卡上的「标注」：标完换成带框的那张。
-  const annotate = (path: string) => setAnnotating({ path, replace: path });
-  // 大图里的「圈出来回复」（imageReply.ts）：标好的图作为新附件，不替换已有附件。
-  const replyWithImage = useCallback((path: string) => setAnnotating({ path, replace: null }), []);
-  const closeAnnotation = () => setAnnotating(null);
-  const finishAnnotation = async ({ png, notes }: { png: Blob | null; notes: string[] }) => {
-    const target = annotating;
-    setAnnotating(null);
-    if (!target) return;
-    let path = target.path;
-    if (png) {
-      try {
-        path = await savePastedAttachment("screenshot-annotated.png", base64OfBuffer(await png.arrayBuffer()));
-      } catch (error) {
-        setAttachmentNotice(formatBackendError(error, t.locale));
-        return;
-      }
-    }
-    if (!isCurrentOperation()) return;
-    const next = attachmentOf(path);
-    setAttachments((current) => {
-      if (target.replace) return current.map((file) => (file.path === target.replace ? next : file));
-      if (current.some((file) => file.path === path)) return current;
-      return [...current, next].slice(0, ATTACHMENT_LIMIT);
-    });
-    // 编号与图上的红框一一对应;没写字的框不出现在文字里,但编号不重排。
-    const lines = notes.map((note, index) => (note ? `${index + 1}. ${note}` : "")).filter(Boolean);
-    if (lines.length > 0) {
-      const block = `${t.chat.annotateNotesIntro}\n${lines.join("\n")}`;
-      const current = promptRef.current.trimEnd();
-      setPrompt(current ? `${current}\n\n${block}` : block);
-    }
-    requestAnimationFrame(() => promptInputRef.current?.focus());
+    addPaths(picked.paths, t.chat.attachmentLimit(ATTACHMENT_LIMIT));
   };
   /// 残图拦截的「已清理」：用户在终端里清掉了，解除拦截。
   const clearImageDraftBlock = () => {
@@ -157,8 +100,9 @@ export function useComposerAttachments({
 
   return {
     attachmentNotice, setAttachmentNotice,
+    uploading: pending > 0,
     imageDraftBlocked, setImageDraftBlocked, clearImageDraftBlock,
-    annotating, annotate, replyWithImage, closeAnnotation, finishAnnotation,
+    ...annotation,
     addPaths, removeAttachment, pasteAttachments, chooseAttachments,
   };
 }

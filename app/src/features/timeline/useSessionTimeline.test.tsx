@@ -229,6 +229,26 @@ describe("加载更早与顶部哨兵", () => {
     expect(result.current.timeline.earlierError).toBe(false);
   });
 
+  it("补历史时在目录跳到另一条消息，保留跳转后的阅读位置", async () => {
+    truncatedSession();
+    const result = mount(33);
+    await flush();
+    const node = result.current.scrollRef.current!;
+    Object.defineProperty(node, "scrollHeight", { get: () => result.current.timeline.items.length * 1000 });
+    node.scrollTop = 100;
+    const page = deferred<ChatHistory>();
+    api.getChatHistory.mockReturnValueOnce(page.promise);
+    let pending!: Promise<void>;
+    act(() => { pending = result.current.sync.loadEarlier(); });
+    node.scrollTop = 600;
+    await act(async () => {
+      page.resolve(hist(33, [text("old")], { hasMore: false }));
+      await pending;
+    });
+    await act(async () => { await new Promise(requestAnimationFrame); });
+    expect(node.scrollTop).toBe(1600);
+  });
+
   it("哨兵进入视野且人已离开底部才翻页；贴着底部（内容超过一屏）、还在首读、没有更早的都不翻", async () => {
     truncatedSession();
     const result = mount(33);
@@ -306,10 +326,9 @@ describe("切会话不串", () => {
     act(() => { pending = result.current.sync.loadEarlier(); });
     act(() => result.current.switchTo(2));
     await flush();
-    // 翻页与轮询共用在途闸：A 的翻页没回来之前 B 的首读等着（原样）。
-    expect(shown(result)).toEqual([]);
+    expect(shown(result)).toEqual(["2-recent"]);
     await act(async () => { page.resolve(hist(1, [text("1-old")], { hasMore: false })); await pending; });
-    expect(shown(result)).toEqual([]);
+    expect(shown(result)).toEqual(["2-recent"]);
     expect(diag.logChatEvent).toHaveBeenCalledWith(2, expect.objectContaining({ reason: "late_discarded", detail: expect.objectContaining({ via: "earlier" }) }));
     await act(async () => { await result.current.sync.refresh(); });
     expect(shown(result)).toEqual(["2-recent"]);

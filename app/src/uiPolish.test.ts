@@ -18,8 +18,7 @@ const rule = (css: string, selector: string) => {
 const tokenIn = (body: string, name: string) => body.match(new RegExp(`${name}:\\s*([^;]+);`))?.[1]?.trim();
 
 describe("U1 暗色字重降一档", () => {
-  // 深色值写在与终端页签共用的深色块（:where(.chat-window.is-terminal), :root）：浅色主题下终端页签仍是深底，也取这组。
-  const darkBlock = rule(styles, ":where(.chat-window.is-terminal), :root");
+  const darkBlock = rule(styles, ":root");
   const light = rule(styles, ':root[data-theme="light"]');
   const names = ["--fw-regular", "--fw-medium", "--fw-semibold", "--fw-bold"];
   it("深色（根元素默认）每档都比浅色低，浅色是 400/500/600/700", () => {
@@ -42,12 +41,11 @@ describe("U1 暗色字重降一档", () => {
       expect(hits, name).toEqual([]);
     }
   });
-  it("终端页签（恒深底）在浅色主题下也取深色字重，并让页签内文字重新按本档继承", () => {
+  it("根元素字重走 --fw-regular，终端页签跟随主题不再强行覆盖字重", () => {
     expect(darkBlock).not.toBe("");
     expect(tokenIn(darkBlock, "--fw-regular")).toBe("370");
     expect(tokenIn(darkBlock, "font-weight")).toBe("var(--fw-regular)");
-    // 浅色值只写在根元素上，碰不到 .chat-window.is-terminal 自己重定义的那组
-    expect(styles).not.toMatch(/\.is-terminal[^{]*\{[^}]*--fw-regular:\s*400/);
+    expect(styles).not.toMatch(/\.is-terminal[^{]*\{[^}]*--fw-regular:/);
   });
   it("灵动岛恒黑，字重钉回 400 档，不吃深色降档", () => {
     const island = rule(styles, ".isl-stage, .island-shell, .isl-strip");
@@ -83,7 +81,9 @@ describe("U2 断行", () => {
       ".chat-subagent-prompt-text",
       // 事项当前方案与上下文说明（ItemProgressPanel）：多行正文保留换行。
       ".item-plan-box",
-      ".item-context-note"]);
+      ".item-context-note",
+      // 可复制文案卡正文（CopyCard.tsx）：起草给用户的纯文本，保留分段与换行。
+      ".chat-copy-text"]);
     // 规则写在这些元素或它们的后代上，已由退回列表覆盖（text-wrap-style 继承）。
     const covered = (selector: string) => /(^|[\s>(,])(pre|code)\b/.test(selector)
       || reset.some((sel) => sel.startsWith(".") && selector.includes(sel))
@@ -123,7 +123,7 @@ describe("U3 即时反馈回弹", () => {
 });
 
 describe("U4 阴影替代边框", () => {
-  const darkTokens = styles.slice(0, styles.indexOf("\n:root {"));
+  const darkTokens = rule(styles, ":root");
   const light = rule(styles, ':root[data-theme="light"]');
   it("--shadow-card 与 --edge-float 深浅两套都定义", () => {
     for (const name of ["--shadow-card", "--edge-float", "--shadow-menu"]) {

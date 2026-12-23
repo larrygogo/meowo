@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { applyLearnedLabels, currentPresetId, loadLearnedLabels, saveLearnedLabels } from "./modelLabels";
+import { applyLearnedLabels, currentPresetId, loadLearnedLabels, modelDisplayLabel, saveLearnedLabels } from "./modelLabels";
 
 const presets = [
   { id: "fable", label: "Fable" },
@@ -83,5 +83,27 @@ describe("currentPresetId", () => {
     expect(currentPresetId(withLong, "Opus 5.5")).toBe("opus");
     // 没有对应的 1M 档时照旧
     expect(currentPresetId(withLong, "Sonnet 5", 1_000_000)).toBe("sonnet");
+  });
+});
+
+describe("modelDisplayLabel", () => {
+  it.each([
+    ["gpt-6.3-astra", "GPT-6.3-Astra"],
+    ["gemini-helium-high", "Gemini Helium (High)"],
+    ["claude-opus-5-5", "Claude Opus 5.5"],
+    ["claude-fable-5-1[1m]", "Claude Fable 5.1 (1M)"],
+    ["auto[1m]", "Auto (1M)"],
+    ["anthropic/claude-3-5-sonnet", "Claude 3.5 Sonnet"],
+    ["kimi-code/k3", "K3"],
+  ])("把历史模型 ID %s 格式化为 %s", (id, expected) => {
+    expect(modelDisplayLabel(id)).toBe(expected);
+  });
+
+  it("目录有正式标签时优先保留正式标签", () => {
+    expect(modelDisplayLabel("gemini-helium-high", "Gemini Helium (High)")).toBe("Gemini Helium (High)");
+  });
+
+  it("历史已经保存正式名称时不重新改写大小写", () => {
+    expect(modelDisplayLabel("Claude Opus 5.5")).toBe("Claude Opus 5.5");
   });
 });

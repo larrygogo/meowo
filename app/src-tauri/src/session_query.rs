@@ -2,6 +2,7 @@
 
 use crate::workspace::workspace_key;
 use meowo_agent::SessionRuntime;
+use meowo_protocol::delegation::DelegationSessionKind;
 use meowo_store::LiveSession;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -484,6 +485,9 @@ pub(crate) struct PageCursor {
 #[derive(serde::Serialize)]
 pub(crate) struct LiveSessionsPage {
     pub(crate) items: Vec<LiveItem>,
+    /// 当前页父会话的 confirmed children。单独字段保证 child 不进入普通分页 items、
+    /// 不占 LIMIT 或游标，同时让侧栏拿到完整卡片后按 delegation links 缩进渲染。
+    pub(crate) child_items: Vec<LiveItem>,
     /// None = 已扫到底，没有下一页。Some 也可能恰好是最后一行——下一页会拿到空 items + None。
     pub(crate) next_cursor: Option<PageCursor>,
 }
@@ -621,6 +625,7 @@ pub(crate) fn live_counts_now(
         &runtimes,
         &approvals,
         &screen_states,
+        &|id| crate::acp::adapter::background_counts(id).busy(),
         &|_| true,
     )?;
     // 外库(安装版)会话也计入角标——列表并入了外库卡(get_live_sessions_page 的
@@ -651,6 +656,8 @@ fn counts_for_store(
     runtimes: &SessionRuntimeIndex,
     approvals: &std::collections::HashSet<i64>,
     screen_states: &std::collections::HashMap<i64, super::pty::ScreenSight>,
+    // 外库可能有同号会话，只能读本实例自己托管的后台任务。
+    live_background: &dyn Fn(i64) -> bool,
     // 只数哪些会话（running / waiting 两项；total / archived 不受它影响）。
     keep: &dyn Fn(i64) -> bool,
 ) -> Result<meowo_store::query::LiveSessionCounts, String> {
@@ -713,7 +720,7 @@ fn counts_for_store(
             now,
         );
         match view.tab_class(&candidate.status, || {
-            background_busy(
+            live_background(candidate.id) || background_busy(
                 tx_cache,
                 provider,
                 candidate.cwd.as_deref(),
@@ -739,7 +746,8 @@ fn counts_for_store(
 pub(crate) fn managed_running_now(app: &tauri::AppHandle) -> Result<i64, String> {
     use tauri::Manager;
     let state = app.state::<super::AppState>();
-    let pty_live = state.ptys.active_session_ids();
+    let mut pty_live = state.ptys.active_session_ids();
+    pty_live.extend(crate::acp::active_session_ids());
     let approvals = state.ptys.pending_approval_session_ids();
     let screen_states = state.ptys.status_screen_states();
     let pendings = state.ptys.pending_launches().len() as i64;
@@ -754,6 +762,7 @@ pub(crate) fn managed_running_now(app: &tauri::AppHandle) -> Result<i64, String>
         &runtimes,
         &approvals,
         &screen_states,
+        &|id| crate::acp::adapter::background_counts(id).busy(),
         &|id| pty_live.contains(&id),
     )?;
     Ok(counts.running + pendings)
@@ -782,6 +791,7 @@ fn foreign_counts(
         runtimes,
         &empty,
         &no_screens,
+        &|_| false,
         &|_| true,
     )
     .ok()
@@ -1513,6 +1523,7 @@ pub(crate) fn live_sessions_blocking(
     if page.limit == 0 {
         return Ok(LiveSessionsPage {
             items: Vec::new(),
+            child_items: Vec::new(),
             next_cursor: None,
         });
     }
@@ -1542,6 +1553,7 @@ pub(crate) fn live_sessions_blocking(
     let mut cursor_ts = page.before_last_event_at;
     let mut cursor_id = page.before_id;
     let mut items: Vec<LiveItem> = Vec::with_capacity(page.limit);
+    let mut child_items: Vec<LiveItem> = Vec::new();
     // Some = 页满/到达扫描上限时的续扫位置；None = 已扫到底。
     let mut next_cursor: Option<PageCursor> = None;
     // waiting tab 恒按等待时长排（store 里同样忽略 order），游标位要跟 SQL 的排序键一致。
@@ -1554,6 +1566,72 @@ pub(crate) fn live_sessions_blocking(
         meowo_store::ListOrder::Created => session.session.started_at,
         meowo_store::ListOrder::Manual => session.manual_key,
         meowo_store::ListOrder::Activity => session.session.last_event_at,
+    };
+    // 普通分页 SQL 已在 store 层排除 confirmed child。这里保留同一套卡片增补逻辑，
+    // 让当前页里的父会话仍能带回 child，且 child 不参与 LIMIT、扫描游标或下一页判断。
+    let enrich_item = |mut session: LiveSession, apply_tab_filter: bool| -> Option<LiveItem> {
+        let pty_managed = live.pty_live.contains(&session.session.id);
+        let pid = session.pid;
+        let screen_sight = live.screen_states.get(&session.session.id).copied();
+        let screen_state = screen_sight.map(|sight| sight.state);
+        let view = live_view(
+            SessionFacts {
+                provider: &session.provider,
+                status: &session.session.status,
+                pid,
+                last_event_at: session.session.last_event_at,
+                pending_review: session.pending_review.as_deref(),
+            },
+            LiveFacts {
+                alive: live.alive,
+                pty_live: pty_managed,
+                broker_holds_approval: live.approvals.contains(&session.session.id),
+                screen: screen_sight,
+            },
+            now,
+        );
+        let background = crate::acp::adapter::background_counts(session.session.id);
+        let class_ok = !apply_tab_filter
+            || !class_filtered
+            || view.tab_class(&session.session.status, || {
+                background.busy()
+                    || background_busy(
+                        tx_cache,
+                        &session.provider,
+                        session.cwd.as_deref(),
+                        &session.session.cc_session_id,
+                    )
+            }) == Some(filter);
+        if !class_ok {
+            return None;
+        }
+        let (connected, pid_is_alive) = (view.connected, view.pid_alive);
+        session.pending_review = view.pending_review.map(str::to_string);
+        let runtime = runtime_of(
+            live.runtimes,
+            &session.provider,
+            &session.session.cc_session_id,
+        );
+        let mut item = enrich(
+            tx_cache,
+            session,
+            connected,
+            pty_managed,
+            &runtime,
+            !apply_tab_filter,
+        )?;
+        background.merge(&mut item.busy_shells, &mut item.busy_subagents);
+        item.endable = session_endable(pid, live.alive, pty_managed, item.background);
+        item.external = is_external_session(
+            pid_is_alive,
+            pty_managed,
+            crate::acp::is_active(item.inner.session.id),
+            launched_ids.contains(&item.inner.session.id),
+        );
+        item.screen_state = screen_state;
+        item.screen_assumed = screen_sight.is_some_and(|sight| sight.fallback);
+        item.screen_retry = screen_sight.and_then(|sight| sight.retry);
+        Some(item)
     };
     'fill: loop {
         let sessions = store
@@ -1571,70 +1649,14 @@ pub(crate) fn live_sessions_blocking(
         let batch_tail = sessions
             .last()
             .map(|session| (sort_key(session), session.session.id));
-        for mut session in sessions {
+        for session in sessions {
             scanned += 1;
             let scan_pos = PageCursor {
                 last_event_at: sort_key(&session),
                 id: session.session.id,
             };
-            let pty_managed = live.pty_live.contains(&session.session.id);
-            let pid = session.pid;
-            let screen_sight = live.screen_states.get(&session.session.id).copied();
-            let screen_state = screen_sight.map(|sight| sight.state);
-            // 在线判定与「待批准」的存活校正都出自 live_view(与角标、对话页、通知循环同一函数):
-            // hook 落库的那一位在权限已放行后仍会滞留到 PostToolUse。校正后的值同时决定
-            // **卡片展示**(pill / 状态点)与 **tab 归属**(下面的 tab_class)。
-            let view = live_view(
-                SessionFacts {
-                    provider: &session.provider,
-                    status: &session.session.status,
-                    pid,
-                    last_event_at: session.session.last_event_at,
-                    pending_review: session.pending_review.as_deref(),
-                },
-                LiveFacts {
-                    alive: live.alive,
-                    pty_live: pty_managed,
-                    broker_holds_approval: live.approvals.contains(&session.session.id),
-                    screen: screen_sight,
-                },
-                now,
-            );
-            // waiting|running：SQL 只出候选并集，这里按统一口径裁归属（与卡片状态环、
-            // 角标同源，见 tab_class 文档）。未连接项 tab_class 恒 None，天然被裁掉。
-            let class_ok = !class_filtered
-                || view.tab_class(&session.session.status, || {
-                    background_busy(
-                        tx_cache,
-                        &session.provider,
-                        session.cwd.as_deref(),
-                        &session.session.cc_session_id,
-                    )
-                }) == Some(filter);
-            let (connected, pid_is_alive) = (view.connected, view.pid_alive);
-            session.pending_review = view.pending_review.map(str::to_string);
-            if class_ok {
-                let runtime = runtime_of(
-                    live.runtimes,
-                    &session.provider,
-                    &session.session.cc_session_id,
-                );
-                if let Some(mut item) = enrich(tx_cache, session, connected, pty_managed, &runtime)
-                {
-                    // 结束入口放宽到「进程还活着」：托管 PTY 被 broker 收掉但进程成孤儿的
-                    // 会话，stop_managed_terminal 能按 pid 杀树兜底（见 session_endable）。
-                    item.endable = session_endable(pid, live.alive, pty_managed, item.background);
-                    item.external = is_external_session(
-                        pid_is_alive,
-                        pty_managed,
-                        crate::acp::is_active(item.inner.session.id),
-                        launched_ids.contains(&item.inner.session.id),
-                    );
-                    item.screen_state = screen_state;
-                    item.screen_assumed = screen_sight.is_some_and(|sight| sight.fallback);
-                    item.screen_retry = screen_sight.and_then(|sight| sight.retry);
-                    items.push(item);
-                }
+            if let Some(item) = enrich_item(session, true) {
+                items.push(item);
             }
             if items.len() >= page.limit || scanned >= scan_cap {
                 // 游标取当前行的 SQL 位置（严格小于/大于续查，当前行不会重复出现）。
@@ -1652,6 +1674,33 @@ pub(crate) fn live_sessions_blocking(
         cursor_ts = Some(timestamp);
         cursor_id = Some(id);
     }
+    // Child rows are attached only to parents present in this page. They are fetched
+    // by id after the ordinary scan, so a child cannot consume a page slot or move
+    // the ordinary cursor, while the sidebar still has the complete row to indent.
+    let parent_ids: std::collections::HashSet<i64> = items
+        .iter()
+        .map(|item| item.inner.session.id)
+        .collect();
+    if !parent_ids.is_empty() {
+        let child_ids: Vec<i64> = store
+            .delegate_session_links()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|link| {
+                link.kind == DelegationSessionKind::DelegatedChild
+                    && link.parent_id.is_some_and(|parent| parent_ids.contains(&parent))
+            })
+            .map(|link| link.session_id)
+            .collect();
+        for child in store
+            .live_sessions_by_ids(&child_ids)
+            .map_err(|e| e.to_string())?
+        {
+            if let Some(item) = enrich_item(child, false) {
+                child_items.push(item);
+            }
+        }
+    }
     // 稳定排序：已连接的顶到最前，同组内保持 SQL 的时间倒序。按创建时间 / 手动排序时不做：
     // 要的就是位置不随运行状态变（用户反馈列表顶部一直在跳），手动拖的位置更不能被挤走。
     if order == meowo_store::ListOrder::Activity {
@@ -1659,16 +1708,17 @@ pub(crate) fn live_sessions_blocking(
     }
     // 本页有归属自定义账号的会话才读一次 settings——全默认账号（没建过 profile 的用户）
     // 不为一个恒空的字段在热路径上付一次读盘。
-    if items.iter().any(|item| item.inner.profile.is_some()) {
+    if items.iter().chain(child_items.iter()).any(|item| item.inner.profile.is_some()) {
         let settings = super::settings::load_settings();
-        for item in &mut items {
+        for item in items.iter_mut().chain(child_items.iter_mut()) {
             if let Some(id) = item.inner.profile.as_deref() {
                 item.profile_name = Some(resolve_profile_name(&settings, &item.inner.provider, id));
             }
         }
     }
     fill_missing_origins(&store, &mut items);
-    Ok(LiveSessionsPage { items, next_cursor })
+    fill_missing_origins(&store, &mut child_items);
+    Ok(LiveSessionsPage { items, child_items, next_cursor })
 }
 
 /// 目录已删的卡补上原项目（见 LiveItem::origin_root）。这类卡少，逐条查一次库不成问题。
@@ -1706,6 +1756,7 @@ fn enrich(
     connected: bool,
     pty_managed: bool,
     runtime: &meowo_agent::SessionRuntime,
+    preserve_delegated_child: bool,
 ) -> Option<LiveItem> {
     // 后台会话一律不建卡（理由见 hidden_background）。排在最前：省掉一次 transcript 读盘，
     // 这类会话的正文本来也多半没落盘。
@@ -1722,7 +1773,10 @@ fn enrich(
     // 真实案例：claude 的 fork/resume 后台 worker 只写 ai-title / agent-name 两行元数据，
     // 一条对话都没有，卡片却顶着个名字、点开一片空白、还恢复不了。
     let db_title = session.task_title.clone();
-    if !resolves_title && dropped_from_list(db_title.trim(), connected, &session.todos) {
+    if !preserve_delegated_child
+        && !resolves_title
+        && dropped_from_list(db_title.trim(), connected, &session.todos)
+    {
         return None;
     }
     let mut error_label = None;
@@ -1750,7 +1804,7 @@ fn enrich(
         busy_subagents = info.busy_subagents;
         busy_shells = info.busy_shells;
     }
-    if dropped_from_list(db_title.trim(), connected, &session.todos) {
+    if !preserve_delegated_child && dropped_from_list(db_title.trim(), connected, &session.todos) {
         return None;
     }
     let unread = crate::watch::is_unread(session.session.id);
@@ -1916,7 +1970,7 @@ fn foreign_live_items(
             let connected = view.connected;
             session.pending_review = view.pending_review.map(str::to_string);
             let runtime = runtime_of(runtimes, &session.provider, &session.session.cc_session_id);
-            let mut item = enrich(tx_cache, session, connected, false, &runtime)?;
+            let mut item = enrich(tx_cache, session, connected, false, &runtime, false)?;
             item.foreign = true;
             item.inner.session.id += FOREIGN_ID_OFFSET;
             // 接续链的 id 指向外库行，本库的 get_session_lineage 解析不了；清掉，当普通卡展示。
@@ -2443,6 +2497,7 @@ mod tests {
                 &no_runtimes,
                 &no_approvals,
                 &no_screens,
+                &|_| false,
                 &|_| true,
             )
             .unwrap()

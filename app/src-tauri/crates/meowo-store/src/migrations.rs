@@ -125,8 +125,9 @@ CREATE TABLE IF NOT EXISTS prompt_queue (
     position    INTEGER
 );
 
-CREATE INDEX IF NOT EXISTS ix_prompt_queue_active ON prompt_queue(session_id, id)
-    WHERE state IN ('held', 'delivering', 'failed');
+CREATE INDEX IF NOT EXISTS ix_prompt_queue_live ON prompt_queue(session_id, id)
+    WHERE state IN ('held', 'paused', 'delivering', 'failed');
+CREATE INDEX IF NOT EXISTS ix_prompt_queue_delivery ON prompt_queue(session_id) WHERE state = 'delivering';
 
 CREATE TABLE IF NOT EXISTS turn_checkpoints (
     session_id  INTEGER NOT NULL,
@@ -219,7 +220,7 @@ CREATE TABLE IF NOT EXISTS session_profile_history (
 CREATE INDEX IF NOT EXISTS ix_session_profile_history_session
     ON session_profile_history(session_id);
 
--- items(v38): 挂在工作区下的事项主线。未开始时无关联会话，开始后挂载主会话与子会话，
+-- items(v39): 挂在工作区下的事项主线。未开始时无关联会话，开始后挂载主会话与子会话，
 -- 状态从关联会话实时推导，不手工拖列。
 CREATE TABLE IF NOT EXISTS items (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -239,7 +240,7 @@ CREATE TABLE IF NOT EXISTS items (
 CREATE INDEX IF NOT EXISTS ix_items_workspace_done
     ON items(workspace_cwd, done, updated_at DESC);
 
--- item_sessions(v38): 事项与会话的主从关联。一个会话至多归属一条事项。
+-- item_sessions(v39): 事项与会话的主从关联。一个会话至多归属一条事项。
 -- role: 'main' = 主线会话，'child' = 派出的子会话或延续会话。
 CREATE TABLE IF NOT EXISTS item_sessions (
     item_id     INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
@@ -252,7 +253,7 @@ CREATE TABLE IF NOT EXISTS item_sessions (
 CREATE INDEX IF NOT EXISTS ix_item_sessions_item
     ON item_sessions(item_id, created_at ASC);
 
--- item_ledger(v38): 由 AI 自动同步维护的进展台账（不做手工待办勾选框）。
+-- item_ledger(v39): 由 AI 自动同步维护的进展台账（不做手工待办勾选框）。
 -- status: 'open' | 'active' | 'done' | 'dropped'
 CREATE TABLE IF NOT EXISTS item_ledger (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,

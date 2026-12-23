@@ -2,8 +2,9 @@
 // 由 tauri.conf.json 的 bundle.resources 打进安装包,运行时 remote.rs 从 resource_dir()/dist-mobile
 // 静态托管。base="/" 因为内嵌 server 把它挂在根路径。与主 app 构建(tauri)、demo 构建互不影响。
 // 用法:cd app && bun run build:mobile
-import { defineConfig, type Plugin, type ResolvedConfig } from "vite";
+import { defineConfig, transformWithEsbuild, type Plugin, type ResolvedConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { isolateTauriGlobals } from "./src/mobile/tauriGlobals";
 import { extname, join, resolve } from "node:path";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { brotliCompressSync, constants as zlib } from "node:zlib";
@@ -78,11 +79,51 @@ function homeScreenAssets(): Plugin {
   };
 }
 
-export default defineConfig({
-  plugins: [react(), precompressBrotli(), homeScreenAssets()],
+// 手机页在 Tauri 写的宿主里打开时宿主全局不可写，见 src/mobile/tauriGlobals.ts。
+function isolateTauriGlobalsPlugin(): Plugin {
+  return {
+    name: "meowo:isolate-tauri-globals",
+    apply: "build",
+    renderChunk(code) {
+      const next = isolateTauriGlobals(code);
+      return next === code ? null : { code: next, map: null };
+    },
+  };
+}
+
+function lowerXtermLogicalAssignment(): Plugin {
+  return {
+    name: "meowo:lower-xterm-logical-assignment",
+    apply: "build",
+    transform(source, id) {
+      if (!id.endsWith("/@xterm/xterm/lib/xterm.mjs")) return;
+      return transformWithEsbuild(source, id, { loader: "js", target: "es2020" });
+    },
+  };
+}
+
+// 公网页面独立构建，避免公网域名上的浏览器回退到明文 HTTP 桥。
+function directAssets(): Plugin {
+  return {
+    name: "meowo:direct",
+    enforce: "post",
+    generateBundle(_, bundle) {
+      const page = bundle["mobile.html"];
+      if (!page) throw new Error("Missing mobile.html");
+      delete bundle["mobile.html"];
+      page.fileName = "index.html";
+      bundle["index.html"] = page;
+      this.emitFile({ type: "asset", fileName: "direct-files.js", source: readFileSync(resolve(__dirname, "direct/direct-files.js")) });
+      this.emitFile({ type: "asset", fileName: "_headers", source: "/*\n  Referrer-Policy: no-referrer\n  X-Content-Type-Options: nosniff\n  Content-Security-Policy: frame-ancestors 'none'; base-uri 'none'; object-src 'none'\n/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n" });
+    },
+  };
+}
+
+export default defineConfig(({ mode }) => ({
+  plugins: [react(), lowerXtermLogicalAssignment(), isolateTauriGlobalsPlugin(), mode === "direct" ? directAssets() : precompressBrotli(), homeScreenAssets()],
   base: "/",
   build: {
-    outDir: resolve(__dirname, "dist-mobile"),
+    outDir: resolve(__dirname, mode === "direct" ? "dist-direct" : "dist-mobile"),
     emptyOutDir: true,
     rollupOptions: {
       input: resolve(__dirname, "mobile.html"),
@@ -94,4 +135,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

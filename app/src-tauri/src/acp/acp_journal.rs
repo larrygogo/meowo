@@ -15,10 +15,12 @@
 use std::collections::HashMap;
 
 use meowo_protocol::ipc::{ToolDetail, ToolKind};
-use meowo_protocol::journal::{JournalBody, JournalItemState, JournalRole, JournalToolState, JournalTurnState};
+use meowo_protocol::journal::{
+    JournalBody, JournalItemState, JournalRole, JournalToolState, JournalTurnState, SubagentLocator,
+};
 use serde_json::Value;
 
-use super::acp_dialect::{error_data_words, Dialect};
+use super::acp_dialect::{antigravity_subagent_title, error_data_words, Dialect};
 use super::timeline::{Assembler, Out, TextItem, TimelineEvent};
 
 /// 用户点停止后这么久之内，回合外来的内容不再另开一个 agent 回合（Orca `STOP_GRACE_MS`）。
@@ -42,6 +44,8 @@ struct Tool {
     output: Option<String>,
     exit: Option<i64>,
     state: JournalToolState,
+    background: bool,
+    subagent: Option<SubagentLocator>,
 }
 
 impl Tool {
@@ -55,8 +59,38 @@ impl Tool {
             output: self.output.clone(),
             state: self.state,
             exit_code: self.exit,
-            background: false,
-            subagent: None,
+            background: self.background,
+            subagent: self.subagent.clone(),
+        }
+    }
+}
+
+const TOOL_PREFIX: &str = "acp:tool:";
+/// Meowo 发图工具在对话页上的统一名字（前端 imageTools.ts）。
+const MEOWO_SEND_IMAGE: &str = "mcp__meowo__send_image";
+
+/// 旧日志（接 Antigravity 子任务之前写的）里的 `invoke_subagent`：写库时落成了 `toolKind: "other"`、
+/// `title: "Run invoke_subagent"`、`subagent: null`。读出时原位补齐，历史会话打开也能显示和展开子任务。
+pub(crate) fn fill_legacy_subagent(item_id: &str, body: &mut JournalBody) {
+    let Some(raw_call_id) = item_id.strip_prefix(TOOL_PREFIX) else { return };
+    let JournalBody::ToolCall { name, tool_kind, title, input, subagent, .. } = body else { return };
+    if name != "invoke_subagent" {
+        return;
+    }
+    if *tool_kind == ToolKind::Other {
+        *tool_kind = ToolKind::Agent;
+    }
+    if subagent.is_none() {
+        *subagent = Some(SubagentLocator {
+            call_id: Some(raw_call_id.to_string()),
+            threads: Vec::new(),
+        });
+    }
+    if matches!(title.as_str(), "Run invoke_subagent" | "invoke_subagent" | "") {
+        if let Some(parsed) = input.as_deref().and_then(|s| serde_json::from_str::<Value>(s).ok()) {
+            if let Some(better) = antigravity_subagent_title(&parsed) {
+                *title = better;
+            }
         }
     }
 }
@@ -96,6 +130,7 @@ fn kind_of(acp_kind: Option<&str>) -> ToolKind {
         Some("search") => ToolKind::Search,
         Some("execute") => ToolKind::Run,
         Some("fetch") => ToolKind::Web,
+        Some("agent") => ToolKind::Agent,
         _ => ToolKind::Other,
     }
 }
@@ -417,7 +452,7 @@ impl AcpJournal {
 
     fn on_tool(&mut self, u: &Value, first: bool, at: i64, out: &mut Vec<Out>) {
         let Some(call_id) = s(u, "toolCallId").map(str::to_string) else { return };
-        let id = format!("acp:tool:{call_id}");
+        let id = format!("{TOOL_PREFIX}{call_id}");
         if self.asm.is_settled(&id) {
             return;
         }
@@ -438,30 +473,86 @@ impl AcpJournal {
             Some("pending" | "in_progress") => JournalToolState::Running,
             _ => prev.as_ref().map_or(JournalToolState::Running, |p| p.state),
         };
-        let name = (self.dialect.tool_name)(u)
+        // 已认出的 MCP 工具名不让后续更新改掉：后续更新常只带状态，方言按 kind 猜的名字会把它改回「execute」。
+        let known_mcp = prev.as_ref().map(|p| p.name.clone()).filter(|n| n.starts_with("mcp__"));
+        let had_mcp = known_mcp.is_some();
+        let name = known_mcp
+            .or_else(|| (self.dialect.tool_name)(u))
             .or_else(|| s(u, "name").map(str::to_string))
+            // qwen-code 0.29 把真名放在 `_meta.toolName`（MCP 工具是 `mcp__<服务器>__<工具>`），title 是给人看的描述。
+            .or_else(|| s(&u["_meta"], "toolName").map(str::to_string))
             .or_else(|| prev.as_ref().map(|p| p.name.clone()))
             .or_else(|| s(u, "title").map(str::to_string))
             .or_else(|| s(u, "kind").map(str::to_string))
             .unwrap_or_else(|| "tool".into());
-        let title = s(u, "title").map(str::to_string).or_else(|| prev.as_ref().map(|p| p.title.clone())).unwrap_or_else(|| name.clone());
+        // 后续只带状态的更新常仍带 agy 的泛化标题「MCP Tool xxx」，不让它盖掉已提好的参数摘要或发图说明。
+        let incoming_title = s(u, "title").filter(|t| !(had_mcp && t.starts_with("MCP Tool ")));
+        let mut title = incoming_title
+            .map(str::to_string)
+            .or_else(|| prev.as_ref().map(|p| p.title.clone()))
+            .unwrap_or_else(|| name.clone());
         let mut kind = s(u, "kind").map(|k| kind_of(Some(k))).or_else(|| prev.as_ref().map(|p| p.kind)).unwrap_or(ToolKind::Other);
+        if kind == ToolKind::Run && name.starts_with("mcp__") {
+            kind = ToolKind::Other;
+        }
         let input = input_text(&u["rawInput"]).or_else(|| prev.as_ref().and_then(|p| p.input.clone()));
         let mut detail = prev.as_ref().and_then(|p| p.detail.clone());
-        if let Some((k, d)) = diff_detail(&u["content"]) {
+        if name == MEOWO_SEND_IMAGE {
+            // 发图：对话页按 Image 类画图片消息（与 codex_journal 同一个口径）。
+            kind = ToolKind::Image;
+            if u["rawInput"].is_object() {
+                let (_, summary, d) = meowo_agent::images::send_image_call(&u["rawInput"]);
+                if !summary.is_empty() {
+                    title = summary;
+                }
+                detail = d.or(detail);
+            }
+        } else if let Some((k, d)) = diff_detail(&u["content"]) {
             kind = k;
             detail = Some(d);
         } else if let Some((k, d)) = (kind == ToolKind::Edit && detail.is_none()).then(|| input_edit_detail(&u["rawInput"])).flatten() {
             kind = k;
             detail = Some(d);
-        } else if let Some(command) = u["rawInput"]["command"].as_str().filter(|c| !c.is_empty()) {
-            kind = ToolKind::Run;
-            let description = s(&u["rawInput"], "description").map(str::to_string);
-            detail = Some(ToolDetail::Command { command: command.to_string(), description });
+        } else if !name.starts_with("mcp__") {
+            if let Some(command) = u["rawInput"]["command"].as_str().filter(|c| !c.is_empty()) {
+                kind = ToolKind::Run;
+                let description = s(&u["rawInput"], "description").map(str::to_string);
+                detail = Some(ToolDetail::Command { command: command.to_string(), description });
+            }
         }
         let output = output_text(u).map(cap).or_else(|| prev.as_ref().and_then(|p| p.output.clone()));
         let exit = u["rawOutput"]["exitCode"].as_i64().or_else(|| prev.as_ref().and_then(|p| p.exit));
-        let tool = Tool { name, kind, detail, title, input, output, exit, state };
+        let subagent = prev.as_ref().and_then(|p| p.subagent.clone()).or_else(|| {
+            (kind == ToolKind::Agent).then(|| SubagentLocator {
+                call_id: Some(call_id.clone()),
+                threads: Vec::new(),
+            })
+        });
+        // Antigravity 的 invoke_subagent 是在后台启动子代理后立刻报 completed（2026-12-13 实测 ~150ms）：
+        // 标成后台运行并从当前回合摘离（回合结束时不把它收成失败/中断），真正结局由 transcript/侧车补齐。
+        let async_launched = self.dialect.async_subagent
+            && kind == ToolKind::Agent
+            && state == JournalToolState::Completed
+            && !cancelled;
+        if async_launched {
+            let tool = Tool {
+                name,
+                kind,
+                detail,
+                title,
+                input,
+                output,
+                exit,
+                state: JournalToolState::Running,
+                background: true,
+                subagent,
+            };
+            self.asm.detach(&id);
+            self.tools.remove(&call_id);
+            out.push(Out { id, turn_id: self.turn(), body: tool.body(), now: false });
+            return;
+        }
+        let tool = Tool { name, kind, detail, title, input, output, exit, state, background: false, subagent };
         let done = state != JournalToolState::Running;
         out.extend(self.item(id, tool.body(), done));
         if done {
@@ -904,5 +995,204 @@ mod tests {
         assert!(old.len() < 200 && new.contains("row 2500 edited"), "{old:?}");
         let small = ToolDetail::Edit { path: "a".into(), old: "x".into(), new: "y".into(), replace_all: true, truncated: false };
         assert_eq!(slim_detail(small.clone()), small);
+    }
+
+    /// 2026-12-17 真机样本：agy 的 MCP 调用报成 kind=execute、title="MCP Tool show_html"，工具名在
+    /// rawInput.ToolName。要拆回 Meowo 统一名，后续只带状态的更新（仍是 execute）不能把名字改回去；发图按 Image 类。
+    #[test]
+    fn antigravity_mcp_call_keeps_meowo_tool_name() {
+        let mut j = journal(AcpDialect::Antigravity);
+        j.begin_prompt("发个效果", 1);
+        let start = j.on_update(
+            &upd(json!({
+                "sessionUpdate": "tool_call", "toolCallId": "c1", "name": "call_mcp_tool", "kind": "execute",
+                "title": "MCP Tool show_html", "status": "in_progress",
+                "rawInput": {"ServerName": "meowo", "ToolName": "show_html", "Arguments": {"html": "<p>x</p>"}}
+            })),
+            2,
+        );
+        assert!(matches!(&start[0].body, JournalBody::ToolCall { name, tool_kind: ToolKind::Other, input: Some(i), .. }
+            if name == "mcp__meowo__show_html" && i.contains("<p>x</p>") && !i.contains("ServerName")));
+        let done = j.on_update(
+            &upd(json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "c1", "kind": "execute",
+                "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": "ok"}}]
+            })),
+            3,
+        );
+        assert!(matches!(&done[0].body, JournalBody::ToolCall { name, tool_kind: ToolKind::Other, .. } if name == "mcp__meowo__show_html"));
+
+        let image = j.on_update(
+            &upd(json!({
+                "sessionUpdate": "tool_call", "toolCallId": "c2", "name": "call_mcp_tool", "kind": "execute",
+                "title": "MCP Tool send_image", "status": "in_progress",
+                "rawInput": {"ServerName": "meowo", "ToolName": "send_image", "Arguments": {"source": "C:/a.png", "caption": "改后"}}
+            })),
+            4,
+        );
+        assert!(matches!(&image[0].body, JournalBody::ToolCall { name, tool_kind: ToolKind::Image, title, detail: Some(ToolDetail::Image { source, .. }), .. }
+            if name == "mcp__meowo__send_image" && title == "改后" && source == "C:/a.png"));
+        let image_done = j.on_update(
+            &upd(json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "c2", "kind": "execute",
+                "title": "MCP Tool send_image", "status": "completed",
+                "content": [{"type": "content", "content": {"type": "text", "text": "[Image: source: C:/a.png]"}}]
+            })),
+            5,
+        );
+        assert!(matches!(&image_done[0].body, JournalBody::ToolCall { name, tool_kind: ToolKind::Image, title, detail: Some(ToolDetail::Image { source, .. }), .. }
+            if name == "mcp__meowo__send_image" && title == "改后" && source == "C:/a.png"));
+
+        // 早期空 ServerName/ToolName 不锁死名字，后续更新补上真名后恢复识别。
+        j.on_update(
+            &upd(json!({
+                "sessionUpdate": "tool_call", "toolCallId": "c3", "name": "call_mcp_tool", "kind": "execute",
+                "title": "MCP Tool show_html", "status": "pending",
+                "rawInput": {"ServerName": "", "ToolName": "", "Arguments": {}}
+            })),
+            6,
+        );
+        let recovered = j.on_update(
+            &upd(json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "c3", "kind": "execute",
+                "title": "MCP Tool show_html", "status": "in_progress",
+                "rawInput": {"ServerName": "meowo", "ToolName": "show_html", "Arguments": {"html": "<p>ok</p>"}}
+            })),
+            7,
+        );
+        assert!(matches!(&recovered[0].body, JournalBody::ToolCall { name, tool_kind: ToolKind::Other, .. } if name == "mcp__meowo__show_html"));
+
+        // 非卡片 MCP 标题取参数 JSON 且不被后续泛化标题覆盖；参数带 command 也不被劫持成命令行工具。
+        let nav = j.on_update(
+            &upd(json!({
+                "sessionUpdate": "tool_call", "toolCallId": "c4", "name": "call_mcp_tool", "kind": "execute",
+                "title": "MCP Tool browser_navigate", "status": "in_progress",
+                "rawInput": {"ServerName": "meowo", "ToolName": "browser_navigate", "Arguments": {"url": "https://ippure.com/"}}
+            })),
+            8,
+        );
+        assert!(matches!(&nav[0].body, JournalBody::ToolCall { name, title, .. }
+            if name == "mcp__meowo__browser_navigate" && title == r#"{"url":"https://ippure.com/"}"#));
+        let nav_done = j.on_update(
+            &upd(json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": "c4", "kind": "execute",
+                "title": "MCP Tool browser_navigate", "status": "completed"
+            })),
+            9,
+        );
+        assert!(matches!(&nav_done[0].body, JournalBody::ToolCall { title, .. }
+            if title == r#"{"url":"https://ippure.com/"}"#));
+
+        let mcp_cmd = j.on_update(
+            &upd(json!({
+                "sessionUpdate": "tool_call", "toolCallId": "c5", "name": "call_mcp_tool", "kind": "execute",
+                "title": "MCP Tool exec", "status": "in_progress",
+                "rawInput": {"ServerName": "ssh", "ToolName": "exec", "Arguments": {"command": "ls", "host": "box"}}
+            })),
+            10,
+        );
+        assert!(matches!(&mcp_cmd[0].body, JournalBody::ToolCall { name, tool_kind: ToolKind::Other, detail: None, .. }
+            if name == "mcp__ssh__exec"));
+    }
+
+    /// qwen-code 0.29.1 源码（createTranscriptToolCallStartUpdate）：没有 name，真名在 `_meta.toolName`，title 是描述。
+    #[test]
+    fn generic_tool_name_falls_back_to_meta_tool_name() {
+        let mut j = journal(AcpDialect::Generic);
+        j.begin_prompt("发个效果", 1);
+        let out = j.on_update(
+            &upd(json!({
+                "sessionUpdate": "tool_call", "toolCallId": "q1", "kind": "other", "status": "in_progress",
+                "title": "{\"html\":\"<p>x</p>\"}", "rawInput": {"html": "<p>x</p>"},
+                "_meta": {"toolName": "mcp__meowo__show_html", "provenance": "mcp", "serverId": "meowo"}
+            })),
+            2,
+        );
+        assert!(matches!(&out[0].body, JournalBody::ToolCall { name, .. } if name == "mcp__meowo__show_html"));
+    }
+
+    /// 2026-12-13 真机 ACP 样本（session 4309）：agy 把子代理调用发成 kind=other、title="Run invoke_subagent"，
+    /// 且 ~150ms 即报 completed。这里应归类为 Agent、取可读标题、记调用 id 定位、标后台运行中，回合结束时不误收。
+    #[test]
+    fn antigravity_invoke_subagent_is_background_agent_surviving_turn_end() {
+        let mut j = journal(AcpDialect::Antigravity);
+        j.begin_prompt("审一下 PR", 1);
+        let start = j.on_update(
+            &upd(json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_102939",
+                "name": "invoke_subagent",
+                "title": "Run invoke_subagent",
+                "kind": "other",
+                "status": "in_progress",
+                "rawInput": {"Role": "Table Auditor", "TypeName": "research", "Prompt": "请审查表格"}
+            })),
+            2,
+        );
+        assert!(matches!(
+            &start[0].body,
+            JournalBody::ToolCall {
+                tool_kind: ToolKind::Agent,
+                title,
+                state: JournalToolState::Running,
+                background: false,
+                subagent: Some(loc),
+                ..
+            } if title == "Table Auditor" && loc.call_id.as_deref() == Some("call_102939")
+        ));
+
+        let launched = j.on_update(
+            &upd(json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call_102939",
+                "status": "completed"
+            })),
+            3,
+        );
+        assert!(matches!(
+            &launched[0].body,
+            JournalBody::ToolCall {
+                tool_kind: ToolKind::Agent,
+                title,
+                state: JournalToolState::Running,
+                background: true,
+                subagent: Some(loc),
+                ..
+            } if title == "Table Auditor" && loc.call_id.as_deref() == Some("call_102939")
+        ));
+
+        // 回合结束时不应把已摘离的后台子代理改成 Failed/Completed。
+        let end = j.on_prompt_result(&cur(&j), Some("end_turn"), 4);
+        assert!(
+            !end.iter().any(|o| o.id == "acp:tool:call_102939"),
+            "后台子代理应保持在跑，不随主回合收尾"
+        );
+    }
+
+    /// 历史 chat-journal.db 里已写库的 Antigravity invoke_subagent（toolKind=other, subagent=None）读出时自动补齐。
+    #[test]
+    fn fill_legacy_subagent_upgrades_stored_antigravity_rows() {
+        let mut body = JournalBody::ToolCall {
+            name: "invoke_subagent".into(),
+            tool_kind: ToolKind::Other,
+            detail: None,
+            title: "Run invoke_subagent".into(),
+            input: Some(r#"{"Role":"Frontend Auditor","TypeName":"research","Prompt":"audit"}"#.into()),
+            output: None,
+            state: JournalToolState::Completed,
+            exit_code: None,
+            background: false,
+            subagent: None,
+        };
+        fill_legacy_subagent("acp:tool:call_999", &mut body);
+        assert!(matches!(
+            body,
+            JournalBody::ToolCall {
+                tool_kind: ToolKind::Agent,
+                title,
+                subagent: Some(loc),
+                ..
+            } if title == "Frontend Auditor" && loc.call_id.as_deref() == Some("call_999")
+        ));
     }
 }
