@@ -2791,6 +2791,7 @@ export const zh = {
     relayTitle: "中转服务器",
     relayDesc: "直连不通时经这台服务器转发",
     relayOn: (address: string) => `已启用 · ${address}`,
+    relayOff: (address: string) => `已关闭 · ${address}`,
     relayPlaceholder: "turn://密钥@地址:端口",
     relaySave: "保存",
     relayRemove: "移除",

@@ -1752,6 +1752,8 @@ export type Settings = {
   /** 远程桥绑定网卡：all = 所有网卡(默认,旧行为) / loopback = 仅本机 / tailscale = 仅 Tailscale。 */
   remote_access_bind: RemoteBindMode;
   remote_direct_origin?: string;
+  /** 自建中转开关。连接串由后端独立保存，关闭时仍保留。 */
+  remote_direct_relay_enabled?: boolean;
   /** 手机预览：手机上点对话里的本机链接，经电脑上的代理打开 dev server（remote_preview.rs）。默认开。 */
   remote_preview_enabled: boolean;
   /** 远程访问 token。由 remote_access_info 惰性生成落盘；get_settings 不返回明文(恒空串),
@@ -2120,7 +2122,14 @@ export function remoteAccessInfo(): Promise<RemoteAccessInfo> {
 }
 
 /** 重新生成远程访问令牌（桌面专用）。换发即吊销:server 重启,已配对手机全部回配对页。 */
-/** 自建中转的地址（不含密钥）。没配或格式不对时为 null。 */
+/** 自建中转的状态。地址不含密钥，关闭时仍保留，便于再次开启。 */
+export type DirectRelayStatus = { address: string | null; enabled: boolean };
+
+export function directRelayStatus(): Promise<DirectRelayStatus> {
+  return invoke("direct_relay_status");
+}
+
+/** 自建中转的地址（不含密钥）。保留旧命令供旧版宿主和视觉演示使用。 */
 export function directRelayAddress(): Promise<string | null> {
   return invoke("direct_relay_address");
 }
@@ -2128,6 +2137,11 @@ export function directRelayAddress(): Promise<string | null> {
 /** 保存自建中转连接串；空串表示移除。 */
 export function setDirectRelay(link: string): Promise<void> {
   return invoke("set_direct_relay", { link });
+}
+
+/** 开关自建中转，关闭时保留连接串。 */
+export function setDirectRelayEnabled(enabled: boolean): Promise<void> {
+  return invoke("set_direct_relay_enabled", { enabled });
 }
 
 export function regenerateRemoteToken(): Promise<void> {

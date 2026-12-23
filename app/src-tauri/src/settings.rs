@@ -132,6 +132,11 @@ fn default_terminal_scrollback() -> u32 {
 fn default_remote_port() -> u32 {
     18620
 }
+
+// 老版本只保存了中转连接串，缺少开关字段时必须继续保持启用。
+fn default_remote_relay_enabled() -> bool {
+    true
+}
 /// 远程桥默认绑定模式：all = 所有网卡（0.0.0.0）。缺省保持旧行为，不破坏已开启的用户；
 /// 收窄（loopback/tailscale）必须由用户显式选择。
 fn default_remote_bind() -> String {
@@ -372,6 +377,9 @@ pub(crate) struct Settings {
     /// token 一样不随 get_settings/settings-changed 下发，只经 set_direct_relay 写入。
     #[serde(default)]
     pub(crate) remote_direct_relay: String,
+    /// 自建中转开关。缺少字段的旧配置按已启用处理，避免升级后现有中转突然失效。
+    #[serde(default = "default_remote_relay_enabled")]
+    pub(crate) remote_direct_relay_enabled: bool,
     /// 手机预览（remote_preview.rs）：手机上点对话里的本机链接，经远程桥旁开一个端口代理到
     /// 电脑上的 dev server。缺省开（leader 2026-11-24 关卡 B 选「远程访问开着就自动可用」），
     /// 只在远程访问开着时生效；关掉后已开的预览代理立即回收。
@@ -472,6 +480,7 @@ impl Default for Settings {
             remote_access_bind: default_remote_bind(),
             remote_direct_origin: String::new(),
             remote_direct_relay: String::new(),
+            remote_direct_relay_enabled: false,
             remote_preview_enabled: true,
             remote_access_token: String::new(),
             bark_url: String::new(),
@@ -967,6 +976,7 @@ fn preserve_independently_managed_fields(incoming: &mut Settings, current: &Sett
     incoming.remote_access_token = current.remote_access_token.clone();
     // 中转连接串含密钥，窗口拿到的是空串，只由 set_direct_relay 改。
     incoming.remote_direct_relay = current.remote_direct_relay.clone();
+    incoming.remote_direct_relay_enabled = current.remote_direct_relay_enabled;
     // 贴纸窗口几何（W-17）由贴纸窗经 set_sticker_window_state 独立维护；设置窗不编辑它，
     // 一次外观保存不得把窗口打开期间的移动/吸附/pin 变更用旧快照盖掉。
     incoming.sticker_window = current.sticker_window.clone();
@@ -1420,6 +1430,16 @@ mod tests {
     }
 
     #[test]
+    fn old_settings_with_remote_relay_keep_it_enabled() {
+        let v: Settings = serde_json::from_str(
+            r#"{"remote_direct_relay":"turn://relaysecretfeedface00@203.0.113.5:3478"}"#,
+        )
+        .unwrap();
+        assert!(v.remote_direct_relay_enabled);
+        assert!(!Settings::default().remote_direct_relay_enabled);
+    }
+
+    #[test]
     fn remote_access_fields_round_trip_through_json() {
         let src = r#"{"remote_access_enabled":true,"remote_access_port":9999,"remote_access_token":"deadbeef"}"#;
         let v: Settings = serde_json::from_str(src).unwrap();
@@ -1478,6 +1498,8 @@ mod tests {
         let mut current = Settings {
             onboarding_seen: true, // 窗口打开期间完成了引导
             remote_access_token: "freshly-generated".into(), // 期间生成了远程 token
+            remote_direct_relay: "turn://relaysecretfeedface00@203.0.113.5:3478".into(),
+            remote_direct_relay_enabled: true,
             ..Default::default()
         };
         current.profiles.insert("claude".into(), vec![]); // 期间建过账号
@@ -1506,6 +1528,11 @@ mod tests {
             incoming.remote_access_token, "freshly-generated",
             "远程 token 不得被旧快照的空串抹掉"
         );
+        assert_eq!(
+            incoming.remote_direct_relay,
+            "turn://relaysecretfeedface00@203.0.113.5:3478"
+        );
+        assert!(incoming.remote_direct_relay_enabled);
         assert!(incoming.profiles.contains_key("claude"));
         assert_eq!(
             incoming.active_profile.get("claude"),
