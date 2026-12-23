@@ -7,7 +7,9 @@ use super::*;
 use meowo_git::fsutil::confined;
 
 const INVALID: &str = "delegation/invalid";
+#[cfg(windows)]
 const LINES: usize = 2000;
+#[cfg(windows)]
 const OUTPUT: usize = 60_000;
 
 pub(super) const NAMES: [&str; 3] = ["read", "list", "search"];
@@ -52,6 +54,7 @@ fn text<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
     }
 }
 
+#[cfg(windows)]
 fn count(args: &Value, key: &str, default: usize) -> Result<usize, String> {
     match &args[key] {
         Value::Null => Ok(default),
