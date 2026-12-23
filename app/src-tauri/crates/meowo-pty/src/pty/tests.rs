@@ -736,6 +736,7 @@ fn pending_approval_session_ids_excludes_held_questions() {
             PendingApproval {
                 request,
                 response: tx,
+                hosted: false,
             },
         );
     };
@@ -768,6 +769,7 @@ fn resolve_channel_answers_or_passes_a_held_question() {
         PendingApproval {
             request: request.clone(),
             response: tx,
+            hosted: false,
         },
     );
     // 挂起的提问不得被当成普通审批吐给前端（否则同题双卡）。
@@ -793,6 +795,7 @@ fn resolve_channel_answers_or_passes_a_held_question() {
         PendingApproval {
             request: request.clone(),
             response: tx,
+            hosted: false,
         },
     );
     broker
@@ -816,6 +819,7 @@ fn resolve_channel_answers_or_passes_a_held_question() {
             PendingApproval {
                 request: request.clone(),
                 response: tx,
+                hosted: false,
             },
         );
         assert!(
@@ -837,6 +841,7 @@ fn resolve_channel_answers_or_passes_a_held_question() {
                 bash
             },
             response: tx,
+            hosted: false,
         },
     );
     assert!(broker
@@ -873,6 +878,7 @@ fn runtime_request_reads_and_answers_a_claude_or_kimi_question() {
             PendingApproval {
                 request: request.clone(),
                 response: tx,
+                hosted: false,
             },
         );
         let live = broker.runtime_question(37).unwrap();
@@ -921,6 +927,7 @@ fn runtime_request_reads_and_answers_a_claude_or_codex_approval() {
             PendingApproval {
                 request: request.clone(),
                 response: tx,
+                hosted: false,
             },
         );
         let live = broker.runtime_approval(37).unwrap();
@@ -988,13 +995,13 @@ fn answering_one_runtime_request_does_not_clear_a_concurrent_request() {
     let mut approval = approval_request(sid, "Bash");
     approval.request_id = "runtime-clear-approval".into();
     let (tx, rx) = mpsc::channel();
-    broker.insert_pending_approval(&approval, tx, &dir).unwrap();
+    broker.insert_pending_approval(&approval, tx, false, &dir).unwrap();
     let mut question = approval_request(sid, "AskUserQuestion");
     question.request_id = "runtime-clear-question".into();
     question.input = r#"{"questions":[{"question":"保留这个问题"}]}"#.into();
     broker.attach.interactive_questions.lock().unwrap().insert(sid, (question.clone(), crate::now_ms()));
     let (tx, _question_rx) = mpsc::channel();
-    broker.insert_pending_approval(&question, tx, &dir).unwrap();
+    broker.insert_pending_approval(&question, tx, false, &dir).unwrap();
     assert_eq!(store.session_pending_review(sid).unwrap().as_deref(), Some("question"));
 
     assert_eq!(
@@ -1020,7 +1027,7 @@ fn receipt_replay_does_not_clear_a_later_request() {
     let mut first = approval_request(sid, "Bash");
     first.request_id = "runtime-replay-first".into();
     let (tx, rx) = mpsc::channel();
-    broker.insert_pending_approval(&first, tx, &dir).unwrap();
+    broker.insert_pending_approval(&first, tx, false, &dir).unwrap();
     // 真实作答晚于置位；同毫秒清理会被 store 的严格时间守卫当作迟到尾巴拒绝（#177 macOS CI）。
     std::thread::sleep(std::time::Duration::from_millis(2));
     assert_eq!(
@@ -1034,7 +1041,7 @@ fn receipt_replay_does_not_clear_a_later_request() {
     let mut later = approval_request(sid, "Bash");
     later.request_id = "runtime-replay-later".into();
     let (tx, _later_rx) = mpsc::channel();
-    broker.insert_pending_approval(&later, tx, &dir).unwrap();
+    broker.insert_pending_approval(&later, tx, false, &dir).unwrap();
     assert_eq!(store.session_pending_review(sid).unwrap().as_deref(), Some("approval"));
     let replay = broker.respond_runtime_request(sid, &first.request_id, "deny").unwrap();
     assert_eq!(replay, RuntimeResponseOutcome::ReceiptReplay);
@@ -1067,7 +1074,7 @@ fn dismiss_keeps_a_question_the_broker_still_holds() {
     let (tx, _rx) = mpsc::channel();
     broker.attach.approvals.lock().unwrap().insert(
         question.request_id.clone(),
-        PendingApproval { request: question.clone(), response: tx },
+        PendingApproval { request: question.clone(), response: tx, hosted: false },
     );
 
     assert!(!broker.dismiss_settled_interactive_question(41), "持有中不得撤下");
@@ -1104,7 +1111,7 @@ fn remote_badge_sweep_keeps_a_held_question_past_ttl() {
     let (tx, _rx) = mpsc::channel();
     broker.attach.approvals.lock().unwrap().insert(
         held.request_id.clone(),
-        PendingApproval { request: held.clone(), response: tx },
+        PendingApproval { request: held.clone(), response: tx, hosted: false },
     );
 
     let ids = broker.interactive_question_session_ids();
@@ -1127,14 +1134,14 @@ fn runtime_requests_keep_simultaneous_approval_and_question_independent() {
     let (question_tx, _question_rx) = mpsc::channel();
     broker.attach.approvals.lock().unwrap().insert(
         question.request_id.clone(),
-        PendingApproval { request: question, response: question_tx },
+        PendingApproval { request: question, response: question_tx, hosted: false },
     );
     let mut approval = approval_request(40, "Bash");
     approval.request_id = "runtime-simultaneous-approval".into();
     let (approval_tx, approval_rx) = mpsc::channel();
     broker.attach.approvals.lock().unwrap().insert(
         approval.request_id.clone(),
-        PendingApproval { request: approval.clone(), response: approval_tx },
+        PendingApproval { request: approval.clone(), response: approval_tx, hosted: false },
     );
 
     let both = broker.runtime_requests(40);
@@ -1184,6 +1191,7 @@ fn runtime_request_refuses_observation_only_approvals_and_other_questions() {
         PendingApproval {
             request: request.clone(),
             response: tx,
+            hosted: false,
         },
     );
     assert!(broker
@@ -1228,6 +1236,7 @@ fn held_questions_survive_the_ttl_until_settled() {
         PendingApproval {
             request: request.clone(),
             response: tx,
+            hosted: false,
         },
     );
     let dto = broker
@@ -2220,6 +2229,7 @@ fn resolving_wrong_session_does_not_consume_approval() {
         PendingApproval {
             request: request.clone(),
             response: tx,
+            hosted: false,
         },
     );
     assert_eq!(broker.pending_approval(7).unwrap().tool_name, "Bash");
@@ -2257,6 +2267,7 @@ fn resolving_agent_suggestion_returns_its_original_permission_update() {
                 pre_tool_use: false,
             },
             response: tx,
+            hosted: false,
         },
     );
 
@@ -2324,6 +2335,7 @@ fn seed_pending_approval(
                 pre_tool_use: false,
             },
             response: tx,
+            hosted: false,
         },
     );
     rx
@@ -2380,6 +2392,7 @@ fn approval_consumer_lease_is_session_scoped_and_releases_on_last_unregister() {
                 pre_tool_use: false,
             },
             response: tx,
+            hosted: false,
         },
     );
 
@@ -3294,4 +3307,33 @@ fn pty_exit_keeps_chat_token_issued_for_same_session() {
 fn colorfgbg_matches_terminal_theme() {
     assert_eq!(colorfgbg(false), "15;0");
     assert_eq!(colorfgbg(true), "0;15");
+}
+
+/// 从主会话的侧边面板看子任务，返回列表就会注销。对话宿主转来的审批没有终端可交还，
+/// 交还等于替用户拒绝，所以留着等用户回来处理。
+#[test]
+fn chat_host_approval_waits_when_its_viewer_leaves() {
+    let broker = PtyBroker::default();
+    // 不存在的会话行，写 pending_review 只会更新 0 行。
+    let sid = 914_201_338;
+    let db = crate::db_path();
+    let mut hosted = approval_request(sid, "Bash");
+    hosted.request_id = "chat-approval-viewer".into();
+    let mut hooked = approval_request(sid, "Bash");
+    hooked.request_id = "terminal-approval-viewer".into();
+    let (hosted_tx, hosted_rx) = mpsc::channel();
+    let (hooked_tx, hooked_rx) = mpsc::channel();
+    broker.register_approval_consumer(sid, "panel".into()).unwrap();
+    broker.insert_pending_approval(&hosted, hosted_tx, true, &db).unwrap();
+    broker.insert_pending_approval(&hooked, hooked_tx, false, &db).unwrap();
+
+    broker.unregister_approval_consumer("panel");
+    // 终端里的那条照旧交还终端，对话宿主的那条继续等。
+    assert!(matches!(hooked_rx.try_recv(), Ok(ApprovalDecision::Pass)));
+    assert!(hosted_rx.try_recv().is_err(), "没有替用户作答");
+
+    broker.register_approval_consumer(sid, "panel".into()).unwrap();
+    assert_eq!(broker.pending_approval(sid).expect("回来后审批还在").request_id, hosted.request_id);
+    broker.respond_runtime_request(sid, &hosted.request_id, "allow_once").unwrap();
+    assert!(matches!(hosted_rx.try_recv(), Ok(decision) if !matches!(decision, ApprovalDecision::Pass)));
 }
