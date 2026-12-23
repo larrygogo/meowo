@@ -252,8 +252,9 @@ fn execute(session: &CodexSession, sid: i64, params: &Value) -> Result<Value, St
         (route.seen.clone(), route.model.clone(), route.isolated.is_some())
     };
     if view::NAMES.contains(&name) {
-        if !session.reads_everything {
-            return Err("当前账号限制了可读的目录，协调期间不能查看文件".into());
+        let rules = || session.peer.request("configRequirements/read", Value::Null, Some(RPC_TIMEOUT)).ok();
+        if !session.reads_everything || !view::unmanaged(rules().as_ref()) {
+            return Err("当前账号或这台电脑限制了可读的目录，协调期间不能查看文件".into());
         }
         return view::run(&session.cwd, name, &params["arguments"]);
     }

@@ -1,9 +1,10 @@
 //! 协调线程的只读工具。Codex 的隔离线程没有自带的读文件工具，读文件原本要经命令行，
 //! 而协调期间不放开命令，所以由宿主直接读，只给当前项目和它的 worktree。
+//! 边界、链接和大小限制都在 `fsutil::confined`，这里只管参数和输出格式。
 
 use super::*;
-use meowo_git::fsutil;
-use tauri::async_runtime::block_on;
+#[cfg(windows)]
+use meowo_git::fsutil::confined;
 
 const INVALID: &str = "delegation/invalid";
 const LINES: usize = 2000;
@@ -25,7 +26,7 @@ pub(super) fn tools() -> [Value; 3] {
         ),
         tool(
             NAMES[1],
-            "列出一个目录的内容。不填 path 时列当前项目。",
+            "列出一个目录的内容。不填 path 时列当前项目。末尾是 / 的是目录，是 @ 的是链接，链接不能打开。",
             json!({"path":{"type":"string"}}),
             json!([]),
         ),
@@ -38,22 +39,10 @@ pub(super) fn tools() -> [Value; 3] {
     ]
 }
 
-/// 找到包含这个路径的根目录。边界和符号链接由文件页同一套检查负责。
-fn root(cwd: &str, path: &str) -> Result<String, String> {
-    // 网络路径一解析就会向对方主机发起登录，不能由模型决定连哪台。
-    if path.trim_start().replace('/', "\\").starts_with("\\\\") {
-        return Err("只能查看当前项目和它的 worktree".into());
-    }
-    if fsutil::resolve_inside(cwd, path).is_ok() {
-        return Ok(cwd.into());
-    }
-    if !std::path::Path::new(path).is_absolute() {
-        return Err("路径不存在，或不在当前项目里".into());
-    }
-    meowo_git::git::related_roots(cwd)
-        .into_iter()
-        .find(|root| fsutil::resolve_inside(root, path).is_ok())
-        .ok_or_else(|| "路径不存在，或不在当前项目和它的 worktree 里".into())
+/// 组织下发的要求可以单独禁止读某些路径，Codex 只报有没有要求，不报这一项。
+/// 所以有任何要求，或者读不到，都不提供查看。
+pub(super) fn unmanaged(reply: Option<&Value>) -> bool {
+    reply.and_then(|r| r.get("requirements")).is_some_and(Value::is_null)
 }
 
 fn text<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
@@ -84,18 +73,14 @@ pub(super) fn run(cwd: &str, name: &str, args: &Value) -> Result<Value, String> 
     if !args.as_object().is_some_and(|f| f.keys().all(|k| known.contains(&k.as_str()))) {
         return Err(INVALID.into());
     }
-    let root = root(cwd, path)?;
-    match name {
+    #[cfg(windows)]
+    return match name {
         "read" => {
             let (offset, limit) = (count(args, "offset", 1)?, count(args, "limit", LINES)?.min(LINES));
-            let file = block_on(fsutil::read_file_text(root, path.into()))?;
-            if file.binary {
-                return Err("这是二进制文件，无法查看".into());
-            }
+            let (text, mut cut) = confined::read(cwd, path)?;
             let mut out = String::new();
-            let mut cut = file.truncated;
-            for (i, line) in file.text.lines().enumerate().skip(offset - 1) {
-                if i + 1 >= offset + limit || out.len() + line.len() > OUTPUT {
+            for (i, line) in text.lines().enumerate().skip(offset - 1) {
+                if i - (offset - 1) >= limit || out.len() + line.len() > OUTPUT {
                     cut = true;
                     break;
                 }
@@ -103,18 +88,23 @@ pub(super) fn run(cwd: &str, name: &str, args: &Value) -> Result<Value, String> 
             }
             Ok(json!({"path":path,"text":out,"truncated":cut}))
         }
-        "list" => block_on(fsutil::list_dir_entries(root, path.into()))
-            .map(|rows| json!(rows.iter().map(|r| if r.is_dir { format!("{}/", r.name) } else { r.name.clone() }).collect::<Vec<_>>())),
+        "list" => {
+            let (entries, cut) = confined::list(cwd, path)?;
+            Ok(json!({"entries":entries,"truncated":cut}))
+        }
         "search" => {
-            let query = text(args, "query")?;
-            let dir = fsutil::resolve_inside(&root, path)?;
-            let found = block_on(fsutil::search_project_files(fsutil::display_path(&dir), query.into()))?;
-            Ok(json!(found))
+            let found = confined::search(cwd, path, text(args, "query")?)?;
+            let lines: Vec<_> = found.lines.iter().map(|(path, line, text)| json!({"path":path,"line":line,"text":text})).collect();
+            Ok(json!({"names":found.names,"lines":lines,"truncated":found.truncated}))
         }
         _ => Err(INVALID.into()),
-    }
+    };
+    // 协调线程只在 Windows 上提供。
+    #[cfg(not(windows))]
+    Err(INVALID.into())
 }
 
+#[cfg(windows)]
 #[test]
 fn delegation_view_reads_the_project_and_its_worktrees_only() {
     let base = tempfile::tempdir().unwrap();
@@ -135,7 +125,7 @@ fn delegation_view_reads_the_project_and_its_worktrees_only() {
     let cwd = main.to_str().unwrap();
     let page = run(cwd, "read", &json!({"path":"a.txt","offset":2,"limit":1})).unwrap();
     assert_eq!((page["text"].as_str(), page["truncated"].as_bool()), (Some("2\ttwo\n"), Some(true)));
-    assert_eq!(run(cwd, "list", &json!({})).unwrap(), json!(["a.txt"]));
+    assert_eq!(run(cwd, "list", &json!({})).unwrap(), json!({"entries":[".git/","a.txt"],"truncated":false}));
     let other = tree.join("b.txt");
     assert!(run(cwd, "read", &json!({"path":other})).unwrap()["text"].as_str().unwrap().contains("worktree"));
     let hits = run(cwd, "search", &json!({"query":"from worktree","path":tree})).unwrap();
@@ -146,4 +136,13 @@ fn delegation_view_reads_the_project_and_its_worktrees_only() {
     }
     assert!(run(cwd, "read", &json!({"path":"a.txt","write":"x"})).is_err());
     assert!(run(cwd, "read", &json!({"path":"a.txt","offset":0})).is_err());
+}
+
+#[test]
+fn delegation_view_stays_closed_on_managed_or_unknown_machines() {
+    assert!(unmanaged(Some(&json!({"requirements":null}))));
+    for reply in [json!({}), json!({"requirements":{}}), json!({"requirements":{"allowedSandboxModes":null}}), Value::Null] {
+        assert!(!unmanaged(Some(&reply)), "{reply}");
+    }
+    assert!(!unmanaged(None));
 }

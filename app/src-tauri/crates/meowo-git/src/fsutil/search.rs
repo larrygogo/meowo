@@ -16,7 +16,7 @@ pub(super) const SEARCH_MAX_HITS_PER_FILE: usize = 5;
 const SEARCH_PREVIEW_CHARS: usize = 200;
 /// 搜索跳过的目录名：依赖/构建产物量大且几乎不是用户要找的东西。
 /// 目录树浏览不受此限制——树里仍能点进去看。
-const SEARCH_SKIP_DIRS: [&str; 10] = [
+pub(super) const SEARCH_SKIP_DIRS: [&str; 10] = [
     ".git",
     "node_modules",
     "target",

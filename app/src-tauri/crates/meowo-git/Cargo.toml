@@ -30,8 +30,8 @@ regex = "1"
 indexmap = { version = "2", features = ["serde"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-# github/credential.rs 的 Windows 凭据库读写（与宿主 windows-sys 同版本）。
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_Storage_FileSystem"] }
+# github/credential.rs 的 Windows 凭据库读写，fsutil/confined.rs 的逐级打开（与宿主 windows-sys 同版本）。
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_IO", "Wdk_Foundation", "Wdk_Storage_FileSystem"] }
 
 # team.rs 查冲突插件的注册表读取（与宿主同版本）。
 winreg = "0.55"

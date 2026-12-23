@@ -43,6 +43,12 @@ node scripts/lead-p1/acp-refuse.mjs $probe $env:TEMP
 node scripts/lead-p1/acp-refuse.mjs $probe $env:TEMP missing
 ~~~
 
+协调期间放行的查看工具单独核对，不需要 probe root。它启动真实 Claude CLI，比较锁定时和平时对拒绝规则、询问规则、工作区外路径和用户自己的钩子的处理。
+
+~~~powershell
+node scripts/lead-p1/claude-rules.mjs
+~~~
+
 - account-switch 在官方登录与 API 账号之间来回切换，按请求里的凭据判断消息发给了谁，另开一条会话检查不受影响，并覆盖目标账号起不来和应用重启。
 - engine-switch 依次使用 Codex、Claude Code、Kimi Code 再回到 Codex，检查始终一条会话、前文只带一次、原线程能接回、完全访问不会带过去。
 - engine-failure 让目标 Agent 起不来，检查退回原 Agent 且草稿还在，再从界面菜单完成一次切换。副本里的确认框改为自动同意，文案记在 host.log。
