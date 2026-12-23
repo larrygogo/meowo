@@ -2129,6 +2129,11 @@ export function directRelayStatus(): Promise<DirectRelayStatus> {
   return invoke("direct_relay_status");
 }
 
+/** 复制完整的自建中转连接串。密钥只进入系统剪贴板，不回到前端。 */
+export function copyDirectRelay(): Promise<void> {
+  return invoke("copy_direct_relay");
+}
+
 /** 自建中转的地址（不含密钥）。保留旧命令供旧版宿主和视觉演示使用。 */
 export function directRelayAddress(): Promise<string | null> {
   return invoke("direct_relay_address");

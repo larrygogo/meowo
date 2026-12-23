@@ -134,6 +134,27 @@ pub(crate) async fn direct_relay_status() -> RelayStatus {
     .unwrap_or(RelayStatus { address: None, enabled: false })
 }
 
+/// 把完整连接串复制到系统剪贴板。密钥只从本地设置文件到剪贴板，不回到 WebView。
+#[tauri::command]
+pub(crate) async fn copy_direct_relay(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("direct/relay_window".into());
+    }
+    tauri::async_runtime::spawn_blocking(|| {
+        let link = crate::settings::load_settings().remote_direct_relay;
+        if parse(&link).is_none() {
+            return Err("direct/relay_invalid".into());
+        }
+        let mut clipboard =
+            arboard::Clipboard::new().map_err(|e| format!("direct/relay_clipboard: {e}"))?;
+        clipboard
+            .set_text(link)
+            .map_err(|e| format!("direct/relay_clipboard: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub(crate) async fn set_direct_relay(app: tauri::AppHandle, link: String) -> Result<(), String> {
     let link = link.trim().to_string();

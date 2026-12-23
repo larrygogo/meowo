@@ -2075,6 +2075,7 @@ pub fn run() {
             remote::direct::relay::direct_relay,
             remote::direct::relay::direct_relay_address,
             remote::direct::relay::direct_relay_status,
+            remote::direct::relay::copy_direct_relay,
             remote::direct::relay::set_direct_relay,
             remote::direct::relay::set_direct_relay_enabled,
             remote::regenerate_remote_token,

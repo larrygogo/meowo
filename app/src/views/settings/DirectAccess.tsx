@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { directRelayStatus, setDirectRelay, setDirectRelayEnabled, type DirectRelayStatus } from "../../api";
+import { copyDirectRelay, directRelayStatus, setDirectRelay, setDirectRelayEnabled, type DirectRelayStatus } from "../../api";
+import { useFlash } from "../../hooks/useFlash";
 import { useT } from "../../i18n";
 import { InfoTip } from "./InfoTip";
 import { Switch } from "./widgets";
@@ -58,6 +59,8 @@ export function RelayAccess() {
   const [status, setStatus] = useState<DirectRelayStatus | null | undefined>(undefined);
   const [text, setText] = useState("");
   const [failed, setFailed] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const { shown: copied, flash: flashCopied, fx: copiedFx } = useFlash();
   useEffect(() => {
     let alive = true;
     directRelayStatus().then(s => { if (alive) setStatus(s); }).catch(() => { if (alive) setStatus(null); });
@@ -68,6 +71,7 @@ export function RelayAccess() {
   const refresh = () => directRelayStatus().then(setStatus);
   const save = (next: string) => {
     setFailed(false);
+    setCopyFailed(false);
     setDirectRelay(next)
       .then(refresh)
       .then(() => setText(""))
@@ -76,9 +80,15 @@ export function RelayAccess() {
   const toggle = () => {
     if (!status?.address) return;
     setFailed(false);
+    setCopyFailed(false);
     setDirectRelayEnabled(!status.enabled)
       .then(refresh)
       .catch(() => setFailed(true));
+  };
+  const copyShare = () => {
+    setFailed(false);
+    setCopyFailed(false);
+    void copyDirectRelay().then(flashCopied).catch(() => setCopyFailed(true));
   };
   if (status === undefined) return null;
   const address = status?.address ?? null;
@@ -93,10 +103,11 @@ export function RelayAccess() {
       {address
         ? <>
           <Switch checked={status?.enabled ?? false} onChange={toggle} label={t.relayTitle} />
+          <button type="button" className={"remote-copy fb-press" + copiedFx} onClick={copyShare}>{copied ? t.relayCopied : t.relayCopy}</button>
           <button className="remote-copy" onClick={() => save("")}>{t.relayRemove}</button>
         </>
         : <button className="remote-copy" disabled={!link || invalid} onClick={() => save(link)}>{t.relaySave}</button>}
     </div>
-    {(invalid || failed) && <div role="alert" className="remote-port-err">{invalid ? t.relayInvalid : t.relayFailed}</div>}
+    {(invalid || failed || copyFailed) && <div role="alert" className="remote-port-err">{invalid ? t.relayInvalid : copyFailed ? t.relayCopyFailed : t.relayFailed}</div>}
   </div>;
 }

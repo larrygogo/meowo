@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
   directRelayStatus: vi.fn(),
+  copyDirectRelay: vi.fn(),
   setDirectRelay: vi.fn(),
   setDirectRelayEnabled: vi.fn(),
 }));
@@ -18,6 +19,7 @@ afterEach(cleanup);
 describe("RelayAccess", () => {
   beforeEach(() => {
     Object.values(api).forEach((mock) => mock.mockReset());
+    api.copyDirectRelay.mockResolvedValue(undefined);
     api.setDirectRelay.mockResolvedValue(undefined);
     api.setDirectRelayEnabled.mockResolvedValue(undefined);
   });
@@ -51,5 +53,13 @@ describe("RelayAccess", () => {
     fireEvent.click(screen.getByRole("button", { name: zh.remote.relaySave }));
     await waitFor(() => expect(api.setDirectRelay).toHaveBeenCalledWith("turn://0123456789abcdef@" + ADDRESS));
     expect(await screen.findByText(zh.remote.relayOn(ADDRESS))).toBeTruthy();
+  });
+
+  it("复制分享链接时只调用后端剪贴板命令", async () => {
+    api.directRelayStatus.mockResolvedValue({ address: ADDRESS, enabled: false });
+    render(<RelayAccess />);
+    fireEvent.click(await screen.findByRole("button", { name: zh.remote.relayCopy }));
+    await waitFor(() => expect(api.copyDirectRelay).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole("button", { name: zh.remote.relayCopied })).toBeTruthy();
   });
 });

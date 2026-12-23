@@ -2985,7 +2985,7 @@ Connection: close
         assert_ne!(first, token);
         assert_ne!(key(true, origin, &"cd".repeat(32)), Some(first.clone()));
         assert_ne!(key(true, "https://new.example.workers.dev", &token), Some(first));
-        for name in ["direct_request", "direct_config", "direct_port_open", "direct_port_close", "remote_access_info", "regenerate_remote_token", "direct_relay", "direct_relay_address", "direct_relay_status", "set_direct_relay", "set_direct_relay_enabled"] {
+        for name in ["direct_request", "direct_config", "direct_port_open", "direct_port_close", "remote_access_info", "regenerate_remote_token", "direct_relay", "direct_relay_address", "direct_relay_status", "copy_direct_relay", "set_direct_relay", "set_direct_relay_enabled"] {
             assert!(!BRIDGED_COMMANDS.contains(&name));
         }
     }
