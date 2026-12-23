@@ -14,6 +14,12 @@ pub(crate) struct Relay {
     port: u16,
 }
 
+#[derive(serde::Serialize, PartialEq, Debug)]
+pub(crate) struct RelayStatus {
+    pub(crate) address: Option<String>,
+    pub(crate) enabled: bool,
+}
+
 fn host_valid(host: &str) -> bool {
     if let Some(v6) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
         return v6.parse::<std::net::Ipv6Addr>().is_ok();
@@ -80,11 +86,16 @@ impl Relay {
 
 async fn configured() -> Option<Relay> {
     let link = tauri::async_runtime::spawn_blocking(|| {
-        crate::settings::load_settings().remote_direct_relay
+        let settings = crate::settings::load_settings();
+        if settings.remote_direct_relay_enabled {
+            Some(settings.remote_direct_relay)
+        } else {
+            None
+        }
     })
     .await
     .ok()?;
-    parse(&link)
+    parse(link.as_deref()?)
 }
 
 /// 只给常驻主窗：它负责应答手机，并把凭据经加密信令转交给手机。
@@ -100,7 +111,27 @@ pub(crate) async fn direct_relay(window: tauri::WebviewWindow) -> Option<IceServ
 /// 设置页只显示地址，密钥不回到任何窗口。
 #[tauri::command]
 pub(crate) async fn direct_relay_address() -> Option<String> {
-    Some(configured().await?.address())
+    tauri::async_runtime::spawn_blocking(|| {
+        parse(&crate::settings::load_settings().remote_direct_relay).map(|relay| relay.address())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// 设置页读取地址和开关状态，永远不返回连接串里的密钥。
+#[tauri::command]
+pub(crate) async fn direct_relay_status() -> RelayStatus {
+    tauri::async_runtime::spawn_blocking(|| {
+        let settings = crate::settings::load_settings();
+        let relay = parse(&settings.remote_direct_relay);
+        RelayStatus {
+            address: relay.as_ref().map(Relay::address),
+            enabled: settings.remote_direct_relay_enabled && relay.is_some(),
+        }
+    })
+    .await
+    .unwrap_or(RelayStatus { address: None, enabled: false })
 }
 
 #[tauri::command]
@@ -109,7 +140,27 @@ pub(crate) async fn set_direct_relay(app: tauri::AppHandle, link: String) -> Res
     if !link.is_empty() && parse(&link).is_none() {
         return Err("direct/relay_invalid".into());
     }
-    crate::settings::patch_settings(app, move |s| s.remote_direct_relay = link).await
+    crate::settings::patch_settings(app, move |s| {
+        s.remote_direct_relay = link.clone();
+        s.remote_direct_relay_enabled = !link.is_empty();
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn set_direct_relay_enabled(
+    app: tauri::AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
+    let valid = tauri::async_runtime::spawn_blocking(|| {
+        parse(&crate::settings::load_settings().remote_direct_relay).is_some()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if enabled && !valid {
+        return Err("direct/relay_invalid".into());
+    }
+    crate::settings::patch_settings(app, move |s| s.remote_direct_relay_enabled = enabled).await
 }
 
 #[cfg(test)]

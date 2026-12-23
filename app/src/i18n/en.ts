@@ -2516,6 +2516,7 @@ export const en: Dict = {
     relayTitle: "Relay server",
     relayDesc: "Forwards traffic when a direct connection fails",
     relayOn: (address: string) => `On · ${address}`,
+    relayOff: (address: string) => `Off · ${address}`,
     relayPlaceholder: "turn://secret@host:port",
     relaySave: "Save",
     relayRemove: "Remove",
