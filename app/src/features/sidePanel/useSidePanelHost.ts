@@ -14,7 +14,7 @@ import { absolutePath, externalFileTarget, previewPath, type RevealFile } from "
 import { previewAsImage } from "../../views/chat/filePreview";
 import { useChangesHost } from "../changes/useChangesHost";
 import { useSessionLead } from "../lead/useSessionLead";
-import { useSessionFileRoots, useSessionPanelModel } from "./model";
+import { useSessionFileRoots, useSessionPanelModel, type SessionItemPanelData } from "./model";
 import { useSessionInfoToggle } from "./useSessionInfoToggle";
 
 export type SidePanelHostDeps = {
@@ -45,6 +45,8 @@ export type SidePanelHostDeps = {
   onMention: (rel: string) => void;
   /** 「更改」失败提示里的「交给 agent」（桌面）。 */
   onInsertPrompt: (text: string) => void;
+  /** 当前会话归属的事项数据（进展页签用）；null = 普通会话。 */
+  itemData?: SessionItemPanelData | null;
 };
 
 export type SidePanelHostState = ReturnType<typeof useSidePanelHost>;
@@ -53,8 +55,10 @@ export type SidePanelHostState = ReturnType<typeof useSidePanelHost>;
 export type PanelTitleBarProps = {
   changesOpen: boolean;
   panelOpen: boolean;
+  itemOpen: boolean;
   onToggleChanges: () => void;
   onTogglePanel: () => void;
+  onToggleItem: () => void;
   panelAgentBusy: boolean;
   panelWaiting: boolean;
   info: { open: boolean; onToggle: () => void } | null;
@@ -69,7 +73,7 @@ export type PanelTitleBarProps = {
 export function useSidePanelHost(deps: SidePanelHostDeps) {
   const {
     sessionId, cwd, liveCwd, sessionEnded, dirGone, setSendError, journalSteps, journalList, items,
-    chatShown, ccSessionId, settingsOpen, pageCovered, compact, onMention, onInsertPrompt,
+    chatShown, ccSessionId, settingsOpen, pageCovered, compact, onMention, onInsertPrompt, itemData = null,
   } = deps;
   // 右侧面板：改动、文件、终端、浏览器同一排页签，按会话各存一份（照 Kimi Code，
   // 模型见 chat/panelTabs.ts，状态与动作见 chat/usePanel.ts）。
@@ -236,12 +240,15 @@ export function useSidePanelHost(deps: SidePanelHostDeps) {
     onMention: remoteUi() ? null : onMention,
     onInsertPrompt: remoteUi() ? null : onInsertPrompt,
     lead: remoteUi() ? null : lead.leadState,
+    itemData,
   });
 
   // 手机面板切页（RemotePanel 的 onTabChange）。RemotePanel 是 memo 的，这里给内联函数的话每次击键都是
   // 新引用，memo 失效、整棵文件树跟着重新比对；panelActions 本身由 usePanel 的 useMemo 稳住。
   const onRemoteTabChange = useCallback(
-    (tab: "changes" | "files") => (tab === "files" ? panelActions.openFiles() : panelActions.openDiff()),
+    (tab: "changes" | "files" | "item") => (
+      tab === "item" ? panelActions.openItem() : tab === "files" ? panelActions.openFiles() : panelActions.openDiff()
+    ),
     [panelActions],
   );
 
@@ -257,6 +264,11 @@ export function useSidePanelHost(deps: SidePanelHostDeps) {
       else panelActions.openDiff();
     },
     onTogglePanel: panelActions.toggle,
+    itemOpen: panelState.visible && panel.active?.type === "item",
+    onToggleItem: () => {
+      if (panelState.visible && panel.active?.type === "item") panelActions.hide();
+      else panelActions.openItem();
+    },
     panelAgentBusy: !panelState.visible && panel.agentBusy,
     panelWaiting: !panelState.visible && panel.permissionWaiting,
     info: !remoteUi() && liveCwd && !panelState.visible ? { open: info.open, onToggle: info.toggleInfo } : null,

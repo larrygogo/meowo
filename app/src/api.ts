@@ -176,6 +176,22 @@ import type { ImagePreviewDto } from "./generated/contracts/ImagePreviewDto";
 import type { SearchFileHitDto } from "./generated/contracts/SearchFileHitDto";
 import type { SearchLineHitDto } from "./generated/contracts/SearchLineHitDto";
 import type { SearchResultDto } from "./generated/contracts/SearchResultDto";
+import type { ItemAttachmentDto } from "./generated/contracts/ItemAttachmentDto";
+import type { ItemDto } from "./generated/contracts/ItemDto";
+import type { ItemLedgerEntryDto } from "./generated/contracts/ItemLedgerEntryDto";
+import type { ItemLedgerInputDto } from "./generated/contracts/ItemLedgerInputDto";
+import type { ItemSessionLinkDto } from "./generated/contracts/ItemSessionLinkDto";
+import type { ItemSplitResultDto } from "./generated/contracts/ItemSplitResultDto";
+import type { ItemCreateArgs } from "./generated/contracts/bridge/ItemCreateArgs";
+import type { ItemIdArgs } from "./generated/contracts/bridge/ItemIdArgs";
+import type { ItemLedgerStatusArgs } from "./generated/contracts/bridge/ItemLedgerStatusArgs";
+import type { ItemLinkSessionArgs } from "./generated/contracts/bridge/ItemLinkSessionArgs";
+import type { ItemListArgs } from "./generated/contracts/bridge/ItemListArgs";
+import type { ItemMergeArgs } from "./generated/contracts/bridge/ItemMergeArgs";
+import type { ItemSaveImageArgs } from "./generated/contracts/bridge/ItemSaveImageArgs";
+import type { ItemSetDoneArgs } from "./generated/contracts/bridge/ItemSetDoneArgs";
+import type { ItemSplitLedgerArgs } from "./generated/contracts/bridge/ItemSplitLedgerArgs";
+import type { ItemUpdateArgs } from "./generated/contracts/bridge/ItemUpdateArgs";
 
 export type {
   RepoChangesDto,
@@ -188,6 +204,12 @@ export type {
   SearchFileHitDto,
   SearchLineHitDto,
   SearchResultDto,
+  ItemAttachmentDto,
+  ItemDto,
+  ItemLedgerEntryDto,
+  ItemLedgerInputDto,
+  ItemSessionLinkDto,
+  ItemSplitResultDto,
 };
 
 /**
@@ -2581,4 +2603,81 @@ export function isLoggedIn(payload: ProviderAccountPayload | undefined): boolean
   if (payload?.active_is_api) return true;
   // 凭据彻底失效（login_expired）的账号资料还在，但已登不上，按未登录处理。
   return !!payload?.account && !payload.account.login_expired;
+}
+
+// ── 工作区「事项」（主线）命令（桌面与手机远程页共用） ──
+
+export function itemList(workspaceCwd: string | null = null, includeDone = true): Promise<ItemDto[]> {
+  return invoke("item_list", { workspaceCwd, includeDone } satisfies ItemListArgs);
+}
+
+export function itemGet(id: number): Promise<ItemDto | null> {
+  return invoke("item_get", { id } satisfies ItemIdArgs);
+}
+
+export function itemCreate(
+  workspaceCwd: string,
+  title: string,
+  note: string | null = null,
+  attachments: ItemAttachmentDto[] | null = null,
+): Promise<ItemDto> {
+  return invoke("item_create", { workspaceCwd, title, note, attachments } satisfies ItemCreateArgs);
+}
+
+export function itemUpdate(
+  id: number,
+  patch: {
+    title?: string | null;
+    note?: string | null;
+    plan?: string | null;
+    conclusion?: string | null;
+    attachments?: ItemAttachmentDto[] | null;
+  },
+): Promise<ItemDto> {
+  return invoke("item_update", {
+    id,
+    title: patch.title ?? null,
+    note: patch.note ?? null,
+    plan: patch.plan ?? null,
+    conclusion: patch.conclusion ?? null,
+    attachments: patch.attachments ?? null,
+  } satisfies ItemUpdateArgs);
+}
+
+export function itemSetDone(id: number, done: boolean, conclusion: string | null = null): Promise<ItemDto> {
+  return invoke("item_set_done", { id, done, conclusion } satisfies ItemSetDoneArgs);
+}
+
+export function itemDelete(id: number): Promise<void> {
+  return invoke("item_delete", { id } satisfies ItemIdArgs);
+}
+
+export function itemLinkSession(
+  itemId: number,
+  sessionId: number,
+  role: string | null = null,
+  summary: string | null = null,
+): Promise<ItemDto> {
+  return invoke("item_link_session", { itemId, sessionId, role, summary } satisfies ItemLinkSessionArgs);
+}
+
+export function itemSetLedgerStatus(
+  itemId: number,
+  entryId: number,
+  status: string,
+  note: string | null = null,
+): Promise<ItemDto> {
+  return invoke("item_set_ledger_status", { itemId, entryId, status, note } satisfies ItemLedgerStatusArgs);
+}
+
+export function itemSplitLedger(itemId: number, entryId: number): Promise<ItemSplitResultDto> {
+  return invoke("item_split_ledger", { itemId, entryId } satisfies ItemSplitLedgerArgs);
+}
+
+export function itemMerge(targetId: number, sourceId: number): Promise<ItemDto> {
+  return invoke("item_merge", { targetId, sourceId } satisfies ItemMergeArgs);
+}
+
+export function itemSaveImage(name: string, base64: string): Promise<ItemAttachmentDto> {
+  return invoke("item_save_image", { name, base64 } satisfies ItemSaveImageArgs);
 }

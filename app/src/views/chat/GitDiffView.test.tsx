@@ -174,7 +174,7 @@ describe("GitDiffView 远程头行", () => {
     markRemoteUi();
     vi.mocked(invoke).mockResolvedValue([]);
     function Controlled() {
-      const [tab, setTab] = useState<"changes" | "files">("changes");
+      const [tab, setTab] = useState<"changes" | "files" | "item">("changes");
       return <GitDiffView cwd="C:/repo" summary={summary} width={420} collapsed={false} maximized
         onCollapse={() => {}} onToggleMaximize={() => {}} comments={[]} onAddComment={() => {}} onRemoveComment={() => {}}
         touchedPaths={[]} activeTab={tab} onTabChange={setTab} />;

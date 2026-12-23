@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 // Tauri 事件反而直接给**源路径**,附件协议正好只要路径)。
 import { folderName, pathKey } from "../paths";
 import { COMPACTING_ACTIVITY } from "../activity";
-import { agentChatUi, attachBackgroundSession, promptQueueRetry, sendAcpPrompt, stopAcpSession, CHAT_SESSION_MARKER, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow, refreshSessionModel, refreshSessionTodos, sessionLaunchSelections, historyTone, historyTurnTone, writeManagedTerminal, type ChatHistory, type ChatItem, type ChatUi, type LiveSession, type PendingApproval } from "../api";
+import { agentChatUi, attachBackgroundSession, getLiveSessionsPage, itemLinkSession, promptQueueRetry, sendAcpPrompt, stopAcpSession, CHAT_SESSION_MARKER, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow, refreshSessionModel, refreshSessionTodos, sessionLaunchSelections, historyTone, historyTurnTone, writeManagedTerminal, type ChatHistory, type ChatItem, type ChatUi, type ItemDto, type ItemLedgerEntryDto, type LiveSession, type PendingApproval } from "../api";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import { useT } from "../i18n";
 import { runningSendMode } from "./chat/sendCopy";
@@ -117,6 +117,10 @@ import { Dropdown } from "./menu";
 import { listAgents, type AgentDescriptor } from "../api";
 // 「切换引擎」分组的目标 agent 图标（前端资产表，未知 id 走中性兜底）。
 import { agentAssets, tintStyle } from "../providers";
+import { useItems } from "../features/items/useItems";
+import { buildChildSessionPrompt, buildStartItemPrompt, itemHasRichProgress } from "../features/items/itemPrompt";
+import { icChevronLeft } from "../icons/glyphs.chat";
+import { Icon } from "../icons/Icon";
 
 
 // 稳定的空数组：`?? []` 每次渲染都是新引用，作为 props/依赖会让下游 memo/effect 空转
@@ -1004,6 +1008,7 @@ export function ChatWindow() {
   // 主区的新建会话页 / 会话管理页 / 应用内设置页：开合、入口事件、选会话时让位（chat/useMainPages）。
   const {
     adminOpen, adminStatus, adminWorkspaces, newSessionOpen, newSessionDrop, newSessionOpenRef,
+    openNewSessionForItem,
     settingsOpen, settingsRequest, openSettingsPage, closeSettingsPage,
     openAdmin, openAdminDone, openAdminFromOverlay, openAdminFor, closeAdmin, leavePages, selectSession, selectFromOverlay, dropPaths,
     closeNewSession, handOffToChat,
@@ -1048,6 +1053,78 @@ export function ChatWindow() {
   // 会话的「更改」）。只把可见性压成收起、不卸载：回到会话时终端、浏览器、打开的文件原样还在；
   // 走 visible=false 而不是藏 DOM，面板里的浏览器是原生 webview，只有收起态才会把它藏掉。
   const pageCovered = adminOpen || !!newSessionOpen || settingsOpen;
+
+  // 工作区「事项」（主线）状态：与侧栏、新建页草稿、右侧「进展」面板共用同一份数据。
+  const itemsState = useItems();
+  const activeDraftItemId = newSessionOpen?.draftItem && newSessionOpen.itemId != null ? newSessionOpen.itemId : null;
+  const currentSessionItemLink = sessionId !== 0 ? (itemsState.bySessionId.get(sessionId) ?? null) : null;
+  const currentItem = currentSessionItemLink?.item ?? null;
+  const [itemSessionsIndex, setItemSessionsIndex] = useState<ReadonlyMap<number, LiveSession>>(() => new Map());
+  useEffect(() => {
+    if (!currentItem) return;
+    let alive = true;
+    getLiveSessionsPage("all", null, null, 200, currentItem.workspaceCwd, false, false, "activity")
+      .then((page) => {
+        if (!alive) return;
+        const map = new Map<number, LiveSession>();
+        for (const s of page.items) map.set(s.session.id, s);
+        setItemSessionsIndex(map);
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [currentItem]);
+
+  // 点击未开始的草稿（或拆分出的独立事项）：直接带着文字和截图打开新建页，改完按发送就原地开聊，不设中转页。
+  const openDraftItem = useCallback((itemId: number) => {
+    const item = itemsState.byId.get(itemId);
+    if (!item) return;
+    const main = item.sessions.find((s) => s.role === "main") ?? item.sessions[0] ?? null;
+    if (main) {
+      selectSession(main.sessionId);
+      return;
+    }
+    const { prompt: initPrompt, attachments: initAtts } = buildStartItemPrompt(item);
+    openNewSessionForItem({
+      cwd: item.workspaceCwd,
+      itemId: item.id,
+      itemRole: "main",
+      itemTitle: item.title,
+      itemSourceLabel: item.sourceLabel || null,
+      draftItem: true,
+      initialPrompt: initPrompt,
+      initialAttachments: initAtts,
+    });
+  }, [itemsState.byId, openNewSessionForItem, selectSession]);
+
+  const spawnChildForItem = useCallback((item: ItemDto, entry?: ItemLedgerEntryDto | null) => {
+    const { prompt: initPrompt, attachments: initAtts } = buildChildSessionPrompt(item, entry);
+    openNewSessionForItem({
+      cwd: item.workspaceCwd,
+      itemId: item.id,
+      itemRole: "child",
+      itemTitle: item.title,
+      initialPrompt: initPrompt,
+      initialAttachments: initAtts,
+    });
+  }, [openNewSessionForItem]);
+
+  const itemPanelData = useMemo(() => {
+    if (!currentItem) return null;
+    return {
+      item: currentItem,
+      allItems: itemsState.items,
+      sessionMap: itemSessionsIndex,
+      actions: {
+        onInsertComment: (text: string) => {
+          insertPanelPrompt(text);
+          promptInputRef.current?.focus();
+        },
+        onSpawnChild: spawnChildForItem,
+        onSelectSession: selectSession,
+        onOpenItem: openDraftItem,
+      },
+    };
+  }, [currentItem, itemsState.items, itemSessionsIndex, insertPanelPrompt, spawnChildForItem, selectSession, openDraftItem]);
   useEffect(() => {
     if (remoteUi() || pageCovered || sessionId <= 0) return;
     // 快速切走时后台轮询可能看不到这次打开，前台直接确认已读。
@@ -1080,6 +1157,7 @@ export function ChatWindow() {
     compact: compactChrome,
     onMention: mentionPath,
     onInsertPrompt: insertPanelPrompt,
+    itemData: itemPanelData,
   });
   const { panelState, panelActions, effectiveSummary } = panelHost;
   const { leadState, leadTab } = panelHost.lead;
@@ -1413,6 +1491,15 @@ export function ChatWindow() {
       onTogglePanel: panelHost.titleBar.onTogglePanel,
       panelAgentBusy: panelHost.titleBar.panelAgentBusy,
       panelWaiting: panelHost.titleBar.panelWaiting,
+      itemProgress: currentItem
+        ? {
+          open: panelHost.titleBar.itemOpen,
+          badge: itemHasRichProgress(currentItem) && currentItem.ledger.length > 0
+            ? `${currentItem.ledger.filter((e) => e.status === "done").length}/${currentItem.ledger.filter((e) => e.status !== "dropped").length}`
+            : null,
+          onToggle: panelHost.titleBar.onToggleItem,
+        }
+        : null,
     }),
   ];
 
@@ -1460,22 +1547,28 @@ export function ChatWindow() {
       onClose={close}
       sidebarToggle={sidebarToggleButton}
       remoteSessions={remoteUi() && narrow ? {
-        hidden: !remoteListMode,
+        hidden: !remoteListMode || newSessionOpen != null,
         activeId: sessionId,
+        activeItemId: activeDraftItemId,
+        itemsState,
         approvalAwaitingIds,
         visibleOrderRef: sidebarOrderRef,
         searchInputRef: sidebarSearchRef,
         onSelect: selectFromOverlay,
+        onSelectItem: openDraftItem,
         onPrefetch: prefetchSession,
       } : null}
       sidebar={{
         statusBar: usageInSidebar ? statusBar : null,
         activeId: newSessionOpen ? 0 : sessionId,
-        newSessionActive: newSessionOpen != null,
+        activeItemId: activeDraftItemId,
+        itemsState,
+        newSessionActive: newSessionOpen != null && !newSessionOpen.draftItem,
         approvalAwaitingIds,
         visibleOrderRef: sidebarOrderRef,
         attentionIdsRef: sidebarAttentionRef,
         searchInputRef: sidebarSearchRef,
+        onSelectItem: openDraftItem,
         onPrefetch: prefetchSession,
         onOpenSettings: openSettingsPage,
       }}
@@ -1517,9 +1610,28 @@ export function ChatWindow() {
             dropped={newSessionDrop}
             onOpenSession={selectSession}
             onMoreSessions={openAdminFor}
+            onDraftSaved={() => {
+              itemsState.refresh();
+              if (compactChrome) closeNewSession();
+            }}
+            onDraftDeleted={() => {
+              itemsState.refresh();
+              closeNewSession();
+            }}
             // 手机是盖在列表上的整页，要有自己的关闭钮；桌面与宽屏网页靠侧栏选会话让位，不传。
             onClose={compactChrome ? closeNewSession : undefined}
-            onLaunched={(tempId, launchedProvider, message, files) => {
+            onLaunched={(tempId, launchedProvider, message, files, itemId) => {
+              // 若是由某条事项发起的主线或子会话：把会话绑定到事项（临时负 id 在认领时自动迁移到真实 id）。
+              if (itemId != null) {
+                void itemLinkSession(
+                  itemId,
+                  tempId,
+                  newSessionOpen.itemRole ?? "main",
+                  null,
+                )
+                  .then(() => itemsState.refresh())
+                  .catch((error) => setSendError(formatBackendError(error, t.locale)));
+              }
               // 手机：新建页那条历史原地换成对话记录，右滑从新会话直接回列表，不先「白退一步」。
               handOffToChat();
               // 对话界面（ACP）的新会话：后端已经建好真实会话（正数 id），没有终端要等，第一句话直接发。
@@ -1580,6 +1692,27 @@ export function ChatWindow() {
         )}
         items={titleItems}
       />
+      {/* 子会话面包屑：清楚标出「隶属于哪条主线」，一键返回主线对话或打开进展面板。 */}
+      {currentSessionItemLink && currentSessionItemLink.mainSessionId != null && currentSessionItemLink.mainSessionId !== sessionId && (
+        <div className="chat-item-breadcrumb" data-testid="chat-item-breadcrumb">
+          <button
+            type="button"
+            className="chat-item-breadcrumb-back"
+            onClick={() => selectSession(currentSessionItemLink.mainSessionId!)}
+          >
+            <Icon glyph={icChevronLeft} size={14} />
+            <span>{t.items.parentBreadcrumb(currentSessionItemLink.item.title)}</span>
+          </button>
+          <span className="chat-item-breadcrumb-tag">{t.items.childRoleTag}</span>
+          <button
+            type="button"
+            className="chat-item-breadcrumb-progress"
+            onClick={panelHost.titleBar.onToggleItem}
+          >
+            {t.items.tabLabel}
+          </button>
+        </div>
+      )}
       <DelegationEditors>
       <ConversationView
         chatPage={chatPage}

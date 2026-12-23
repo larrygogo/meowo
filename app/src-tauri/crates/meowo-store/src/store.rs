@@ -108,7 +108,7 @@ pub struct SessionContext {
 /// 失败（busy handler 不生效）。IMMEDIATE 开局即取写锁（冲突走 busy_timeout 等待），
 /// 配本守卫保证任何错误路径都不会把写锁/未决事务留在连接上。
 pub(crate) struct ImmediateTx<'a> {
-    conn: &'a Connection,
+    pub(crate) conn: &'a Connection,
     committed: bool,
 }
 
@@ -251,7 +251,8 @@ impl Store {
     /// v36: sessions 加 origin_known 列（这条会话由认得 created_in_meowo 的版本写入，来源可信）。
     /// v37: 加 session_profile_history 表（会话换账号前在哪个账号、用到什么时候）。
     /// v38: 加 session_bindings 表（一条对话先后用过的原生会话，对话里换引擎用）。
-    const USER_VERSION: i64 = 38;
+    /// v39: 加 items / item_sessions / item_ledger 表（工作区事项主线、主从会话关联、AI 进展台账）。
+    const USER_VERSION: i64 = 39;
 
     /// 一次性建表 + 迁移 + 建索引，用 `PRAGMA user_version` 门控：已是最新版直接返回，
     /// 避免 statusline/hook 每次 open 都重跑 DDL 与注定失败的 ALTER（hot-path 浪费）。
@@ -3394,5 +3395,21 @@ mod session_context_noop_tests {
         );
         drop((writer, watcher));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod item_migration_tests {
+    use super::*;
+
+    #[test]
+    fn upgrade_from_v38_keeps_bindings_and_creates_items() {
+        let db = Store::open_in_memory().unwrap();
+        db.conn.execute_batch("DROP TABLE item_ledger; DROP TABLE item_sessions;
+            DROP TABLE items; PRAGMA user_version=38;").unwrap();
+        Store::init(&db.conn).unwrap();
+        for table in ["session_bindings", "items", "item_sessions", "item_ledger"] {
+            db.conn.prepare(&format!("SELECT 1 FROM {table}")).unwrap();
+        }
     }
 }

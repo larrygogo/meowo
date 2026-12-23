@@ -219,4 +219,53 @@ CREATE TABLE IF NOT EXISTS session_profile_history (
 );
 CREATE INDEX IF NOT EXISTS ix_session_profile_history_session
     ON session_profile_history(session_id);
+
+-- items(v39): 挂在工作区下的事项主线。未开始时无关联会话，开始后挂载主会话与子会话，
+-- 状态从关联会话实时推导，不手工拖列。
+CREATE TABLE IF NOT EXISTS items (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    workspace_cwd     TEXT NOT NULL,
+    title             TEXT NOT NULL,
+    note              TEXT NOT NULL DEFAULT '',
+    plan              TEXT NOT NULL DEFAULT '',
+    conclusion        TEXT NOT NULL DEFAULT '',
+    attachments_json  TEXT NOT NULL DEFAULT '[]',
+    source_label      TEXT NOT NULL DEFAULT '',
+    source_session_id INTEGER,
+    done              INTEGER NOT NULL DEFAULT 0,
+    done_at           INTEGER,
+    created_at        INTEGER NOT NULL,
+    updated_at        INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_items_workspace_done
+    ON items(workspace_cwd, done, updated_at DESC);
+
+-- item_sessions(v39): 事项与会话的主从关联。一个会话至多归属一条事项。
+-- role: 'main' = 主线会话，'child' = 派出的子会话或延续会话。
+CREATE TABLE IF NOT EXISTS item_sessions (
+    item_id     INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    session_id  INTEGER NOT NULL UNIQUE,
+    role        TEXT NOT NULL DEFAULT 'main',
+    summary     TEXT NOT NULL DEFAULT '',
+    created_at  INTEGER NOT NULL,
+    PRIMARY KEY(item_id, session_id)
+);
+CREATE INDEX IF NOT EXISTS ix_item_sessions_item
+    ON item_sessions(item_id, created_at ASC);
+
+-- item_ledger(v39): 由 AI 自动同步维护的进展台账（不做手工待办勾选框）。
+-- status: 'open' | 'active' | 'done' | 'dropped'
+CREATE TABLE IF NOT EXISTS item_ledger (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id     INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    external_id TEXT,
+    text        TEXT NOT NULL,
+    note        TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'open',
+    order_idx   INTEGER NOT NULL DEFAULT 0,
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_item_ledger_item
+    ON item_ledger(item_id, order_idx ASC, id ASC);
 "#;

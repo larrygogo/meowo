@@ -162,7 +162,7 @@ describe("对话里的入口", () => {
 describe("面板处理定位请求", () => {
   function actionsMock() {
     return {
-      activate: vi.fn(), move: vi.fn(), close: vi.fn(), openDiff: vi.fn(), openFiles: vi.fn(), openLead: vi.fn(), newTerminal: vi.fn(), restartTerminal: vi.fn(), newBrowser: vi.fn(),
+      activate: vi.fn(), move: vi.fn(), close: vi.fn(), openDiff: vi.fn(), openFiles: vi.fn(), openLead: vi.fn(), openItem: vi.fn(), newTerminal: vi.fn(), restartTerminal: vi.fn(), newBrowser: vi.fn(),
       show: vi.fn(), hide: vi.fn(), toggle: vi.fn(), toggleExpanded: vi.fn(), cycle: vi.fn(), toggleFiles: vi.fn(), toggleTerminal: vi.fn(), openUrl: vi.fn(),
       revealDiff: vi.fn(), revealFile: vi.fn(), consumeReveal: vi.fn(),
     } satisfies PanelActions;

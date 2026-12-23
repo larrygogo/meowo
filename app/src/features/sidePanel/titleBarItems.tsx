@@ -13,8 +13,8 @@ type T = ReturnType<typeof useT>;
 
 const infoIcon = (size: IconSize) => <Icon glyph={icList} size={size} />;
 
-/** 侧边面板对标题栏的贡献：会话信息栏开关、面板开关。 */
-export function usePanelTitleItems({ info = null, cwd, panelOpen, onTogglePanel, panelAgentBusy = false, panelWaiting = false }: {
+/** 侧边面板对标题栏的贡献：会话信息栏开关、事项进展开关、面板开关。 */
+export function usePanelTitleItems({ info = null, cwd, panelOpen, onTogglePanel, panelAgentBusy = false, panelWaiting = false, itemProgress = null }: {
   /** 会话信息栏开关（面板收起时才有，同 Kimi Code 的「显示 / 隐藏会话信息」）。 */
   info?: { open: boolean; onToggle: () => void } | null;
   cwd: string | null;
@@ -22,12 +22,42 @@ export function usePanelTitleItems({ info = null, cwd, panelOpen, onTogglePanel,
   onTogglePanel: () => void;
   panelAgentBusy?: boolean;
   panelWaiting?: boolean;
+  /** 当前会话归属事项时的「进展」入口（普通问答无计划/台账时保持轻静）。 */
+  itemProgress?: { open: boolean; badge?: string | null; onToggle: () => void } | null;
 }): ToolbarItem[] {
   const t = useT();
   return [
+    itemProgressTitleItem({ itemProgress, t }),
     sessionInfoTitleItem({ info, t }),
     panelToggleTitleItem({ cwd, panelOpen, onTogglePanel, panelAgentBusy, panelWaiting, t }),
   ];
+}
+
+export function itemProgressTitleItem({ itemProgress, t }: { itemProgress: { open: boolean; badge?: string | null; onToggle: () => void } | null; t: T }): ToolbarItem {
+  return {
+    id: "item-progress",
+    group: "4_view",
+    order: 15,
+    when: !!itemProgress,
+    // 手机竖屏保留在顶栏（同「改动」胶囊），不因窄屏被收进 ⋯ 菜单导致找不到「进展」入口。
+    collapse: remoteUi() ? null : titleCollapse("info"),
+    render: () => itemProgress && (
+      <button
+        type="button"
+        className={"chat-todo-btn chat-item-progress-btn" + (itemProgress.open ? " is-active" : "")}
+        data-tip={t.items.tabTip}
+        aria-label={t.items.tabLabel}
+        aria-pressed={itemProgress.open}
+        data-testid="title-item-progress-btn"
+        onClick={itemProgress.onToggle}
+      >
+        {infoIcon(14)}
+        <span className="chat-item-progress-label">{t.items.tabLabel}</span>
+        {itemProgress.badge && <span className="chat-item-progress-badge">{itemProgress.badge}</span>}
+      </button>
+    ),
+    menu: () => (itemProgress ? [{ key: "item-progress", label: t.items.tabLabel, icon: infoIcon(14), onClick: itemProgress.onToggle }] : []),
+  };
 }
 
 /** 会话信息栏开关（面板收起时才有，同 Kimi Code 的「显示 / 隐藏会话信息」）。 */

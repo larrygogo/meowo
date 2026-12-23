@@ -38,6 +38,9 @@ const NOTIFY_USER: &str = meowo_agent::images::NOTIFY_USER;
 const ASK_FORM: &str = meowo_agent::images::ASK_FORM;
 const SHOW_HTML: &str = meowo_agent::images::SHOW_HTML;
 const SHOW_COPYABLE: &str = meowo_agent::images::SHOW_COPYABLE;
+const ADD_ITEM: &str = "add_item";
+const UPDATE_ITEM: &str = "update_item";
+const FINISH_ITEM: &str = "finish_item";
 
 /// 不受浏览器开关约束的那组（发图、对照、方案卡、交文件、提醒、表单、视图卡）。
 fn is_image_tool(name: &str) -> bool {
@@ -111,7 +114,7 @@ fn respond(message: &Value, channel: Option<&(String, String)>, options: Options
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             let (content, is_error) = match channel {
-                Some(_) if !matches!(name, "session_context" | "memory_save" | "memory_review" | "memory_search" | "memory_update" | "memory_forget" | "memory_feedback") && !is_image_tool(name) && !options.browser => (
+                Some(_) if !matches!(name, ADD_ITEM | UPDATE_ITEM | FINISH_ITEM | "session_context" | "memory_save" | "memory_review" | "memory_search" | "memory_update" | "memory_forget" | "memory_feedback") && !is_image_tool(name) && !options.browser => (
                     vec![json!({ "type": "text", "text": "用户在 Meowo 设置里关掉了「允许 agent 操作面板浏览器」，这组工具现在不能用。" })],
                     true,
                 ),
@@ -161,6 +164,20 @@ fn prepare_args(tool: &str, mut args: Value) -> Value {
                     if let Some(path) = absolute_source(source, cwd.as_deref()) {
                         option[key] = json!(path.to_string_lossy());
                     }
+                }
+            }
+        }
+        return args;
+    }
+    if tool == ADD_ITEM {
+        let cwd = std::env::current_dir().ok();
+        if let Some(images) = args.get_mut("images").and_then(Value::as_array_mut) {
+            for img in images {
+                let Some(source) = img.as_str().map(str::trim) else {
+                    continue;
+                };
+                if let Some(path) = absolute_source(source, cwd.as_deref()) {
+                    *img = json!(path.to_string_lossy());
                 }
             }
         }
@@ -418,8 +435,67 @@ fn show_copyable_tool() -> Value {
     )
 }
 
+fn add_item_tool() -> Value {
+    tool(
+        ADD_ITEM,
+        "在 Meowo 工作区记下一条新事项（未开始状态，不启动新会话）。用户在当前会话中提到「记下来」「回头弄」或发现另一个待处理问题时调用。来源由 Meowo 按当前会话自动填写，不需要自己写。支持附带本机图片路径。",
+        json!({
+            "title": { "type": "string", "description": "事项标题，一句话说清要做什么（动词开头，60 字以内）" },
+            "note": { "type": "string", "description": "可选。背景、复现步骤、现象说明或链接" },
+            "workspace": { "type": "string", "description": "可选。目标工作区名称或目录；不填则记进当前会话所在工作区" },
+            "images": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "可选。要附带的本机图片路径列表（会复制到 Meowo 持久目录）"
+            }
+        }),
+        &["title"],
+    )
+}
+
+fn update_item_tool() -> Value {
+    let ledger_entry = json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string", "description": "可选。条目稳定编号" },
+            "text": { "type": "string", "description": "这项具体内容（一句话）" },
+            "status": { "type": "string", "enum": ["open", "active", "done", "dropped"], "description": "open=待处理，active=正在做，done=已做完，dropped=决定不做" },
+            "note": { "type": "string", "description": "可选。补充说明或阶段结论" }
+        },
+        "required": ["text", "status"]
+    });
+    tool(
+        UPDATE_ITEM,
+        "更新当前会话关联事项的备注、当前方案、阶段结论或进展台账（只允许改当前会话关联的事项）。调研完或推进完一步后调用，这样用户在右侧进展面板就能一眼看到方案、已做/未做/不做的项，换另一个会话继续时也能自动带上结论。",
+        json!({
+            "item_id": { "type": "integer", "description": "可选。事项编号；不填则自动更新当前会话关联的事项" },
+            "note": { "type": "string", "description": "可选。更新事项备注或追加说明" },
+            "plan": { "type": "string", "description": "可选。当前推进方案（简明几句话）" },
+            "conclusion": { "type": "string", "description": "可选。阶段结论或根因总结（下次派子会话或换 Agent 继续时会自动带上）" },
+            "ledger": {
+                "type": "array",
+                "items": ledger_entry,
+                "description": "可选。整份最新进展台账列表（会替换旧台账）"
+            }
+        }),
+        &[],
+    )
+}
+
+fn finish_item_tool() -> Value {
+    tool(
+        FINISH_ITEM,
+        "把当前会话关联的事项标记为已完成并收起。只在确认这件事项已经收尾交付时调用。",
+        json!({
+            "item_id": { "type": "integer", "description": "可选。事项编号；不填则完成当前会话关联的事项" },
+            "conclusion": { "type": "string", "description": "可选。最终结论（比如改了什么、PR 或验证结果）" }
+        }),
+        &[],
+    )
+}
+
 fn tools(options: Options) -> Vec<Value> {
-    let mut list = vec![send_image_tool(), compare_images_tool(), offer_choices_tool(), send_file_tool(), notify_user_tool(), ask_form_tool(), show_html_tool(), show_copyable_tool()];
+    let mut list = vec![send_image_tool(), compare_images_tool(), offer_choices_tool(), send_file_tool(), notify_user_tool(), ask_form_tool(), show_html_tool(), show_copyable_tool(), add_item_tool(), update_item_tool(), finish_item_tool()];
     let keywords = json!({"type":"array","maxItems":12,"items":{"type":"string","maxLength":64}});
     let fields = json!({
         "scope":{"type":"string","enum":["global","workspace","project"]},
@@ -624,7 +700,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             names(&list),
-            ["send_image", "compare_images", "offer_choices", "send_file", "notify_user", "ask_form", "show_html", "show_copyable", "memory_save", "memory_update", "memory_forget", "memory_feedback", "memory_review", "memory_search", "session_context"].map(String::from).to_vec()
+            ["send_image", "compare_images", "offer_choices", "send_file", "notify_user", "ask_form", "show_html", "show_copyable", "add_item", "update_item", "finish_item", "memory_save", "memory_update", "memory_forget", "memory_feedback", "memory_review", "memory_search", "session_context"].map(String::from).to_vec()
         );
         let reply = respond(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "browser_snapshot" } }), Some(&channel), IMAGES_ONLY).unwrap();
         assert_eq!(reply["result"]["isError"], true);

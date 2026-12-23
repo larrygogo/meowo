@@ -1,6 +1,7 @@
 import { useState, type MutableRefObject } from "react";
 import { ChatSidebar, SidebarHeaderSlot } from "../views/ChatSidebar";
 import { openNewSessionWindow } from "../api";
+import type { ItemsStoreState } from "../features/items/useItems";
 import { useT } from "../i18n";
 import { RemoteSettingsScreen, type RemoteSettingsPage } from "./RemoteSettings";
 import { RemoteTabBar, type RemoteTab } from "./RemoteTabBar";
@@ -8,14 +9,17 @@ import { RemoteTabBar, type RemoteTab } from "./RemoteTabBar";
 /// 手机竖屏的首页：大标题 + 一屏内容 + 浮动胶囊底栏。底栏在「会话」「设置」两屏间切换，
 /// 「新建」打开新建会话浮层。切到设置时会话列表只是藏起来不卸载：搜索词、页签、滚动位置
 /// 都留着，切回来不用重新拉一遍。
-export function RemoteSessionList({ hidden = false, activeId, approvalAwaitingIds, visibleOrderRef, searchInputRef, onSelect, onPrefetch }: {
+export function RemoteSessionList({ hidden = false, activeId, activeItemId = null, itemsState, approvalAwaitingIds, visibleOrderRef, searchInputRef, onSelect, onSelectItem, onPrefetch }: {
   /** 在对话页时藏起来（不卸载，M-1）：返回列表时状态原样。 */
   hidden?: boolean;
   activeId: number;
+  activeItemId?: number | null;
+  itemsState?: ItemsStoreState;
   approvalAwaitingIds: ReadonlySet<number>;
   visibleOrderRef?: MutableRefObject<number[]>;
   searchInputRef?: MutableRefObject<HTMLInputElement | null>;
   onSelect: (id: number) => void;
+  onSelectItem?: (itemId: number) => void;
   onPrefetch?: (id: number) => void;
 }) {
   const t = useT();
@@ -37,10 +41,13 @@ export function RemoteSessionList({ hidden = false, activeId, approvalAwaitingId
         <SidebarHeaderSlot.Provider value={headerSlot}>
         <ChatSidebar
           activeId={activeId}
+          activeItemId={activeItemId}
+          itemsState={itemsState}
           approvalAwaitingIds={approvalAwaitingIds}
           visibleOrderRef={visibleOrderRef}
           searchInputRef={searchInputRef}
           onSelect={onSelect}
+          onSelectItem={onSelectItem}
           onPrefetch={onPrefetch}
           onCollapse={() => {}}
         />

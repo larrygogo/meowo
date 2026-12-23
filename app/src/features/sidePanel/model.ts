@@ -1,10 +1,18 @@
 import { useMemo } from "react";
-import type { GitDiffSummaryDto, RepoChangesDto } from "../../api";
+import type { GitDiffSummaryDto, ItemDto, LiveSession, RepoChangesDto } from "../../api";
+import type { ItemProgressPanelActions } from "../items/ItemProgressPanel";
 import type { ReviewComment } from "../../views/chat/diffComments";
 import type { LeadTaskState } from "../../views/chat/LeadPanel";
 import { singleRepo } from "../../views/chat/diffShared";
 import { useWorkspaces, workspaceOf } from "../../workspaces";
 import { workspaceFileRootModel } from "../workspace/fileRoots";
+
+export type SessionItemPanelData = {
+  item: ItemDto;
+  allItems: readonly ItemDto[];
+  sessionMap: ReadonlyMap<number, LiveSession>;
+  actions: ItemProgressPanelActions;
+};
 
 /**
  * 右侧面板（桌面 SidePanel、手机 RemotePanel）要的会话数据与动作，合成一个对象传进外壳。
@@ -40,19 +48,21 @@ export type SessionPanelModel = {
   onInsertPrompt: ((text: string) => void) | null;
   /** 会话的 Lead 任务（与停靠区共用一份）；null = 没接 Lead。 */
   lead: LeadTaskState | null;
+  /** 当前会话归属的事项数据（进展页签用）；null = 普通对话，未关联事项。 */
+  itemData?: SessionItemPanelData | null;
 };
 
 export function useSessionPanelModel(model: SessionPanelModel): SessionPanelModel {
   const {
     sessionId, cwd, summary, repos, selectedRoot, onSelectRoot, onChanged, comments, onAddComment, onRemoveComment,
-    touchedPaths, turnTouchedPaths, browserSuggestions, onMention, onInsertPrompt, lead,
+    touchedPaths, turnTouchedPaths, browserSuggestions, onMention, onInsertPrompt, lead, itemData,
   } = model;
   return useMemo(() => ({
     sessionId, cwd, summary, repos, selectedRoot, onSelectRoot, onChanged, comments, onAddComment, onRemoveComment,
-    touchedPaths, turnTouchedPaths, browserSuggestions, onMention, onInsertPrompt, lead,
+    touchedPaths, turnTouchedPaths, browserSuggestions, onMention, onInsertPrompt, lead, itemData,
   }), [
     sessionId, cwd, summary, repos, selectedRoot, onSelectRoot, onChanged, comments, onAddComment, onRemoveComment,
-    touchedPaths, turnTouchedPaths, browserSuggestions, onMention, onInsertPrompt, lead,
+    touchedPaths, turnTouchedPaths, browserSuggestions, onMention, onInsertPrompt, lead, itemData,
   ]);
 }
 

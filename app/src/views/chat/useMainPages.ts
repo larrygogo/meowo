@@ -10,7 +10,22 @@ import { NEW_SESSION_EVENT, remoteUi, SELECT_SESSION_EVENT } from "../../remoteM
 import { useHistoryLayer } from "../../hooks/useHistoryLayer";
 import { OPEN_SETTINGS_EVENT } from "../../settingsNav";
 
-type NewSessionPrefill = { cwd?: string | null; provider?: string | null };
+import type { Attachment } from "./drafts";
+
+export type NewSessionPrefill = {
+  cwd?: string | null;
+  provider?: string | null;
+  /** 从侧栏点开未开始的草稿，或从主线「派子会话」进来时的预填字段。 */
+  itemId?: number | null;
+  itemRole?: "main" | "child" | null;
+  itemTitle?: string | null;
+  /** 草稿自动填入的来源（如「来自：…会话」），仅用于草稿页顶部的轻提示。 */
+  itemSourceLabel?: string | null;
+  /** 是否以「编辑未开工草稿」模式打开（直接编辑内容，按发送就原地开聊并绑定为主线）。 */
+  draftItem?: boolean;
+  initialPrompt?: string | null;
+  initialAttachments?: Attachment[] | null;
+};
 type AdminStatus = "all" | "open" | "done";
 export type SettingsPageRequest = { section: string | null; nonce: number };
 
@@ -87,6 +102,14 @@ export function useMainPages({ resetTo, closeOverlay, onBeforeOpenSettings }: {
     setNewSessionOpen(null);
     setAdminOpen(false);
   }, []);
+
+  const openNewSessionForItem = useCallback((prefill: NewSessionPrefill) => {
+    closeOverlay();
+    setSettingsOpen(false);
+    setAdminOpen(false);
+    setNewSessionDrop(null);
+    setNewSessionOpen({ ...prefill, nonce: Date.now() });
+  }, [closeOverlay]);
 
   const openAdmin = useCallback(() => showAdmin("all", []), [showAdmin]);
   const openAdminDone = useCallback(() => showAdmin("done", []), [showAdmin]);
@@ -173,6 +196,7 @@ export function useMainPages({ resetTo, closeOverlay, onBeforeOpenSettings }: {
 
   return {
     adminOpen, adminStatus, adminWorkspaces, newSessionOpen, newSessionDrop, newSessionOpenRef,
+    openNewSessionForItem,
     settingsOpen, settingsRequest, settingsOpenRef, openSettingsPage, closeSettingsPage,
     openAdmin, openAdminDone, openAdminFromOverlay, openAdminFor, closeAdmin, leavePages, selectSession, selectFromOverlay, dropPaths,
     closeNewSession, handOffToChat,

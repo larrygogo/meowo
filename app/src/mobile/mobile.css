@@ -539,7 +539,7 @@ body.remote-ui .is-remote-compact .chat-model-pill-effort { flex: none; }
    形态照 iOS 原生应用：大标题、一屏内容、浮在内容上的胶囊底栏（会话 / 新建 / 设置）。
    层级只有两层：页面底 L0（--cc-l0）和压在上面的 L2 卡（--cc-panel-raised）。 */
 body.remote-ui .chat-window.is-remote-list .chat-body { display: none; }
-/* 列表上开着新建页：新建页挂在 chat-body 里（fixed 盖满整屏），chat-body 得留着它；对话主区自己是 hidden。 */
+/* 列表上开着新建页（含草稿编辑态）：它挂在 chat-body 里（fixed 盖满整屏），chat-body 得留着它；对话主区自己是 hidden。 */
 body.remote-ui .chat-window.is-remote-list .chat-body:has(.chat-newsession-main.is-remote) { display: flex; }
 .remote-session-list {
   /* 底栏占位：胶囊高 54 + 离底 max(12px, 安全区) + 与内容的间隙 14。滚动内容的末尾留这么多，
@@ -2386,3 +2386,21 @@ body.remote-ui .chat-sidebar:not(.remote-session-list *) .chat-workspace-actions
 /* API 账号的 token 用量：窄屏图例两列对齐。 */
 .remote-usage-provider .tok-legend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 16px; }
 .remote-usage-provider .tok-legend-row { justify-content: space-between; }
+
+/* 手机端事项触控热区（≥ 44px）与安全区适配 */
+body.remote-ui .item-btn,
+body.remote-ui .item-mini-btn,
+body.remote-ui .nsp-draft-btn {
+  min-height: 36px;
+}
+body.remote-ui .item-modal-close {
+  width: 44px;
+  height: 44px;
+}
+body.remote-ui .item-ledger-act {
+  min-height: 32px;
+  padding: 4px 6px;
+}
+body.remote-ui .item-modal-foot {
+  padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+}

@@ -41,6 +41,8 @@ import { icChevronsDownUp, icChevronsUpDown, icClock, icFilter, icGrip, icMinus,
 import { icCheck, icChevronDown, icFolder, icFolderOpen, icFolders, icFoldersOpen, icMore, icSearch, icSettings } from "../icons/glyphs";
 import { canContinueHere, confirmContinueHere } from "../externalSessions";
 import { FALLBACK_GRID } from "./chat/terminalGrid";
+import type { ItemsStoreState } from "../features/items/useItems";
+import { SidebarChildSessions, SidebarWorkspaceItems } from "../features/items/SidebarItemTree";
 import "../features/delegation/delegation.css";
 
 /** 每翻一页新增的会话数。滚到底自动加载下一页，直到后端带回 next_cursor = null 为止。 */
@@ -256,9 +258,13 @@ function SidebarEmptyNext({ newSessionActive, t }: { newSessionActive: boolean; 
   );
 }
 
-function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visibleOrderRef, attentionIdsRef, searchInputRef, width, remoteSettings = false, statusBar, onSelect, onPrefetch, onCollapse, onOpenAdmin, onOpenSettings }: {
+function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSessionActive, approvalAwaitingIds, visibleOrderRef, attentionIdsRef, searchInputRef, width, remoteSettings = false, statusBar, onSelect, onSelectItem, onPrefetch, onCollapse, onOpenAdmin, onOpenSettings }: {
   statusBar?: React.ReactNode;
   activeId: number;
+  /** 主区正开着未开始草稿时的高亮 id。 */
+  activeItemId?: number | null;
+  /** 工作区事项全量状态（由 ChatWindow / RemoteSessionList 共享传入）。 */
+  itemsState?: ItemsStoreState;
   /** 主区正开着新建会话页：「新建会话」行高亮（对照 Kimi），会话行都不高亮。 */
   newSessionActive?: boolean;
   /** 有待授权请求的非当前会话：靠这里的徽标召唤用户。后端 **会** 为 broker 接管的审批把
@@ -279,6 +285,8 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
    *  宽屏走停靠侧栏、不进列表页，主题和保持唤醒找不到入口（调研 m7）。 */
   remoteSettings?: boolean;
   onSelect: (id: number) => void;
+  /** 选中未开始的草稿：直接带着草稿正文和截图打开新建页，按发送即原地开聊。 */
+  onSelectItem?: (itemId: number) => void;
   /** 预取首屏（父层 historyCache）：手指按下、鼠标悬停片刻即触发，点进去时多半已有快照。 */
   onPrefetch?: (id: number) => void;
   onCollapse: () => void;
@@ -914,6 +922,12 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     });
   // eslint-disable-next-line react-hooks/exhaustive-deps -- sortMode 是重排信号，切排序方式时按置顶再排一次，保留原行为
   }, [sessions, starred, sortMode, agentFilter]);
+  const sessionMap = useMemo(() => {
+    const map = new Map<number, LiveSession>();
+    for (const s of sessions ?? []) map.set(s.session.id, s);
+    return map;
+  }, [sessions]);
+  const nestedChildren = itemsState?.nestedChildSessionIds;
   // 外部会话（不是在 Meowo 里建的）由后端按设置「显示外部会话」过滤：关着时根本不在这一页里，
   // 开着时和其他会话同一套排序、分组，不单独成组（2026-12-06 用户：勾上后按正常逻辑展示）。
   const hierarchy = useMemo(() => {
@@ -937,7 +951,14 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     });
     return { byParent, childParent, topLevel };
   }, [orderedAll, delegationLinks]);
-  const ordered = hierarchy.topLevel;
+  const ordered = useMemo(() => {
+    if (!nestedChildren?.size || search.trim()) return hierarchy.topLevel;
+    const loaded = new Set(hierarchy.topLevel.map(row => row.session.id));
+    return hierarchy.topLevel.filter(({ session }) => {
+      const main = itemsState?.bySessionId.get(session.id)?.mainSessionId;
+      return !nestedChildren.has(session.id) || main == null || !loaded.has(main);
+    });
+  }, [hierarchy.topLevel, nestedChildren, search, itemsState]);
   const childrenByParent = useMemo(() => {
     const rows = new Map<number, LiveSession[]>();
     const byId = new Map((sessions ?? []).map((item) => [item.session.id, item]));
@@ -1569,6 +1590,34 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
     );
   };
 
+  const renderItemWithChildren = (item: LiveSession) => {
+    const link = itemsState?.bySessionId.get(item.session.id);
+    const isMainWithChildren = link && link.mainSessionId === item.session.id && link.item.sessions.length > 1;
+    const children = childrenByParent.get(item.session.id) ?? [];
+    const row = children.length === 0 ? renderItem(item) : (
+      <div key={item.session.id} className="chat-sidebar-hierarchy" data-parent-session-id={item.session.id}>
+        {renderItem(item)}
+        <div className="chat-sidebar-child-list" aria-label={item.task_title || t.sticker.waitingFirstInput}>
+          {children.map((child) => renderItem(child, true))}
+        </div>
+      </div>
+    );
+    if (!isMainWithChildren) return row;
+    return (
+      <Fragment key={`tree-${item.session.id}`}>
+        {row}
+        <SidebarChildSessions
+          item={link.item}
+          mainSessionId={item.session.id}
+          activeSessionId={activeId}
+          sessionMap={sessionMap}
+          approvalAwaitingIds={approvalAwaitingIds}
+          onSelectSession={onSelect}
+        />
+      </Fragment>
+    );
+  };
+
   return (
     <aside className="chat-sidebar" style={width != null ? { width } : undefined}>
       {/* macOS：红绿灯独占一行（52px 带内垂直居中），按钮行整行下移——挤在红绿灯
@@ -1856,18 +1905,19 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
                   {/* 组内的行包一层：手机列表里它是一张分组卡（一组一张、行间细线），
                       别处 display: contents，布局与不包时逐像素一样。 */}
                   <div className="chat-sidebar-group-card">
-                  {shown.map((item) => {
-                    const children = childrenByParent.get(item.session.id) ?? [];
-                    if (children.length === 0) return renderItem(item);
-                    return (
-                      <div key={`hierarchy:${item.session.id}`} className="chat-sidebar-hierarchy" data-parent-session-id={item.session.id}>
-                        {renderItem(item)}
-                        <div className="chat-sidebar-child-list" aria-label={item.task_title || t.sticker.waitingFirstInput}>
-                          {children.map((child) => renderItem(child, true))}
-                        </div>
-                      </div>
-                    );
-                  })}
+                  {!isFolded && itemsState && onSelectItem && group.cwd && (
+                    <SidebarWorkspaceItems
+                      items={itemsState.byWorkspace.get(pathKey(group.cwd)) ?? []}
+                      archivedView={archivedView}
+                      activeItemId={activeItemId}
+                      activeSessionId={activeId}
+                      sessionMap={sessionMap}
+                      approvalAwaitingIds={approvalAwaitingIds}
+                      onSelectItem={onSelectItem}
+                      onSelectSession={onSelect}
+                    />
+                  )}
+                  {shown.map(renderItemWithChildren)}
                   </div>
                 </div>
                 )}
@@ -1875,18 +1925,43 @@ function ChatSidebarImpl({ activeId, newSessionActive, approvalAwaitingIds, visi
               );
             })
           // 不分组时整份列表也是一张卡（同分组卡），不再一行一卡。
-          : <div className="chat-sidebar-group-card">{(ordered ?? []).map((item) => {
-            const children = childrenByParent.get(item.session.id) ?? [];
-            if (children.length === 0) return renderItem(item);
+          : <div className="chat-sidebar-group-card">{(ordered ?? []).map(renderItemWithChildren)}</div>}
+        {/* 尚无任何会话、但已有未开始事项的工作区组：让新记下的事项立即可见可点。 */}
+        {!search.trim() && itemsState && onSelectItem && (() => {
+          const renderedWsKeys = new Set((renderedGroups ?? []).map((g) => pathKey(g.group.cwd ?? "")));
+          const orphanEntries = [...itemsState.byWorkspace.entries()].filter(([wsKey, list]) => {
+            if (renderedWsKeys.has(wsKey)) return false;
+            if (dirFilter && pathKey(dirFilter) !== wsKey) return false;
+            return list.some((it) => (archivedView ? it.done : !it.done));
+          });
+          if (orphanEntries.length === 0) return null;
+          return orphanEntries.map(([wsKey, list]) => {
+            const wsCwd = list[0]?.workspaceCwd ?? "";
             return (
-              <div key={`hierarchy:${item.session.id}`} className="chat-sidebar-hierarchy" data-parent-session-id={item.session.id}>
-                {renderItem(item)}
-                <div className="chat-sidebar-child-list" aria-label={item.task_title || t.sticker.waitingFirstInput}>
-                  {children.map((child) => renderItem(child, true))}
+              <div key={`item-only-${wsKey}`} className="chat-sidebar-group">
+                <WorkspaceHeader
+                  cwd={wsCwd}
+                  count={list.length}
+                  folded={false}
+                  onToggle={() => {}}
+                  leading={<Icon glyph={workspaceOf(wsCwd) ? icFoldersOpen : icFolderOpen} size={16} className="chat-workspace-folder" />}
+                />
+                <div className="chat-sidebar-group-card">
+                  <SidebarWorkspaceItems
+                    items={list}
+                    archivedView={archivedView}
+                    activeItemId={activeItemId}
+                    activeSessionId={activeId}
+                    sessionMap={sessionMap}
+                    approvalAwaitingIds={approvalAwaitingIds}
+                    onSelectItem={onSelectItem}
+                    onSelectSession={onSelect}
+                  />
                 </div>
               </div>
             );
-          })}</div>}
+          });
+        })()}
         {/* 下一页在路上。挂在真实在途状态上：翻页失败会清掉它，不会留下一个永远
             转不完的 loading 行。 */}
         {sessions !== null && sessions.length > 0 && growing && (

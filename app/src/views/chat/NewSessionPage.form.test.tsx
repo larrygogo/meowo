@@ -9,6 +9,8 @@ import { render, screen, fireEvent, waitFor, cleanup, act, within } from "@testi
 // （否则 TDZ：ReferenceError: Cannot access 'api' before initialization）。
 const api = vi.hoisted(() => ({
   newSession: vi.fn(),
+  itemCreate: vi.fn(),
+  itemUpdate: vi.fn(),
   recentCwds: vi.fn(),
   checkProviderHooks: vi.fn(),
   getSettings: vi.fn(),
@@ -449,6 +451,19 @@ describe("新建会话表单（新建页）", () => {
     fireEvent.click(screen.getByTestId("nsp-send"));
     await waitFor(() => expect(api.newSession).toHaveBeenCalled());
     expect(api.newSession.mock.calls[0][2]).not.toHaveProperty("effort");
+  });
+
+  it("新建页首次保存事项后直接发送时交回草稿编号", async () => {
+    api.newSession.mockResolvedValue(-7);
+    api.itemCreate.mockResolvedValue({ id: 42 });
+    api.itemUpdate.mockResolvedValue({ id: 42 });
+    const onLaunched = renderPage();
+    await screen.findByTestId("nsp-agent");
+    fireEvent.change(screen.getByTestId("nsp-input"), { target: { value: "处理草稿" } });
+    fireEvent.click(screen.getByTestId("nsp-save-draft"));
+    await screen.findByTestId("nsp-delete-draft");
+    fireEvent.click(screen.getByTestId("nsp-send"));
+    await waitFor(() => expect(onLaunched).toHaveBeenCalledWith(-7, "claude", "处理草稿", [], 42));
   });
 
   it("启动成功交回临时负 id；「正在启动」反馈由看板占位卡承担，不再 emit session-starting", async () => {

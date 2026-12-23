@@ -105,7 +105,7 @@ export function SidePanelHost({ host, width, sessionPrUrls }: {
                 maximized={panelState.expanded || compact}
                 onCollapse={panelActions.hide}
                 onToggleMaximize={panelActions.toggleExpanded}
-                activeTab={panel.active?.type === "files" ? "files" : "changes"}
+                activeTab={panel.active?.type === "item" ? "item" : panel.active?.type === "files" ? "files" : "changes"}
                 onTabChange={onRemoteTabChange}
                 reveal={panelState.reveal}
                 onRevealed={panelActions.consumeReveal}

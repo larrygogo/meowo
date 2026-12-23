@@ -1,10 +1,11 @@
 /** 远程模式选文件:临时挂一个隐藏 <input type=file multiple>,点开系统选择器,resolve 选中的 File。
  *  取消(未选)时 change 不触发,靠 window focus 兜底 resolve 空数组,避免 Promise 永挂。 */
-export function pickFilesViaInput(): Promise<File[]> {
+export function pickFilesViaInput(accept?: string): Promise<File[]> {
   return new Promise((resolve) => {
     const input = document.createElement("input");
     input.type = "file";
     input.multiple = true;
+    if (accept) input.accept = accept;
     input.style.display = "none";
     let settled = false;
     const done = (files: File[]) => {
