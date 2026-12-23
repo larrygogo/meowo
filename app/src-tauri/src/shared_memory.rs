@@ -423,6 +423,25 @@ fn approve_in(tx: &Connection, id: i64, text: &str) -> rusqlite::Result<()> {
         [id],
         |row| row.get(0),
     )?;
+    // 复核时把普通候选改成同范围已有正文，保留正式条目的来源、版本和索引。
+    // 其他候选、已归档条目和有前序版本的纠正仍须各自复核，不能连带批准或复活。
+    if original != digest {
+        use rusqlite::OptionalExtension;
+        let duplicate: Option<i64> = tx.query_row(
+            "SELECT m.id FROM memories m JOIN memories candidate ON candidate.scope=m.scope
+             JOIN memory_meta meta ON meta.id=candidate.id
+             WHERE candidate.id=? AND candidate.id IN pending_memory
+             AND meta.previous IS NULL AND meta.conflict=0 AND candidate.id NOT IN memory_completed
+             AND m.digest=? AND m.body=? AND m.id NOT IN pending_memory AND m.id NOT IN memory_archive",
+            params![id, digest, text],
+            |row| row.get(0),
+        ).optional()?;
+        if let Some(existing) = duplicate {
+            forget_in(tx, id)?;
+            tx.execute("UPDATE memory_review SET checked=unixepoch() WHERE id=?", [existing])?;
+            return Ok(());
+        }
+    }
     tx.execute("DELETE FROM memories WHERE body IS NULL AND digest=? AND (scope,session) IN (SELECT scope,session FROM memories WHERE id=?)", params![digest,id])?;
     if tx.execute(
         "UPDATE memories SET body=?,digest=? WHERE id=? AND body IS NOT NULL",

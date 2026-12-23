@@ -211,6 +211,7 @@ pub(super) static CROSS_ACCOUNT: crate::profile::CrossAccountSession = crate::pr
     // `<root>/projects/<项目>/<session-id>.jsonl`
     transcript_depth: 3,
     session_dir_up: 0,
+    append_only_history: false,
     session_buckets: &["file-history", "session-env", "tasks"],
     subagents_beside_transcript: true,
 };

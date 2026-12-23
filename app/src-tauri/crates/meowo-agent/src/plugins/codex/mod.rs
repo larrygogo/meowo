@@ -122,6 +122,7 @@ static CROSS_ACCOUNT: crate::profile::CrossAccountSession = crate::profile::Cros
     // `<root>/sessions/<年>/<月>/<日>/rollout-<时刻>-<session-id>.jsonl`
     transcript_depth: 5,
     session_dir_up: 0,
+    append_only_history: true,
     session_buckets: &[],
     subagents_beside_transcript: false,
 };

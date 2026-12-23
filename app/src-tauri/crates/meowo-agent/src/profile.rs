@@ -66,6 +66,8 @@ pub struct CrossAccountSession {
     /// [`transcript_depth`](Self::transcript_depth)——否则「会话目录」会跑到数据根之外，
     /// 那等于把整个账号搬过去。
     pub session_dir_up: usize,
+    /// 分叉会留下同名的历史前缀，切回原会话时必须逐字节核对，不能按时间覆盖。
+    pub append_only_history: bool,
     /// 其余按 session id 分目录保存的数据桶（相对数据根）：`<桶>/<session-id>/…`。
     pub session_buckets: &'static [&'static str],
     /// 子 agent 数据是否放在「与正文同名的同级目录」（`<项目>/<session-id>/`）。
