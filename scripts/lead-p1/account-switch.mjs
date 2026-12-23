@@ -80,8 +80,9 @@ for (const name of selected.length?selected:Object.keys(agents)) {
     await poll(()=>page.eval(sel=>!!document.querySelector(sel)?.getClientRects().length,BOX),'composer')
     await sleep(900)
     await page.click('切换模型'); await sleep(900)
+    await page.click('切换账号'); await sleep(400)
     await shot('01-menu')
-    assert.match(await page.eval(()=>document.querySelector('.chat-model-quick')?.innerText ?? ''),/API · 团队/)
+    assert.match(await page.eval(()=>Array.from(document.querySelectorAll('[role=option]'),e=>e.innerText).join()),/API · 团队/)
     await page.cdp('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27})
 
     // 官方 → API：同一条会话，历史带过去，凭据换成 API 账号的。
