@@ -938,7 +938,8 @@ mod tests {
         });
         let channel = Channel::new(None, None, false);
         channel.guard.lock().unwrap().locked = true;
-        for (left, task) in [(1, &tasks[0]), (0, &tasks[1])] {
+        // 先停最新的一件，较早那件还在跑。
+        for (left, task) in [(1, &tasks[1]), (0, &tasks[0])] {
             let stop = meowo_protocol::delegation::DelegationAction {
                 id: "stop".into(),
                 dispatch_id: task.dispatch_id.clone(),

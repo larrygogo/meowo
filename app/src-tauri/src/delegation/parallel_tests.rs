@@ -139,11 +139,12 @@ fn delegation_parallel_parent_stays_locked_until_the_last_task_ends() {
         assert!(locked());
         db.delegate_terminated(parent, &task.dispatch_id, child, stopping.version).unwrap();
     };
-    stop(one, &first);
-    assert!(locked());
-    assert_eq!(pinned_dispatch(&db, parent), Some(second.dispatch_id.clone()));
-    assert_eq!(check_session_change(&db, two).unwrap_err(), "delegation/locked");
+    // 先停最新的一件。只看最新一件的话，这里就会误解锁。
     stop(two, &second);
+    assert!(locked());
+    assert_eq!(pinned_dispatch(&db, parent), Some(first.dispatch_id.clone()));
+    assert_eq!(check_session_change(&db, one).unwrap_err(), "delegation/locked");
+    stop(one, &first);
     assert!(!locked());
     assert_eq!(pinned_dispatch(&db, parent), None);
 }
