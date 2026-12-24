@@ -71,7 +71,7 @@ impl Store {
     }
 
     /// 执行者有自己的家族、账号、模型和目录，不必和主会话相同。
-    // 事务只包本地操作，不持写锁等模型启动或网络回执。
+    /// 不核对目录里有没有别人在改。主会话明确要留在当前目录，或目录是刚为它建的，才用这个。
     #[allow(clippy::too_many_arguments)]
     pub fn delegate_reserve_bound(
         &self,
@@ -84,6 +84,40 @@ impl Store {
         workspace_write: bool,
         provider: &str,
         model: &str,
+    ) -> Result<(Delegation, Option<LaunchPermit>), StoreError> {
+        self.reserve(parent, request_id, goal, cwd, profile_id, retry_of, workspace_write, provider, model, false)
+    }
+
+    /// 同 [`Self::delegate_reserve_bound`]，同一目录里已有执行者在改文件时不登记。
+    #[allow(clippy::too_many_arguments)]
+    pub fn delegate_reserve_alone(
+        &self,
+        parent: i64,
+        request_id: &str,
+        goal: &str,
+        cwd: &str,
+        profile_id: Option<&str>,
+        workspace_write: bool,
+        provider: &str,
+        model: &str,
+    ) -> Result<(Delegation, Option<LaunchPermit>), StoreError> {
+        self.reserve(parent, request_id, goal, cwd, profile_id, None, workspace_write, provider, model, true)
+    }
+
+    // 事务只包本地操作，不持写锁等模型启动或网络回执。
+    #[allow(clippy::too_many_arguments)]
+    fn reserve(
+        &self,
+        parent: i64,
+        request_id: &str,
+        goal: &str,
+        cwd: &str,
+        profile_id: Option<&str>,
+        retry_of: Option<&str>,
+        workspace_write: bool,
+        provider: &str,
+        model: &str,
+        alone: bool,
     ) -> Result<(Delegation, Option<LaunchPermit>), StoreError> {
         require(matches!(provider, "claude" | "codex"), "provider")?;
         require(
@@ -200,6 +234,10 @@ impl Store {
         let id = self.insert_dispatch(&task_id, generation, retry_of, version, workspace_write)?;
         self.remember_request(parent, request_id, &id)?;
         let task = self.snapshot(&id)?;
+        if alone && workspace_write {
+            // 出错时事务回滚，刚登记的一并撤销。
+            self.check_directory(&task)?;
+        }
         tx.commit()?;
         Ok((task, Some(LaunchPermit(id))))
     }

@@ -16,7 +16,8 @@ const INVALID: &str = "delegation/invalid";
 const CONFLICT: &str = "delegation/conflict";
 const AMBIGUOUS: &str = "delegation/ambiguous";
 const UNKNOWN: &str = "delegation/unknown_task";
-const SHARED: &str = "delegation/worktree 同时进行的几件都要改同一个目录，会互相覆盖，这次没有派出。请给要改文件的任务传 worktree=true，由 Meowo 为每件新建独立的 worktree 和分支。只运行命令、不改文件的，或用户要求在当前目录改的，明确传 worktree=false。";
+const BUSY: &str = "delegation/shared_directory";
+const SHARED: &str = "delegation/worktree 同时进行的几件都要改同一个目录，会互相覆盖，这次没有派出。请给要改文件的任务传 worktree=true，由 Meowo 为每件新建独立的 worktree 和分支。只运行命令、不改文件的，或用户要求在当前目录改的，明确传 worktree=false。不是 git 仓库的，等前一件做完再派。";
 
 /// 什么时候派执行者。两家的主会话看到同一份，写在工具说明里，不占系统提示。
 /// 自带的子任务和执行者都能并行，不写清分工，模型会两套混着用（2026-12-24 用户反馈）。
@@ -447,9 +448,7 @@ pub(crate) fn check_dispatch(sid: i64, args: &Value) -> Result<(), String> {
     };
     let db = store()?;
     let cwd = db.session_header(sid).map_err(reason)?.cwd.unwrap_or_default();
-    if shares_directory(&tasks, &db.delegate_tasks(sid).map_err(reason)?, &cwd)
-        && !meowo_git::git::related_roots(&cwd).is_empty()
-    {
+    if shares_directory(&tasks, &db.delegate_tasks(sid).map_err(reason)?, &cwd) {
         return Err(SHARED.into());
     }
     Ok(())
@@ -499,6 +498,7 @@ fn outcome(goals: &[&str], results: &[Result<Delegation, String>], open: &[Deleg
             let next = if d.can_reassign { "重做请用 reply 的 reassign" } else { "补充要求请用 reply" };
             format!("{error} 和任务 {} 的目标相同。{next}。", d.number)
         }
+        _ if error == BUSY => SHARED.into(),
         _ => error.clone(),
     };
     let errors: Vec<_> = goals
@@ -525,8 +525,11 @@ fn outcome(goals: &[&str], results: &[Result<Delegation, String>], open: &[Deleg
 }
 
 fn blocked(selected: &Choices) -> bool {
-    marked(selected)
-        || ["collaboration", "work", "permission"]
+    marked(selected) || planning(selected)
+}
+
+fn planning(selected: &Choices) -> bool {
+    ["collaboration", "work", "permission"]
             .into_iter()
             .any(|key| {
                 selected
@@ -553,9 +556,10 @@ fn inherit_write(provider: &str, reported: &[(String, String)], selected: &Choic
             .is_none_or(|v| v == inherited || allowed.contains(&v.as_str()))
 }
 
-/// 主会话此刻只读或在计划模式。
+/// 主会话此刻只读或在计划模式。旧版协调会话看它自己存的写权限。
 fn read_only(reported: &[(String, String)], selected: &Choices) -> bool {
-    blocked(selected)
+    planning(selected)
+        || (marked(selected) && !writable(selected))
         || reported.iter().any(|(k, v)| {
             matches!(
                 (k.as_str(), v.as_str()),
@@ -593,7 +597,7 @@ fn write_grant(
     if !fresh && inherit_write(&scope.provider, &reported, &selected) {
         return Ok(true);
     }
-    if read_only(&reported, &selected) || reported.is_empty() {
+    if blocked(&selected) || read_only(&reported, &selected) || reported.is_empty() {
         return Err("delegation/readonly".into());
     }
     if !host.approve_write(call.sid, call.id, goal)? {
@@ -651,6 +655,7 @@ pub(crate) fn execute(
                     placement: Placement::New {
                         agent: o.agent.map(Into::into),
                         model: o.model.map(Into::into),
+                        shared: o.worktree == Some(false),
                         worktree: (o.worktree == Some(true)).then(|| Worktree {
                             name: o.name.map(Into::into),
                             repo: o.repo.map(Into::into),
@@ -707,7 +712,9 @@ pub(crate) fn execute(
                     body: body.into(),
                     evidence: None,
                 };
-                let updated = super::reply(app, call.sid, &action)?;
+                let updated = super::reply(app, call.sid, &action).map_err(|e| {
+                    if e == BUSY { format!("{BUSY} 另一个执行者正在改同一个目录，等它完成或停止后再发。") } else { e }
+                })?;
                 if kind == DelegationKind::Stop {
                     super::launch::await_stopped(&db, updated)
                 } else {
@@ -899,6 +906,10 @@ mod tests {
         assert!(read_only(&of("approval", "readOnly"), &none));
         assert!(!read_only(&of("permission", "default"), &none) && !read_only(&[], &none));
         assert!(read_only(&[], &of("approval", "readOnly").into_iter().collect()));
+        let mut old: Choices = of(ROLE, "1").into_iter().collect();
+        assert!(read_only(&[], &old));
+        old.insert(WRITE.into(), "1".into());
+        assert!(!read_only(&[], &old));
     }
 
     #[test]

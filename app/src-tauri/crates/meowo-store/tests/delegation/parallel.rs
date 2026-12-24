@@ -238,3 +238,29 @@ fn interrupted_launch_can_be_stopped_and_started_again() {
     let (next, permit) = reserve("two", Some(&d.dispatch_id));
     assert!(next.generation == 2 && permit.is_some());
 }
+
+#[test]
+fn new_writer_is_refused_once_a_finished_one_went_back_to_work() {
+    let db = Store::open_in_memory().unwrap();
+    let p = session(&db, "parent", "codex");
+    let a = writer(&db, p, "a", "/same");
+    let done = db.delegate_act(a.child_id.unwrap(), &action(&a, "done", Kind::Result)).unwrap();
+    db.delegate_check_directory(&done.dispatch_id).unwrap();
+    db.delegate_act(p, &action(&done, "more", Kind::Answer)).unwrap();
+    let alone = |id: &str, cwd: &str, write| db.delegate_reserve_alone(p, id, id, cwd, None, write, "codex", "m");
+    let error = alone("b", "/same", true).err().unwrap();
+    assert!(error.to_string().contains("shared_directory"));
+    assert_eq!(db.delegate_tasks(p).unwrap().len(), 1, "没登记上的不留记录");
+    assert!(alone("look", "/same", false).is_ok());
+    assert!(alone("apart", "/same-b", true).is_ok());
+}
+
+#[test]
+fn stopping_an_unstarted_worker_twice_returns_the_same_result() {
+    let db = Store::open_in_memory().unwrap();
+    let p = session(&db, "parent", "codex");
+    let (d, _) = db.delegate_reserve_bound(p, "one", "goal", "/same", None, None, false, "codex", "m").unwrap();
+    let stop = action(&d, "stop", Kind::Stop);
+    let first = db.delegate_act(p, &stop).unwrap();
+    assert_eq!(db.delegate_act(p, &stop).unwrap(), first);
+}

@@ -14,6 +14,8 @@ pub(crate) enum Placement {
         agent: Option<String>,
         model: Option<String>,
         worktree: Option<Worktree>,
+        /// 主会话明确说了留在当前目录，不管别人是不是也在改。
+        shared: bool,
     },
     /// 重派停下的那一次。家族、账号、模型和目录都照旧。
     Retry(String),
@@ -125,7 +127,7 @@ fn reserve(
     order: &Order,
     made: &Prepared,
 ) -> Reserved {
-    let (agent, model) = match &order.placement {
+    let (agent, model, shared) = match &order.placement {
         Placement::Retry(prior) => {
             let old = db.delegate_dispatch(prior).map_err(reason)?;
             identity::validate(&old)?;
@@ -138,7 +140,7 @@ fn reserve(
                 )
                 .map_err(reason);
         }
-        Placement::New { agent, model, .. } => (agent, model),
+        Placement::New { agent, model, shared, .. } => (agent, model, *shared),
     };
     let made = match made {
         Some(Err(error)) => return Err(error.clone()),
@@ -148,9 +150,13 @@ fn reserve(
     let cwd = made.map_or(cwd, |made| made.cwd.as_str());
     identity::placement(db, parent, header, agent.as_deref(), model.as_deref())
         .and_then(|(provider, profile, model)| {
-            db.delegate_reserve_bound(
-                parent, request, &order.goal, cwd, profile.as_deref(), None, order.write, &provider, &model,
-            )
+            let (goal, profile) = (order.goal.as_str(), profile.as_deref());
+            // 建 worktree 期间，做完的执行者可能又被叫起来改这个目录，所以登记时还要再核对。
+            if made.is_none() && !shared {
+                db.delegate_reserve_alone(parent, request, goal, cwd, profile, order.write, &provider, &model)
+            } else {
+                db.delegate_reserve_bound(parent, request, goal, cwd, profile, None, order.write, &provider, &model)
+            }
             .map_err(reason)
         })
         .inspect_err(|_| {

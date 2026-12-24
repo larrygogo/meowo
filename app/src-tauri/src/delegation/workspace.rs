@@ -27,8 +27,12 @@ static CREATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 impl Made {
     /// 刚建好、还没人用过，登记不成就撤掉。
     pub(super) fn discard(&self) {
-        let _ = git::git_output(&self.repo, &["worktree", "remove", "--force", &self.path]);
-        let _ = git::git_output(&self.repo, &["branch", "-D", &self.branch]);
+        // 目录里检出的是这个分支才算自己建的。同名目录可能是别人抢先建的。
+        if branch(&self.path).as_deref() == Some(self.branch.as_str()) {
+            let _ = git::git_output(&self.repo, &["worktree", "remove", "--force", &self.path]);
+        }
+        // 不用 -D：分支上要是已经有了提交，就留着。
+        let _ = git::git_output(&self.repo, &["branch", "-d", &self.branch]);
     }
 }
 
@@ -84,39 +88,61 @@ fn repository(cwd: &str, wanted: Option<&str>) -> Result<String, String> {
     }
 }
 
-fn main_checkout(repo: &str) -> Option<PathBuf> {
-    let listed = git::git_output(repo, &["worktree", "list", "--porcelain"]).ok()?;
-    let text = String::from_utf8_lossy(&listed.stdout).into_owned();
-    text.lines().find_map(|l| l.strip_prefix("worktree ")).map(PathBuf::from)
+/// 登记过的全部 worktree，第一个是主检出。目录被移走的也在内。
+fn worktrees(repo: &str) -> Vec<String> {
+    lines(repo, &["worktree", "list", "--porcelain"])
+        .iter()
+        .filter_map(|l| l.strip_prefix("worktree "))
+        .map(String::from)
+        .collect()
+}
+
+fn lines(repo: &str, args: &[&str]) -> Vec<String> {
+    git::git_output(repo, args)
+        .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(String::from).collect())
+        .unwrap_or_default()
+}
+
+/// 已有 JIRA-1 时，不分大小写的文件系统上 jira-1 就是同一个分支。已有 fix/abc 时也建不了 fix。
+fn branch_taken(branches: &[String], wanted: &str) -> bool {
+    branches.iter().map(|b| b.to_lowercase()).any(|b| b == wanted || b.starts_with(&format!("{wanted}/")))
+}
+
+fn failure(output: &std::process::Output) -> String {
+    let why = String::from_utf8_lossy(&output.stderr);
+    let why = why.lines().last().map(str::trim).filter(|l| !l.is_empty());
+    format!("{FAILED} {}", why.unwrap_or("git worktree add 没有成功，请检查仓库的 post-checkout 钩子"))
 }
 
 pub(super) fn create(cwd: &str, wanted: &Worktree) -> Result<Made, String> {
     let repo = repository(cwd, wanted.repo.as_deref())?;
-    let main = main_checkout(&repo).ok_or(FAILED)?;
+    let known = worktrees(&repo);
+    let main = known.first().map(PathBuf::from).ok_or(FAILED)?;
     let (home, project) = (
         main.parent().ok_or(FAILED)?,
         main.file_name().ok_or(FAILED)?.to_string_lossy().into_owned(),
     );
     let base = slug(wanted.name.as_deref())?;
     let _creating = CREATING.lock().map_err(|_| FAILED)?;
+    let branches = lines(&repo, &["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"]);
     for n in 1..=20 {
         let branch = if n == 1 { base.clone() } else { format!("{base}-{n}") };
         let path = home.join(format!("{project}-{branch}"));
-        // 已有 fix/abc 时也建不了 fix，一并算占用。
-        let taken = git::git_output(&repo, &["for-each-ref", "--count=1", &format!("refs/heads/{branch}")])
-            .is_ok_and(|o| !o.stdout.is_empty());
-        if taken || path.exists() {
+        let text = path.to_string_lossy().into_owned();
+        if branch_taken(&branches, &branch) || path.exists() || known.iter().any(|w| git::same_path(w, &text)) {
             continue;
         }
-        let path = path.to_string_lossy().into_owned();
-        let made = git::git_output(&repo, &["worktree", "add", "-q", "-b", &branch, &path, "HEAD"])
-            .map_err(|_| FAILED)?;
-        if !made.status.success() {
-            // 仓库的 post-checkout 钩子失败时，目录和分支已经建好了，要一起撤掉。
+        let path = text;
+        // 先单独建分支。建成了才知道它是自己的，后面失败时才能撤。
+        let own = git::git_output(&repo, &["branch", "--no-track", &branch, "HEAD"]).map_err(|_| FAILED)?;
+        if !own.status.success() {
+            return Err(failure(&own));
+        }
+        let added = git::git_output(&repo, &["worktree", "add", "-q", &path, &branch]);
+        if !added.as_ref().is_ok_and(|o| o.status.success()) {
+            // 仓库的 post-checkout 钩子失败时，目录已经建好了，要一起撤掉。
             Made { cwd: path.clone(), repo, path, branch }.discard();
-            let why = String::from_utf8_lossy(&made.stderr);
-            let why = why.lines().last().map(str::trim).filter(|l| !l.is_empty());
-            return Err(format!("{FAILED} {}", why.unwrap_or("git worktree add 没有成功，请检查仓库的 post-checkout 钩子")));
+            return Err(added.map_or_else(|_| FAILED.into(), |o| failure(&o)));
         }
         // 主会话在仓库的子目录里时，执行者也从同一个子目录开始。
         let inner = Path::new(cwd)
@@ -192,6 +218,38 @@ mod tests {
         assert!(!dir.path().join("shop-next").exists());
         let left = git::git_output(&root, &["branch", "--list", "next"]).unwrap();
         assert!(left.stdout.is_empty());
+    }
+
+    #[test]
+    fn delegation_worktree_never_removes_what_the_user_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path());
+        let run = |args: &[&str]| {
+            let out = git::git_output(&root, args).unwrap();
+            assert!(out.status.success(), "{args:?} {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        // 用户的分支带大写，上面有没合并的提交。
+        run(&["checkout", "-q", "-b", "JIRA-123"]);
+        run(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "b"]);
+        let tip = run(&["rev-parse", "HEAD"]);
+        run(&["checkout", "-q", "-"]);
+        assert_eq!(create(&root, &ask("jira-123")).unwrap().branch, "jira-123-2");
+        assert_eq!(run(&["rev-parse", "JIRA-123"]), tip);
+        // 用户把 worktree 目录移走了，登记还在，要留着。
+        let gone = create(&root, &ask("gone")).unwrap();
+        let moved = dir.path().join("moved");
+        std::fs::rename(&gone.path, &moved).unwrap();
+        run(&["branch", "-m", "gone", "kept"]);
+        assert_eq!(create(&root, &ask("gone")).unwrap().branch, "gone-2");
+        assert!(worktrees(&root).iter().any(|w| git::same_path(w, &gone.path)));
+        // 别人抢先在同一位置建了目录，撤销自己那份时不能动它。
+        let other = create(&root, &ask("other")).unwrap();
+        run(&["branch", "mine"]);
+        Made { cwd: other.cwd.clone(), repo: root.clone(), path: other.path.clone(), branch: "mine".into() }.discard();
+        assert!(Path::new(&other.path).is_dir());
+        assert_eq!(branch(&other.path).as_deref(), Some("other"));
+        assert!(run(&["branch", "--list", "mine"]).is_empty());
     }
 
     #[test]

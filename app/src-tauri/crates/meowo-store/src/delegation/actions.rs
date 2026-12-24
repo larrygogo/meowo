@@ -106,6 +106,10 @@ impl Store {
         check_action(action)?;
         let tx = ImmediateTx::begin(&self.conn)?;
         let task = self.current(&action.dispatch_id)?;
+        if action.kind == Kind::Stop && task.child_id.is_none() && self.duplicate(sender, action)? {
+            tx.commit()?;
+            return Ok(task);
+        }
         if action.kind == Kind::Stop && task.state == State::Reserved && task.child_id.is_none() {
             let stopped = self.stop_reserved(sender, action, &task)?;
             tx.commit()?;

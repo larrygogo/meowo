@@ -166,9 +166,13 @@ pub(crate) fn before_reopen(
     if !(matches!(
         d.state,
         State::Running | State::Waiting | State::Idle | State::Submitted
-    ) || (intent.is_some() && matches!(d.state, State::Paused | State::Failed)))
+    ) || (d.state == State::Failed && !d.can_reassign)
+        || (intent.is_some() && d.state == State::Paused))
     {
         return Err("delegation/locked".into());
+    }
+    if d.state == State::Submitted {
+        db.delegate_check_directory(&d.dispatch_id).map_err(reason)?;
     }
     let guard = resume_lock(&crate::db_path(), sid)?;
     let expected = intent.unwrap_or(&d);

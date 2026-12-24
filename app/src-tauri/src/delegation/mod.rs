@@ -152,6 +152,10 @@ pub(crate) fn reply(
     if d.child_id.is_none() && action.kind == DelegationKind::Stop {
         let stopped = db.delegate_act(parent, action).map_err(reason)?;
         changed(app, &stopped);
+        // 读到之后它刚好启动完成，进程要照常关掉。
+        if stopped.state == DelegationState::Stopping {
+            launch::request_stop(app, &stopped);
+        }
         return Ok(stopped);
     }
     let child = d.child_id.ok_or("delegation/unavailable")?;

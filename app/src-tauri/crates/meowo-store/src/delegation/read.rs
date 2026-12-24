@@ -308,6 +308,17 @@ impl Store {
         require(!busy, "shared_directory")
     }
 
+    /// 重开已交付的执行者之前先核对，免得进程起来了消息却发不出去。
+    pub fn delegate_check_directory(&self, dispatch: &str) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let task = self.snapshot(dispatch)?;
+        if task.workspace_write {
+            self.check_directory(&task)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// 主会话是否还有没做完的任务。交付了就算做完，执行者的会话留着供补充要求。
     pub fn delegate_active(&self, parent: i64) -> Result<bool, StoreError> {
         if !self.has_delegations()? {

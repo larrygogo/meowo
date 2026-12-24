@@ -113,14 +113,19 @@ pub(crate) fn user_input(
         let id = getrandom::u64().map_err(|_| "delegation/failed")?;
         let action = DelegationAction {
             id: format!("user-{id:x}"),
-            dispatch_id: d.dispatch_id,
+            dispatch_id: d.dispatch_id.clone(),
             version: d.version,
             kind: DelegationKind::Answer,
             body: input.to_plain_text(),
             evidence: None,
         };
         let db = store()?;
-        let updated = db.delegate_child_input(sid, &action).map_err(reason)?;
+        let updated = db.delegate_child_input(sid, &action).map_err(reason).inspect_err(|_| {
+            // 发送前可能已经重开了进程，没收下就照完成后那样过一会儿关掉。
+            if d.state == DelegationState::Submitted {
+                launch::close_when_idle(&d);
+            }
+        })?;
         changed(app, &updated);
         // 真正由用户在子会话输入的这句留在原处。下一轮送给模型的是带上下文的任务事件。
         use meowo_protocol::journal::{JournalBody, JournalItemState, JournalRole};
