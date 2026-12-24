@@ -2382,8 +2382,7 @@ body.remote-ui .chat-sidebar:not(.remote-session-list *) .chat-workspace-actions
 
 /* 手机端事项触控热区（≥ 44px）与安全区适配 */
 body.remote-ui .item-btn,
-body.remote-ui .item-mini-btn,
-body.remote-ui .nsp-draft-btn {
+body.remote-ui .item-mini-btn {
   min-height: 36px;
 }
 body.remote-ui .item-modal-close {

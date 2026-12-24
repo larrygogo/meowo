@@ -23,6 +23,8 @@ export type NewSessionPrefill = {
   itemSourceLabel?: string | null;
   /** 是否以「编辑未开工草稿」模式打开（直接编辑内容，按发送就原地开聊并绑定为主线）。 */
   draftItem?: boolean;
+  /** 草稿正文后面附带的方案与结论，自动保存时要认出来，不当成正文存。 */
+  itemContext?: string;
   initialPrompt?: string | null;
   initialAttachments?: Attachment[] | null;
 };
@@ -108,7 +110,9 @@ export function useMainPages({ resetTo, closeOverlay, onBeforeOpenSettings }: {
     setSettingsOpen(false);
     setAdminOpen(false);
     setNewSessionDrop(null);
-    setNewSessionOpen({ ...prefill, nonce: Date.now() });
+    // 再点一次正在编辑的草稿不重开：手上的列表可能还是自动保存前的内容，重开会退回旧文字。
+    setNewSessionOpen((current) => prefill.draftItem && current?.draftItem && current.itemId === prefill.itemId
+      ? current : { ...prefill, nonce: Date.now() });
   }, [closeOverlay]);
 
   const openAdmin = useCallback(() => showAdmin("all", []), [showAdmin]);

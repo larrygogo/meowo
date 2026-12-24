@@ -10374,7 +10374,7 @@ pre.tp-code .tp-caret { color: var(--cc-err-text); }
 }
 .chat-item-breadcrumb-progress:hover { color: var(--cc-text); background: var(--fill-hover); }
 
-/* 新建页草稿 / 子会话轻提示条，以及输入框底栏「存草稿」按钮 */
+/* 新建页草稿 / 子会话轻提示条 */
 .nsp-item-banner {
   display: flex;
   align-items: center;
@@ -10398,28 +10398,6 @@ pre.tp-code .tp-caret { color: var(--cc-err-text); }
   cursor: pointer;
 }
 .nsp-item-banner-del:hover { color: var(--cc-fail-text); background: var(--fill-hover); }
-.nsp-draft-btn {
-  flex: none;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 999px;
-  border: var(--hairline) solid var(--cc-border);
-  background: transparent;
-  color: var(--cc-text-dim);
-  font-size: var(--text-xs);
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
-}
-.nsp-draft-btn:hover:not(:disabled) {
-  background: var(--fill-hover);
-  color: var(--cc-text);
-}
-.nsp-draft-btn:disabled,
-.nsp-draft-btn[aria-disabled="true"] {
-  opacity: .42;
-  cursor: default;
-}
 
 /* 通用事项按钮与截图网格 */
 .item-btn {

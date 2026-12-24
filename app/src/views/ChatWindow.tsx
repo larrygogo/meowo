@@ -119,7 +119,7 @@ import { listAgents, type AgentDescriptor } from "../api";
 // 「切换引擎」分组的目标 agent 图标（前端资产表，未知 id 走中性兜底）。
 import { agentAssets, tintStyle } from "../providers";
 import { useItems } from "../features/items/useItems";
-import { buildChildSessionPrompt, buildStartItemPrompt, itemHasRichProgress } from "../features/items/itemPrompt";
+import { buildChildSessionPrompt, buildStartItemPrompt, itemContextBlock, itemHasRichProgress } from "../features/items/itemPrompt";
 import { icChevronLeft } from "../icons/glyphs.chat";
 import { Icon } from "../icons/Icon";
 
@@ -1092,6 +1092,7 @@ export function ChatWindow() {
       itemTitle: item.title,
       itemSourceLabel: item.sourceLabel || null,
       draftItem: true,
+      itemContext: itemContextBlock(item),
       initialPrompt: initPrompt,
       initialAttachments: initAtts,
     });
@@ -1620,10 +1621,6 @@ export function ChatWindow() {
             dropped={newSessionDrop}
             onOpenSession={selectSession}
             onMoreSessions={openAdminFor}
-            onDraftSaved={() => {
-              itemsState.refresh();
-              if (compactChrome) closeNewSession();
-            }}
             onDraftDeleted={() => {
               itemsState.refresh();
               closeNewSession();

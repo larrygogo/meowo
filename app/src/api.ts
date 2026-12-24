@@ -2642,15 +2642,6 @@ export function itemGet(id: number): Promise<ItemDto | null> {
   return invoke("item_get", { id } satisfies ItemIdArgs);
 }
 
-export function itemCreate(
-  workspaceCwd: string,
-  title: string,
-  note: string | null = null,
-  attachments: ItemAttachmentDto[] | null = null,
-): Promise<ItemDto> {
-  return invoke("item_create", { workspaceCwd, title, note, attachments } satisfies ItemCreateArgs);
-}
-
 export function itemUpdate(
   id: number,
   patch: {

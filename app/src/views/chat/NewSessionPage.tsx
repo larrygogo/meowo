@@ -5,10 +5,10 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { ATTACHMENT_LIMIT, mergeAttachments, pickAttachments, uploadFailureText, uploadFiles } from "../../features/composer/attachmentUpload";
 import { useImageAnnotation } from "../../features/composer/useImageAnnotation";
 import { ImageAnnotator } from "./ImageAnnotator";
-import { itemCreate, itemUpdate, itemDelete, type ItemDto, type AgentId, type LiveSession, type QueuedPromptDto, agentName, getSessionAdminPage, listSubdirectories, pinWorkspace, promptQueueOrphans, promptQueueRestoreOrphan } from "../../api";
+import { itemDelete, type AgentId, type LiveSession, type QueuedPromptDto, agentName, getSessionAdminPage, listSubdirectories, pinWorkspace, promptQueueOrphans, promptQueueRestoreOrphan } from "../../api";
 import { type Attachment, attachmentOf, loadStoredNewSessionDraft, saveStoredNewSessionDraft } from "./drafts";
 import { appConfirm } from "../../confirm";
-import { draftAttachmentsToItem, splitDraftTitleAndNote } from "../../features/items/itemPrompt";
+import { useItemDraftAutosave } from "../../features/items/useItemDraftAutosave";
 import { formatBackendError } from "../../i18n/errors";
 import { remoteUi } from "../../remoteMode";
 import { useRemotePhone } from "./useMediaQuery";
@@ -47,7 +47,7 @@ const RECENT_LIMIT = 5;
 
 import { type NewSessionPrefill } from "./useMainPages";
 
-export function NewSessionPage({ prefill, dropped, onLaunched, onDraftSaved, onDraftDeleted, onOpenSession, onMoreSessions, onClose }: {
+export function NewSessionPage({ prefill, dropped, onLaunched, onDraftDeleted, onOpenSession, onMoreSessions, onClose }: {
   prefill: NewSessionPrefill;
   /** 点「最近会话」里的一条：直接回到那条会话接着聊。 */
   onOpenSession?: (sessionId: number) => void;
@@ -59,8 +59,6 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onDraftSaved, onD
   onClose?: () => void;
   /** 启动成功：临时负 id、用的 agent、第一句话（可为空）及粘进来的附件。 */
   onLaunched: (tempId: number, provider: AgentId, message: string, attachments: Attachment[], itemId?: number) => void;
-  /** 点「存草稿」把未发送的输入/截图保存到工作区草稿（0 进程）。 */
-  onDraftSaved?: (item: ItemDto) => void;
   /** 删除当前正在编辑的草稿后回调（关闭草稿编辑态并刷新列表）。 */
   onDraftDeleted?: () => void;
 }) {
@@ -102,11 +100,19 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onDraftSaved, onD
   const [blankText] = useState(() => ({ message, attachments }));
   // 没恢复草稿正文的这页，用户动过输入框之后才接管草稿里的正文。
   const ownsTextRef = useRef(restoreText);
+  const draftId = prefill.draftItem ? prefill.itemId ?? null : null;
+  const isDraftMode = draftId != null;
+  const autosave = useItemDraftAutosave({
+    itemId: draftId, context: prefill.itemContext ?? "", message, attachments,
+    untitled: t.items.draftUntitled, onError: (err) => setError(formatBackendError(err, t.locale)),
+  });
   useEffect(() => {
+    // 编辑已有草稿时改动存回那条草稿，不能占用新建页自己的这一份，否则那边没写完的内容会被盖掉。
+    if (isDraftMode) return;
     if (!ownsTextRef.current && message === blankText.message && attachments === blankText.attachments) return;
     ownsTextRef.current = true;
     saveStoredNewSessionDraft({ prompt: message, attachments, promptCwd: cwd });
-  }, [message, attachments, cwd, blankText]);
+  }, [message, attachments, cwd, blankText, isDraftMode]);
   const [orphans, setOrphans] = useState<QueuedPromptDto[]>([]);
   useEffect(() => {
     promptQueueOrphans().then((items) => setOrphans(Array.isArray(items) ? items : [])).catch(() => {});
@@ -115,7 +121,7 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onDraftSaved, onD
     const merged = mergeAttachments(attachmentsRef.current, item.draft.attachments.map(file => attachmentOf(file.path)));
     if (merged.overflow) return setError(t.chat.attachmentLimit(ATTACHMENT_LIMIT));
     const prompt = [message, item.draft.prompt].filter(Boolean).join("\n\n");
-    if (!saveStoredNewSessionDraft({ prompt, promptCwd: cwd, attachments: merged.next })) return setError(t.chat.saveDraftFailed);
+    if (!isDraftMode && !saveStoredNewSessionDraft({ prompt, promptCwd: cwd, attachments: merged.next })) return setError(t.chat.saveDraftFailed);
     setMessage(prompt);
     setAttachments(merged.next);
     setOrphans((current) => current.filter((entry) => entry.id !== item.id));
@@ -125,12 +131,8 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onDraftSaved, onD
   // 还在落盘的粘贴数：大截图写盘要一会儿，「Ctrl+V 紧接回车」会在图回来之前就把会话发出去，
   // 图静默丢掉（做空复现）。落盘期间先不让发。
   const [savingDraft, setSavingDraft] = useState(false);
-  const [draftSavedHint, setDraftSavedHint] = useState(false);
-  const [draftId, setDraftId] = useState<number | null>(() => (prefill.draftItem && prefill.itemId != null ? prefill.itemId : null));
   const [pasting, setPasting] = useState(0);
-  const isDraftMode = draftId != null;
   const isChildMode = prefill.itemId != null && prefill.itemRole === "child";
-  const canSaveDraft = !isChildMode && (message.trim().length > 0 || attachments.length > 0);
   const textRef = useRef<HTMLTextAreaElement>(null);
   // 打开即可打字：九成场景目录已按最近一次预填好，第一步就是写第一句话。
   // 手机不抢焦点：一聚焦就弹软键盘盖住半屏，而手机上第一步多半是点项目或换 Agent。
@@ -173,34 +175,6 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onDraftSaved, onD
     if (typeof picked === "string") { setCwd(normalizePath(picked)); setError(null); }
   }
 
-  async function saveAsDraft() {
-    if (savingDraft || busy || pasting > 0) return;
-    const dir = cwd.trim();
-    if (!dir) { setError(t.newSession.workspaceRequired); return; }
-    if (!message.trim() && attachments.length === 0) return;
-    const { title, note } = splitDraftTitleAndNote(message, attachments, t.items.draftUntitled);
-    const itemAttachments = draftAttachmentsToItem(attachments);
-    setSavingDraft(true);
-    setError(null);
-    try {
-      const saved = draftId != null
-        ? await itemUpdate(draftId, { title, note, attachments: itemAttachments })
-        : await itemCreate(dir, title, note || null, itemAttachments.length > 0 ? itemAttachments : null);
-      setDraftId(saved.id);
-      // 既然已正式存入工作区草稿，清掉临时新建页草稿，避免下次点「新建会话」还残着同一句。
-      if (!isDraftMode) {
-        saveStoredNewSessionDraft({ prompt: "", attachments: [], promptCwd: dir });
-      }
-      setDraftSavedHint(true);
-      window.setTimeout(() => setDraftSavedHint(false), 1800);
-      onDraftSaved?.(saved);
-    } catch (err) {
-      setError(formatBackendError(err, t.locale));
-    } finally {
-      setSavingDraft(false);
-    }
-  }
-
   async function deleteCurrentDraft() {
     if (draftId == null || savingDraft || busy) return;
     const ok = await appConfirm(t.items.deleteConfirmBody, {
@@ -212,9 +186,11 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onDraftSaved, onD
     setSavingDraft(true);
     setError(null);
     try {
+      await autosave.pause();
       await itemDelete(draftId);
       onDraftDeleted?.();
     } catch (err) {
+      autosave.resume();
       setError(formatBackendError(err, t.locale));
     } finally {
       setSavingDraft(false);
@@ -224,12 +200,11 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onDraftSaved, onD
   async function submit() {
     if (pasting > 0 || savingDraft) return;
     if (!cwd.trim()) { setError(t.newSession.workspaceRequired); return; }
-    // 如果当前在编辑草稿且用户改动了文字或截图，发出去前顺手回写到草稿本身，主线标题/附件与第一句话保持一致。
-    if (draftId != null && (message.trim() || attachments.length > 0)) {
-      const { title, note } = splitDraftTitleAndNote(message, attachments, t.items.draftUntitled);
+    // 发出去前把还没存回的改动写进草稿，主线标题、附件与第一句话保持一致。
+    if (draftId != null) {
       setSavingDraft(true);
       try {
-        await itemUpdate(draftId, { title, note, attachments: draftAttachmentsToItem(attachments) });
+        await autosave.flush();
       } catch (err) {
         setError(formatBackendError(err, t.locale));
         return;
@@ -248,8 +223,7 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onDraftSaved, onD
     // 旧后端桌面命令不回临时 id（null）：会话照样起来、reveal 照样切过去，只是第一句话
     // 没法记到它身上——放回输入框不现实（页面随即关掉），宁可不清空让用户看见。
     if (launched?.tempId != null) {
-      // 首次保存后桌面仍停留在本页，打开页面时的 prefill 还没有新分配的事项编号。
-      const itemId = draftId ?? prefill.itemId;
+      const itemId = prefill.itemId;
       if (itemId != null) onLaunched(launched.tempId, provider, message.trim(), attachments, itemId);
       else onLaunched(launched.tempId, provider, message.trim(), attachments);
     }
@@ -477,18 +451,6 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onDraftSaved, onD
                 );
               })}
             </div>
-            {!isChildMode && (
-              <button
-                type="button"
-                className="nsp-draft-btn"
-                data-testid="nsp-save-draft"
-                data-tip={isDraftMode ? t.items.updateDraftTip : t.items.saveDraftTip}
-                disabled={!canSaveDraft}
-                {...busyProps(savingDraft || busy || pasting > 0, () => void saveAsDraft())}
-              >
-                {draftSavedHint ? t.items.savedHint : isDraftMode ? t.items.saveChanges : t.items.saveDraft}
-              </button>
-            )}
             <button
               type="button"
               className="nsp-send"
