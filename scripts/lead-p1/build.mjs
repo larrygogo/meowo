@@ -33,7 +33,7 @@ function instrument(lib) {
     'get_live_sessions_counts get_live_sessions_page get_session_admin_page get_chat_history',
     'get_session_lineage pending_interaction probe_subagent_states refresh_session_model refresh_session_todos',
     'session_launch_selections set_session_launch_selection managed_terminal_binding',
-    'acp::send_acp_prompt acp::cancel_acp_turn acp::stop_acp_session terminal::reopen_chat_session',
+    'acp::send_acp_prompt acp::cancel_acp_turn acp::stop_acp_session acp::stop_chat_task terminal::reopen_chat_session',
     'journal::chat_journal_snapshot journal::chat_journal_since watch::mark_session_read',
     'terminal::continue_in_terminal terminal::fork_chat_session terminal::clear_chat_context session_settings::apply_session_settings model_sources::model_sources terminal::source::switch_session_source terminal::engine::switch_session_engine profile::api::create_api_profile',
     'delegation::delegation_capabilities delegation::delegation_get delegation::delegation_tasks awaiting_interaction_sessions respond_runtime_request delegation::delegation_history delegation::delegation_session_links',

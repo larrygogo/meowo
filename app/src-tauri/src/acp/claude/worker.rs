@@ -1,6 +1,6 @@
 //! 执行者用 Claude 自带的文件和命令工具，由 `--restricted` 把文件工具限制在工作目录和
 //! `--add-dir` 登记的项目目录内（2.1.357 实测，越界读写由 CLI 直接拒绝）。
-//! 命令没有目录边界，逐次交给宿主：主会话当前确实是完全访问才代批，否则弹审批卡。
+//! 命令没有目录边界，逐次交给宿主：主会话（哪一家都一样）当前确实是完全访问才代批，否则弹审批卡。
 //! 工具清单里没有 Agent 和 dispatch，执行者不能继续往下派。
 
 use super::*;
@@ -90,19 +90,22 @@ fn judge(write: bool, current: bool, parent_full: bool, request: &Value) -> Verd
     }
 }
 
-/// 主会话此刻是不是完全访问。每次都重新看，不在派发时记下来：用户中途调低主会话的权限，
-/// 执行者的下一条命令就要改为询问。新选的权限可能还没写进主会话进程，所以存档也要看。
+/// 每次都重新看，不在派发时记下来：用户中途调低主会话的权限，执行者的下一条命令就要改为询问。
 fn parent_full_access(sid: i64) -> bool {
-    let Some(task) = delegation::worker_task(sid) else {
-        return false;
-    };
-    let Some(parent) = get(task.parent_id) else {
+    delegation::worker_task(sid).is_some_and(|task| {
+        crate::acp::delegator::of(task.parent_id).is_some_and(|host| host.full_access(task.parent_id))
+    })
+}
+
+/// 新选的权限可能还没写进主会话进程，所以存档也要看。
+pub(crate) fn full_access(sid: i64) -> bool {
+    let Some(session) = get(sid) else {
         return false;
     };
     let selected = crate::open_store(&crate::db_path())
-        .and_then(|db| delegation::coordinator::selections(&db, task.parent_id));
-    parent.full_access.load(Ordering::SeqCst)
-        && parent
+        .and_then(|db| delegation::coordinator::selections(&db, sid));
+    session.full_access.load(Ordering::SeqCst)
+        && session
             .permission_mode
             .lock()
             .is_ok_and(|mode| mode.as_deref() == Some("bypassPermissions"))

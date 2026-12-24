@@ -33,7 +33,7 @@ mod terminals;
 mod refresh;
 #[path = "codex/coordination.rs"]
 mod coordination;
-pub(crate) use coordination::{approve_write, may_dispatch};
+pub(crate) use coordination::{approve_write, full_access, may_dispatch};
 #[path = "codex/children.rs"]
 mod children;
 pub(crate) use children::stop_task;

@@ -20,6 +20,8 @@ pub(crate) trait Delegator: Sync {
         ""
     }
     fn write_modes(&self) -> WriteModes;
+    /// 主会话此刻是不是完全访问。是的话，执行者的命令不再逐条问用户。
+    fn full_access(&self, sid: i64) -> bool;
     /// 主会话此刻实际使用的模型。没有另外指定时，同一家的执行者沿用它。
     fn model(&self, sid: i64, native: &str, choices: &HashMap<String, String>) -> Option<String>;
     fn worker_matches(&self, sid: i64, native: Option<&str>, model: &str) -> bool;
@@ -56,6 +58,9 @@ impl Delegator for Claude {
             allowed: &["acceptEdits", "bypassPermissions"],
         }
     }
+    fn full_access(&self, sid: i64) -> bool {
+        super::claude::full_access(sid)
+    }
     fn model(&self, sid: i64, _native: &str, _choices: &HashMap<String, String>) -> Option<String> {
         super::claude::effective_model(sid)
     }
@@ -84,6 +89,9 @@ impl Delegator for Codex {
             inherited: "default",
             allowed: &["ask", "approveForMe", "yolo"],
         }
+    }
+    fn full_access(&self, sid: i64) -> bool {
+        super::codex::full_access(sid)
     }
     fn model(&self, sid: i64, native: &str, choices: &HashMap<String, String>) -> Option<String> {
         super::codex::effective_model(sid, native, choices)

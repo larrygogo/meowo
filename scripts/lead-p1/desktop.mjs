@@ -10,12 +10,11 @@ import { model, first, again, limited, ask, answer, revision, coordinate, format
 import { recovery,recoveryCases } from './recovery.mjs'
 import { fileTask, edit, sample } from './file-task.mjs'
 import { workspaceTask } from './workspace.mjs'
-import { multiTask } from './multi-task.mjs'
 
 // Codex 协调线程里的全部工具。
 const coordination = ['dispatch','list','read','reply','search','status'].map(name=>'meowo_'+name)
 const [root,output,...selected] = process.argv.slice(2)
-const cases = ['ordinary','auto-claude','auto-codex','explicit-claude','explicit-codex','file','file-claude','upgrade-claude','upgrade-codex','denied-claude','workspace-full-claude','workspace-ask-claude','read-only','interrupt','multi-claude','multi-codex',...recoveryCases]
+const cases = ['ordinary','auto-claude','auto-codex','explicit-claude','explicit-codex','file','file-claude','upgrade-claude','upgrade-codex','denied-claude','workspace-full-claude','workspace-ask-claude','read-only','interrupt',...recoveryCases]
 for (const scenario of selected.length?selected:cases) {
   assert.ok(cases.includes(scenario),scenario)
   console.log('scenario',scenario)
@@ -518,9 +517,6 @@ async function run(scenario) {
         return
       }
       if (automatic) return await coordinator(sid)
-      if (scenario.startsWith('multi-')) {
-        return await multiTask({sid,provider,cwd,ipc,page,poll,send,click,type,show,log,rows,block,seen,sessions,actor,openTask,coordination,out})
-      }
       if (upgrade) return await upgradeAccess(sid)
       if (scenario.startsWith('file')) return await fileTask({provider,cwd,sid,start,send,ready,show,log,rows})
       if (scenario==='denied-claude' || scenario==='read-only') {

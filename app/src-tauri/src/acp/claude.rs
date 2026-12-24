@@ -33,6 +33,7 @@ mod coordinator;
 mod dispatch;
 mod tasks;
 mod worker;
+pub(crate) use worker::full_access;
 
 pub(crate) use dispatch::{approve_write, effective_model, may_dispatch, worker_matches};
 pub(crate) use tasks::stop_task;

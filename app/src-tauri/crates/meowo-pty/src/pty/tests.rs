@@ -3264,6 +3264,31 @@ fn chat_host_question_is_answerable_through_the_question_channel() {
     assert!(broker.interactive_question(sid).is_none(), "答完题面收掉");
 }
 
+/// 窗口藏着时两个执行者同时要批准，界面只能切到其中一个。另一个原来 10 秒后按拒绝处理。
+#[test]
+fn chat_host_approval_waits_while_the_window_shows_another_session() {
+    let broker = std::sync::Arc::new(PtyBroker::default());
+    let (shown, waiting) = (914_201_341, 914_201_342);
+    let mut request = approval_request(waiting, "Bash");
+    request.request_id = "chat-parallel".into();
+    assert!(matches!(broker.hold_external_approval(&request, std::time::Duration::MAX), ApprovalDecision::Pass), "没有界面时不空等");
+    broker.register_approval_consumer(shown, "chat-window".into()).unwrap();
+    let held = {
+        let (broker, request) = (broker.clone(), request.clone());
+        std::thread::spawn(move || broker.hold_external_approval(&request, std::time::Duration::MAX))
+    };
+    for _ in 0..200 {
+        if broker.pending_approval(waiting).is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(broker.pending_approval(waiting).is_some(), "请求还在等人处理");
+    broker.cancel_external_approval(&request.request_id);
+    assert!(matches!(held.join().unwrap(), ApprovalDecision::Pass));
+}
+
 #[test]
 fn chat_hosted_sessions_drop_terminal_screen() {
     let idle = ScreenSight {

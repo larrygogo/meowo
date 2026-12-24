@@ -10,12 +10,12 @@ pub(crate) fn probe_dispatch(
 ) -> Result<Delegation, String> {
     let db = store()?;
     let header = db.session_header(parent).map_err(reason)?;
-    let model = identity::parent_model(&db, parent, &header)?;
+    let (provider, profile, model) = identity::placement(&db, parent, &header, None, None)?;
     let lane = delivery::track(parent);
     let gate = lane.gate.lock().map_err(|_| "delegation/locked")?;
     let cwd = header.cwd.as_deref().ok_or("delegation/unavailable")?;
     let reserved = db
-        .delegate_reserve_bound(parent, request, goal, cwd, header.profile.as_deref(), retry_of, false, &header.provider, &model)
+        .delegate_reserve_bound(parent, request, goal, cwd, profile.as_deref(), retry_of, false, &provider, &model)
         .map_err(reason);
     drop(gate);
     launch_all(vec![reserved], |task, permit| spawn_reserved(app, &store()?, task, permit)).remove(0)
