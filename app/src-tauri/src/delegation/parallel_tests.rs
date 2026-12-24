@@ -108,10 +108,10 @@ fn delegation_parallel_updates_name_their_task_and_carry_earlier_progress() {
     act(&db, two, &second, K::Question, "用哪种格式");
     act(&db, one, &first, K::Result, "已改好");
     let question = deliver(&db, parent).unwrap();
-    assert!(question.contains("任务 2 ") && question.contains(r#""name":"补充说明""#));
+    assert!(question.contains("任务 2）有问题要问") && question.contains(r#""name":"补充说明""#));
     assert!(question.contains("用哪种格式") && !question.contains("已定位"));
     let result = deliver(&db, parent).unwrap();
-    assert!(result.contains("任务 1 ") && result.contains(r#""name":"修正日期""#));
+    assert!(result.contains("任务 1）已完成") && result.contains(r#""name":"修正日期""#));
     assert!(result.contains(r#""progress":["已定位"]"#));
     // 退回后再次交付，不重复带上次已经送过的进展。
     let revised = act(&db, parent, &first, K::Revise, "再查一遍");
@@ -124,16 +124,14 @@ fn delegation_parallel_updates_name_their_task_and_carry_earlier_progress() {
 }
 
 #[test]
-fn delegation_parallel_parent_stays_locked_until_the_last_task_ends() {
+fn delegation_parallel_parent_stays_reachable_until_the_last_task_ends() {
     let db = store().unwrap();
     let parent = session(&db, "parallel-lock");
     let (one, first) = running(&db, parent, "lock a");
     let (two, second) = running(&db, parent, "lock b");
-    let locked = || {
-        let changing = check_session_change(&db, parent).err();
-        assert_eq!(changing.as_deref() == Some("delegation/active"), coordinating(parent).unwrap());
-        coordinating(parent).unwrap()
-    };
+    // 换到收不到消息的地方要等做完。改模型和权限不用等。
+    let locked = || check_session_change(&db, parent).err().as_deref() == Some("delegation/active");
+    assert!(reject_worker(&db, parent).is_ok());
     let stop = |child, task: &Delegation| {
         let stopping = act(&db, parent, task, K::Stop, "stop");
         assert!(locked());
@@ -142,15 +140,10 @@ fn delegation_parallel_parent_stays_locked_until_the_last_task_ends() {
     // 先停最新的一件。只看最新一件的话，这里就会误解锁。
     stop(two, &second);
     assert!(locked());
-    assert_eq!(pinned_dispatch(&db, parent), Some(first.dispatch_id.clone()));
+    assert!(pinned(&db, parent).unwrap().is_none());
     assert_eq!(check_session_change(&db, one).unwrap_err(), "delegation/locked");
     stop(one, &first);
     assert!(!locked());
-    assert_eq!(pinned_dispatch(&db, parent), None);
-}
-
-fn pinned_dispatch(db: &Store, sid: i64) -> Option<String> {
-    active_task(db, sid).unwrap().map(|d| d.dispatch_id)
 }
 
 #[test]

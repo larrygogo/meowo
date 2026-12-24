@@ -199,8 +199,8 @@ describe("待办与子任务的工具行", () => {
 describe("未归类工具的摘要", () => {
   const other = (name: string, summary: string): ToolUseItem => ({ type: "tool_use", id: name, timestamp: null, name, kind: "other", summary });
   it.each([
-    ["mcp__lead__dispatch", '{"goal":"整理日期","needsWrite":false}', "安排子任务", "整理日期"],
-    ["meowo_dispatch", '{"goal":"核对表格","needsWrite":true}', "安排子任务", "核对表格"],
+    ["mcp__lead__dispatch", '{"goal":"整理日期","needsWrite":false}', "派出执行者", "整理日期"],
+    ["meowo_dispatch", '{"tasks":[{"goal":"核对表格","needsWrite":true},{"goal":"查文档\\n细节"}]}', "派出执行者", "核对表格 · 查文档"],
     ["mcp__lead__reply", '{"action":"complete","body":"已核对总数"}', "核对成果", "已核对总数"],
     ["meowo_reply", '{"action":"revise","body":"补齐日期"}', "退回修改", "补齐日期"],
   ])("同会话的子任务工具只在展开后显示原参数（%s）", (name, args, label, value) => {

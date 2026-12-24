@@ -518,11 +518,23 @@ bridged_args!(SendAcpPromptArgs {
     attachments: Option<Vec<String>>
 });
 
+bridged_args!(StopChatTaskArgs {
+    #[cfg_attr(test, ts(type = "number"))]
+    session_id: i64,
+    item_id: String
+});
+
 bridged_args!(UndoChatTurnArgs {
     #[cfg_attr(test, ts(type = "number"))]
     session_id: i64,
     #[serde(default)]
     turn_id: Option<String>
+});
+
+bridged_args!(DelegationActArgs {
+    #[cfg_attr(test, ts(type = "number"))]
+    session_id: i64,
+    action: crate::delegation::DelegationAction
 });
 
 bridged_args!(StopAcpSessionArgs {

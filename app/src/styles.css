@@ -7039,43 +7039,26 @@ button.chat-user-file:hover { background: var(--fill-hover); }
 .ui-pill { display: inline-flex; align-items: center; gap: var(--sp-6); padding: var(--sp-4) var(--sp-8); border: 0; border-radius: var(--radius-dock-pill); background: linear-gradient(var(--fill-selected), var(--fill-selected)), var(--cc-bg); color: var(--cc-text); font: inherit; font-size: var(--text-sm); line-height: calc(20px * var(--cc-ui)); cursor: pointer; transition: background var(--dur-fast) var(--ease-out); }
 .ui-pill:hover, .ui-pill.is-active { background: linear-gradient(var(--fill-selected-hover), var(--fill-selected-hover)), var(--cc-bg); }
 .ui-pill-icon { width: 16px; height: 16px; color: var(--cc-text-dim); flex: 0 0 auto; }
+.ui-pill-pending { color: var(--cc-warn-text); }
 .ui-pill-meta { display: inline-flex; align-items: center; gap: var(--sp-4); color: var(--cc-text-dim); font-variant-numeric: tabular-nums; }
 /* 后台任务面板（对照 Kimi 的 TasksPane）：头部「标题 · N 运行中」+ 右侧分段筛选；
    每行 = 状态图标 + 说明 + 「$ 命令」 + 耗时。 */
 .dock-work-meta { margin-left: var(--sp-4); color: var(--cc-text-faint); font-weight: var(--fw-regular); font-size: var(--text-xs); }
 .dock-work-actions { display: inline-flex; align-items: center; gap: var(--sp-8); }
-.chat-task-filter { display: inline-flex; padding: 2px; border-radius: var(--radius-md); background: var(--fill-selected); }
-.chat-task-filter > button { padding: var(--sp-3) var(--sp-10); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--cc-text-dim); font: inherit; font-size: var(--text-xs); cursor: pointer; }
-.chat-task-filter > button:hover { color: var(--cc-text); }
-.chat-task-filter > button.is-active { background: var(--seg-on-bg); color: var(--cc-text); box-shadow: var(--shadow-sm); }
-/* 面板窄（不到 480，即锚点不到 528）时头部排两行：第一行「标题 + 运行数 …… 关闭钮」，第二行整行
-   等宽的分段筛选。原先筛选和关闭钮挤在标题右边，放不下就整组折到第二行，关闭钮孤零零挂在
-   筛选右侧偏下、不在面板右上角（leader 手机实拍 2026-11-11）。
-   .dock-work-actions 用 display:contents 让出布局，筛选与关闭钮直接成为头部的 flex 子项再用 order 排位，
-   DOM 序（筛选在前、关闭在后）与 Tab 序不变。手机页不看宽度一律这样排，见 mobile.css。 */
-@container dock-anchor (max-width: 527px) {
-  .panel-tasks .dock-work-head { flex-wrap: wrap; row-gap: var(--sp-8); }
-  .panel-tasks .dock-work-actions { display: contents; }
-  .panel-tasks .dock-work-title { flex: 1 1 0; min-width: 0; }
-  .panel-tasks .dock-work-close { order: 1; }
-  .panel-tasks .chat-task-filter { order: 2; flex: 1 1 100%; display: flex; margin-right: var(--sp-4); }
-  .panel-tasks .chat-task-filter > button { flex: 1 1 0; min-width: 0; padding-left: 0; padding-right: 0; text-align: center; }
-}
 .chat-task-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; }
-.chat-task-row { display: flex; align-items: center; gap: var(--sp-10); min-height: calc(32px * var(--cc-ui)); font-size: var(--text-sm); }
+.chat-task-row { display: flex; align-items: center; margin-inline: calc(-1 * var(--sp-8)); font-size: var(--text-sm); }
+.chat-task-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--sp-10); min-height: calc(32px * var(--cc-ui)); box-sizing: border-box; padding: 0 var(--sp-8); border: 0; border-radius: var(--radius-sm); background: transparent; color: inherit; font: inherit; text-align: left; }
+button.chat-task-main { cursor: pointer; }
+button.chat-task-main:hover { background: var(--fill-hover); }
+.chat-task-stop { flex: none; color: var(--cc-text-dim); }
+/* 有的行带停止按钮时，其余行让出同样的宽度，时间才对得齐。 */
+.chat-task-list[data-stoppable] > .chat-task-row:not(:has(.chat-task-stop)) { padding-right: var(--icon-button-sm); }
 .chat-task-glyph { flex: 0 0 auto; width: 16px; display: inline-flex; align-items: center; justify-content: center; }
 .chat-task-row.is-done .chat-task-glyph { color: var(--cc-ok-text); }
 .chat-task-row.is-fail .chat-task-glyph { color: var(--cc-fail-text); }
 .chat-task-row .chat-task-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text); font-weight: var(--fw-medium); }
 .chat-task-meta { flex: 1 1 0%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cc-text-dim); }
 .chat-task-time { flex: 0 0 auto; margin-left: auto; color: var(--cc-text-faint); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
-/* 子任务面板的行可点进详情：整行是命中面，行尾一个箭头说明「点了会进去」。 */
-.chat-task-row.is-openable { margin-inline: calc(-1 * var(--sp-8)); padding-inline: var(--sp-8); border-radius: var(--radius-sm); cursor: pointer; }
-.chat-task-row.is-openable:hover, .chat-task-row.is-openable:active { background: var(--fill-hover); }
-:root[data-im="kbd"] .chat-task-row.is-openable:focus-visible { outline: none; box-shadow: var(--focus-ring); }
-.chat-task-go { flex: 0 0 auto; color: var(--cc-text-faint); font-size: calc(17px * var(--cc-ui)); line-height: 1; }
-.chat-task-row.is-openable .chat-task-time { margin-left: auto; }
-.chat-task-row.is-openable:not(:has(.chat-task-time)) .chat-task-go { margin-left: auto; }
 .chat-task-spin { display: inline-block; width: 11px; height: 11px; border: 1.5px solid color-mix(in srgb, var(--cc-ok-vivid) 25%, transparent); border-top-color: var(--cc-ok-vivid); border-radius: 50%; animation: spin var(--dur-spin) linear infinite; }
 @media (prefers-reduced-motion: reduce) { .chat-task-spin { animation: none; } }
 /* 停靠面板是从胶囊弹出的 L2 浮层：与输入框同宽、圆角 12、不透明卡面 + 菜单阴影，不用模糊。 */
@@ -7086,6 +7069,8 @@ button.chat-user-file:hover { background: var(--fill-hover); }
 .dock-work-panel { position: absolute; bottom: 0; left: 50%; z-index: var(--z-dropdown); width: min(var(--chat-col), calc(100% - 48px)); max-height: min(300px, 50vh, calc(var(--dock-panel-room, 300px) - var(--sp-6))); transform: translateX(-50%); display: flex; flex-direction: column; overflow: hidden; margin-bottom: var(--sp-6); border: 0; border-radius: var(--radius-lg); background: var(--cc-menu-bg); box-shadow: var(--edge-float), var(--shadow-menu); }
 /* 待拍板的关卡卡片收在 Lead 面板的验收清单上面（用户 2026-12-05）：300px 只放得下卡片标题，放宽到
    约半屏多一点，仍钳在锚点到标题栏之间。卡片不再自带限高和内滚，跟着清单一起在面板里滚。 */
+/* 执行者的审批就地处理，300px 放不下命令和按钮。 */
+.dock-work-panel.panel-work { max-height: min(480px, 60vh, calc(var(--dock-panel-room, 480px) - var(--sp-6))); }
 .dock-work-panel.panel-lead:has(.lead-gate-card) { max-height: min(560px, 72vh, calc(var(--dock-panel-room, 560px) - var(--sp-6))); }
 /* 多挂一个 .chat-approval 抬优先级：手机端 body.remote-ui .chat-approval 的宽度和按剩余高度限高会盖过来，
    卡片变窄、矮屏里被压成内滚的空白框（visual qa-m-lead-kbd 375×476 实拍）。 */
@@ -7665,7 +7650,7 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
   .chat-message.is-user, .chat-queued-turn { max-width: 88%; }
   /* 后台任务行：窄屏上「说明 · $ 命令 · 耗时」挤一行，说明和命令都被截成几个字。命令换到
      说明下方独占一行、与说明左对齐（对照 Kimi 的 tp-meta 在 640px 下 order:10 / 整宽）。 */
-  .chat-task-row { flex-wrap: wrap; row-gap: var(--sp-2); padding: var(--sp-4) 0; }
+  .chat-task-main { flex-wrap: wrap; row-gap: var(--sp-2); padding-block: var(--sp-4); }
   /* 名字按 0 起算宽度、与图标和耗时同一行截断：按内容宽度起算时长名字（续上的子代理用消息首行）
      整段占满一行，被折到图标下面，耗时再折到第三行（手机实拍 2026-11-18）。 */
   .chat-task-row .chat-task-name { flex: 1 1 0%; }

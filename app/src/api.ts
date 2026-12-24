@@ -121,8 +121,10 @@ import type { PrMonitorSetArgs } from "./generated/contracts/bridge/PrMonitorSet
 import type { PrMonitorWakeArgs } from "./generated/contracts/bridge/PrMonitorWakeArgs";
 import type { SearchChatTranscriptsArgs } from "./generated/contracts/bridge/SearchChatTranscriptsArgs";
 import type { SendBackgroundPromptArgs } from "./generated/contracts/bridge/SendBackgroundPromptArgs";
+import type { DelegationActArgs } from "./generated/contracts/bridge/DelegationActArgs";
 import type { SessionArg } from "./generated/contracts/bridge/SessionArg";
 import type { SendAcpPromptArgs } from "./generated/contracts/bridge/SendAcpPromptArgs";
+import type { StopChatTaskArgs } from "./generated/contracts/bridge/StopChatTaskArgs";
 import type { UndoChatTurnArgs } from "./generated/contracts/bridge/UndoChatTurnArgs";
 import type { StopAcpSessionArgs } from "./generated/contracts/bridge/StopAcpSessionArgs";
 import type { SetArchivedArgs } from "./generated/contracts/bridge/SetArchivedArgs";
@@ -339,20 +341,20 @@ export type { LiveSessionCounts };
 export type ChatItem = GeneratedChatItem;
 export type ChatHistory = ChatHistoryDto;
 
-// 仅桌面可调用：宿主按真实会话检查目录、账号和操作权限。手机桥不暴露委派命令。
+// 桌面和手机都能调用：宿主按真实会话检查目录、账号和操作权限。
 /** 主会话还没验收的全部子任务，按编号排列。执行者的会话只返回它自己那件。 */
 export function delegationTasks(sessionId: number): Promise<Delegation[]> {
-  return invoke("delegation_tasks", { sessionId });
+  return invoke("delegation_tasks", { sessionId } satisfies SessionArg);
 }
 export function delegationHistory(sessionId: number): Promise<Delegation[]> {
-  return invoke("delegation_history", { sessionId });
+  return invoke("delegation_history", { sessionId } satisfies SessionArg);
 }
 /** 侧栏层级索引。归属由 store 的 child marker 判定，孤立子会话也会返回。 */
 export function delegationSessionLinks(): Promise<DelegationSessionLink[]> {
   return invoke("delegation_session_links");
 }
 export function actOnDelegation(sessionId: number, action: DelegationAction): Promise<Delegation> {
-  return invoke("delegation_act", { sessionId, action });
+  return invoke("delegation_act", { sessionId, action } satisfies DelegationActArgs);
 }
 /** 一次委派可能派出多个子任务（kimi 的 AgentSwarm），故按分支返回。 */
 export type SubagentRun = GeneratedSubagentRun;
@@ -684,6 +686,11 @@ export function sendAcpPrompt(sessionId: number, text: string, attachments?: str
 /** 中断对话界面会话的当前回合。 */
 export function cancelAcpTurn(sessionId: number): Promise<void> {
   return invoke("cancel_acp_turn", { sessionId } satisfies SessionArg);
+}
+
+/** 单独停下一个子任务或后台命令，主回合照常进行。 */
+export function stopChatTask(sessionId: number, itemId: string): Promise<void> {
+  return invoke("stop_chat_task", { sessionId, itemId } satisfies StopChatTaskArgs);
 }
 
 /** 撤回对话界面会话的上一轮（Kimi KAP `:undo`、OpenCode `/revert`、Codex `thread/rollback`）。 */

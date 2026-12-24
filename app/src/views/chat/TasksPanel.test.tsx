@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatItem } from "../../api";
-import { collectBackgroundTasks, filterTasks, hasTaskItems, TasksDockPanel, type BackgroundTask } from "./TasksPanel";
+import { collectBackgroundTasks, hasTaskItems, orderTasks, TaskGroup, type BackgroundTask } from "./TasksPanel";
 
 function shell(id: string, command: string, outcome: { running: number; failed?: number } | null, times?: [string, string]): ChatItem[] {
   const use: ChatItem = {
@@ -120,7 +120,7 @@ describe("后台任务", () => {
       let reply!: (value: Record<string, { tokens: number }>) => void;
       const slow = new Promise<Record<string, { tokens: number }>>((resolve) => { reply = resolve; });
       const probe = vi.fn().mockReturnValueOnce(slow).mockResolvedValue({ [id]: { tokens: 540812 } });
-      render(<TasksDockPanel title="子代理" icon={<span />} tasks={tasks} onClose={() => {}} probe={probe} />);
+      render(<TaskGroup title="子代理" tasks={tasks} probe={probe} />);
       await act(async () => { vi.advanceTimersByTime(5000); });
       expect(probe).toHaveBeenCalledWith([id]);
       expect(screen.getByText(/540.8k tokens/)).toBeTruthy();
@@ -145,7 +145,7 @@ describe("后台任务", () => {
         expect(ids).toEqual(["acb4b19", "toolu_done"]);
         return { acb4b19: { tokens: 540_812 }, toolu_done: { tokens: 26_548 } };
       });
-      render(<TasksDockPanel title="子代理" icon={<span />} tasks={tasks} onClose={() => {}} probe={probe} />);
+      render(<TaskGroup title="子代理" tasks={tasks} probe={probe} />);
       await act(async () => { await Promise.resolve(); });
       const row = (name: string) => screen.getByText(name).closest("li")!.querySelector(".chat-task-time")!.textContent;
       expect(row("核对 SourceControl.tsx")).toBe("2 分 3 秒 · ↓ 540.8k tokens");
@@ -164,7 +164,7 @@ describe("后台任务", () => {
       { id: "toolu_s", name: "CI 全绿，请做只读真机核对", meta: null, state: "done", durationMs: 1_000, sortKey: "2", probeId: "acb4b19", resumed: true },
       { id: "toolu_a", name: "跑后端测试", meta: null, state: "done", durationMs: 1_000, sortKey: "1", probeId: "toolu_a" },
     ];
-    render(<TasksDockPanel title="子代理" icon={<span />} tasks={tasks} onClose={() => {}} probe={async () => ({ acb4b19: { description: "Implement GitHub connection feature" }, toolu_a: { description: "别的说明" } })} />);
+    render(<TaskGroup title="子代理" tasks={tasks} probe={async () => ({ acb4b19: { description: "Implement GitHub connection feature" }, toolu_a: { description: "别的说明" } })} />);
     expect(await screen.findByText("Implement GitHub connection feature")).toBeTruthy();
     expect(screen.queryByText("CI 全绿，请做只读真机核对")).toBeNull();
     expect(screen.getByText("跑后端测试")).toBeTruthy();
@@ -174,7 +174,7 @@ describe("后台任务", () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
       const tasks: BackgroundTask[] = [{ id: "d", name: "已完成的", meta: null, state: "done", durationMs: 5_000, sortKey: "1" }];
-      render(<TasksDockPanel title="子代理" icon={<span />} tasks={tasks} onClose={() => {}} probe={async () => ({})} />);
+      render(<TaskGroup title="子代理" tasks={tasks} probe={async () => ({})} />);
       await act(async () => { await Promise.resolve(); });
       expect(vi.getTimerCount()).toBe(0);
       expect(screen.getByText("已完成的").closest("li")!.querySelector(".chat-task-time")!.textContent).toBe("5 秒");
@@ -183,23 +183,48 @@ describe("后台任务", () => {
     }
   });
 
-  it("「最近」= 全部运行中 + 最近结束的 5 条，结束的按完成时刻倒序", () => {
+  it("在跑的排前面，结束的按完成时刻倒序", () => {
     const task = (id: string, state: BackgroundTask["state"], sortKey: string): BackgroundTask => ({ id, name: id, meta: null, state, durationMs: null, sortKey });
-    const tasks = [task("old", "done", "01"), task("run", "run", "02"), ...["03", "04", "05", "06", "07"].map((key) => task(key, "done", key)), task("bad", "fail", "08")];
-    expect(filterTasks(tasks, "recent").map((item) => item.id)).toEqual(["run", "bad", "07", "06", "05", "04"]);
-    expect(filterTasks(tasks, "running").map((item) => item.id)).toEqual(["run"]);
-    expect(filterTasks(tasks, "done")).toHaveLength(7);
-    expect(filterTasks(tasks, "all")).toHaveLength(8);
+    const { running, ended } = orderTasks([task("old", "done", "01"), task("run", "run", "02"), task("new", "done", "07"), task("bad", "fail", "08")]);
+    expect(running.map((item) => item.id)).toEqual(["run"]);
+    expect(ended.map((item) => item.id)).toEqual(["bad", "new", "old"]);
   });
 
-  it("面板头显示运行数，切到「已完成」只剩结束的任务", () => {
-    const { bash } = collectBackgroundTasks([...shell("a", "npm run dev", { running: 1 }), ...shell("b", "cargo test", { running: 0, failed: 1 })]);
-    render(<TasksDockPanel title="后台 Bash" icon={<span />} tasks={bash} onClose={() => {}} />);
-    expect(screen.getByText("1 运行中")).toBeTruthy();
-    expect(screen.getByText("说明 a")).toBeTruthy();
-    fireEvent.click(screen.getByRole("tab", { name: "已完成" }));
-    expect(screen.queryByText("说明 a")).toBeNull();
-    expect(screen.getByRole("img", { name: "失败" })).toBeTruthy();
+  it("结束的先列 3 条，点一下再看更早的", () => {
+    const tasks = ["1", "2", "3", "4", "5"].map((key): BackgroundTask => ({ id: key, name: `命令 ${key}`, meta: null, state: "done", durationMs: null, sortKey: key }));
+    render(<TaskGroup title="后台命令" tasks={tasks} />);
+    expect(screen.getAllByRole("listitem")).toHaveLength(3);
+    expect(screen.queryByText("命令 1")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "显示更早的 2 个" }));
+    expect(screen.getAllByRole("listitem")).toHaveLength(5);
+  });
+});
+
+describe("单独停止", () => {
+  const { bash } = collectBackgroundTasks([...shell("a", "npm run dev", { running: 1 }), ...shell("b", "cargo test", { running: 0, failed: 1 })]);
+
+  it("只有在跑的能停，停下前按钮保持忙碌，不重复发", async () => {
+    const onStop = vi.fn(async () => {});
+    render(<TaskGroup title="后台命令" tasks={bash} onStop={onStop} />);
+    expect(screen.queryByRole("button", { name: "停止「说明 b」" })).toBeNull();
+    const stop = screen.getByRole("button", { name: "停止「说明 a」" });
+    fireEvent.click(stop);
+    fireEvent.click(stop);
+    await act(async () => {});
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(stop.getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("停不下来时说明原因，按钮恢复可点", async () => {
+    render(<TaskGroup title="后台命令" tasks={bash} onStop={async () => { throw "chat/task_not_running"; }} />);
+    fireEvent.click(screen.getByRole("button", { name: "停止「说明 a」" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("没有停止");
+    expect(screen.getByRole("button", { name: "停止「说明 a」" }).getAttribute("aria-disabled")).not.toBe("true");
+  });
+
+  it("这家 Agent 不支持单独停止时没有按钮", () => {
+    render(<TaskGroup title="后台命令" tasks={bash} />);
+    expect(screen.queryByRole("button")).toBeNull();
   });
 });
 
@@ -207,18 +232,17 @@ describe("后台任务", () => {
 describe("子任务面板的行可点进详情", () => {
   const tasks: BackgroundTask[] = [{ id: "toolu_a", name: "调查终端会话里的 Lead 现状", meta: null, state: "done", durationMs: 10_000, sortKey: "1" }];
 
-  it("给了 onOpen：整行是按钮，点击、回车都交出这一行", () => {
+  it("给了 onOpen：整行是按钮，点击交出这一行", () => {
     const onOpen = vi.fn();
-    render(<TasksDockPanel title="子任务" icon={<span />} tasks={tasks} onClose={() => {}} onOpen={onOpen} />);
+    render(<TaskGroup title="子任务" tasks={tasks} onOpen={onOpen} />);
     const row = screen.getByRole("button", { name: "调查终端会话里的 Lead 现状" });
     fireEvent.click(row);
-    fireEvent.keyDown(row, { key: "Enter" });
-    expect(onOpen).toHaveBeenCalledTimes(2);
+    expect(onOpen).toHaveBeenCalledTimes(1);
     expect(onOpen.mock.calls[0][0].id).toBe("toolu_a");
   });
 
   it("后台 Bash 面板不给 onOpen：行不可点", () => {
-    render(<TasksDockPanel title="后台任务" icon={<span />} tasks={tasks} onClose={() => {}} />);
+    render(<TaskGroup title="后台任务" tasks={tasks} />);
     expect(screen.queryByRole("button", { name: "调查终端会话里的 Lead 现状" })).toBeNull();
   });
 });

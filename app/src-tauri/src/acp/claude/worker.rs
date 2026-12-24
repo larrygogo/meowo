@@ -1,6 +1,6 @@
 //! 执行者用 Claude 自带的文件和命令工具，由 `--restricted` 把文件工具限制在工作目录和
 //! `--add-dir` 登记的项目目录内（2.1.357 实测，越界读写由 CLI 直接拒绝）。
-//! 命令没有目录边界，逐次交给宿主：主会话当前确实是完全访问才代批，否则弹审批卡。
+//! 命令没有目录边界，逐次交给宿主：主会话（哪一家都一样）当前确实是完全访问才代批，否则弹审批卡。
 //! 工具清单里没有 Agent 和 dispatch，执行者不能继续往下派。
 
 use super::*;
@@ -30,7 +30,8 @@ pub(super) fn mode(write: bool) -> &'static str {
 
 pub(super) struct Worker {
     pub(super) write: bool,
-    pub(super) model: String,
+    /// 派发时指定的模型，可以是简称。没有指定时为空。
+    pub(super) model: Option<String>,
 }
 
 pub(super) fn concrete_model(value: &str) -> Option<&str> {
@@ -89,22 +90,26 @@ fn judge(write: bool, current: bool, parent_full: bool, request: &Value) -> Verd
     }
 }
 
-/// 主会话此刻是不是完全访问。每次都重新看，不在派发时记下来：用户中途调低主会话的权限，
-/// 执行者的下一条命令就要改为询问。委派期间新选的权限不会写进主会话进程，所以存档也要看。
+/// 每次都重新看，不在派发时记下来：用户中途调低主会话的权限，执行者的下一条命令就要改为询问。
 fn parent_full_access(sid: i64) -> bool {
-    let Some(task) = delegation::worker_task(sid) else {
-        return false;
-    };
-    let Some(parent) = get(task.parent_id) else {
+    delegation::worker_task(sid).is_some_and(|task| {
+        crate::acp::delegator::of(task.parent_id).is_some_and(|host| host.full_access(task.parent_id))
+    })
+}
+
+/// 新选的权限可能还没写进主会话进程，所以存档也要看。
+pub(crate) fn full_access(sid: i64) -> bool {
+    let Some(session) = get(sid) else {
         return false;
     };
     let selected = crate::open_store(&crate::db_path())
-        .and_then(|db| delegation::coordinator::selections(&db, task.parent_id));
-    parent.full_access.load(Ordering::SeqCst)
-        && parent
+        .and_then(|db| delegation::coordinator::selections(&db, sid));
+    session.full_access.load(Ordering::SeqCst)
+        && session
             .permission_mode
             .lock()
             .is_ok_and(|mode| mode.as_deref() == Some("bypassPermissions"))
+        && !delegation::coordinator::lowering(sid, "permission", "bypassPermissions")
         && selected.is_ok_and(|s| s.get("permission").is_none_or(|v| v == "bypassPermissions"))
 }
 
@@ -171,14 +176,11 @@ impl Worker {
             Some("0") => false,
             _ => return Err(LOCKED.into()),
         };
-        let model = options
-            .get("model")
-            .and_then(|m| concrete_model(m))
-            .ok_or(MODEL)?;
-        Ok(Some(Self {
-            write,
-            model: model.into(),
-        }))
+        let model = options.get("model").filter(|m| m.as_str() != delegation::DEFAULT_MODEL);
+        if model.is_some_and(|m| m.trim().is_empty() || m.starts_with('-') || m.contains(char::is_control)) {
+            return Err(MODEL.into());
+        }
+        Ok(Some(Self { write, model: model.cloned() }))
     }
 
     pub(super) fn call(

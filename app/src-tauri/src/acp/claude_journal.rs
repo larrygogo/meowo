@@ -18,7 +18,7 @@
 //!
 //! 工具卡的类别、标题和详情直接用终端会话的 Claude 解析器（同一份 transcript 行格式），两种会话的卡片一致。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use meowo_protocol::ipc::{ChatItem, DiffHunk, PatchFile, ToolDetail, ToolKind};
 use meowo_protocol::journal::{JournalBody, JournalItemState, JournalRole, JournalToolState, JournalTurnState, SubagentLocator};
@@ -48,6 +48,10 @@ pub(crate) struct ClaudeJournal {
     agents: HashMap<String, String>,
     /// 已收尾的后台子代理：tool_use id → (定稿的快照, 所属回合)。被续上时从这里取出来重新标成在跑。
     settled: HashMap<String, (JournalBody, Option<String>)>,
+    /// 子任务和后台命令：tool_use id → CLI 给的 task_id，单独停下时要用。
+    tasks: HashMap<String, String>,
+    /// 前台子任务被单独停下：通知先到，随后的工具结果是一条出错回执，不能算失败。
+    stopped: HashSet<String>,
 }
 
 impl Default for ClaudeJournal {
@@ -63,6 +67,8 @@ impl Default for ClaudeJournal {
             background: HashMap::new(),
             agents: HashMap::new(),
             settled: HashMap::new(),
+            tasks: HashMap::new(),
+            stopped: HashSet::new(),
         }
     }
 }
@@ -358,6 +364,7 @@ impl ClaudeJournal {
             };
             // 用户点了停止后 CLI 给还在跑的工具回一条出错结果（「The user doesn't want to proceed…」，
             // 2.1.335 实测）：那是被打断，不是失败。
+            let interrupted = self.stopped.remove(&tool_use_id) || interrupted;
             let background = !is_error && !interrupted && launched_in_background(msg);
             let state = if background {
                 JournalToolState::Running
@@ -451,8 +458,25 @@ impl ClaudeJournal {
         vec![Out { id: tool_id(&tool_use_id), turn_id: turn, body, now: false }]
     }
 
+    /// 这条还在跑的任务对应的 task_id。已经结束或还没启动的没有。
+    pub(crate) fn running_task(&self, item: &str) -> Option<String> {
+        let tool = item.strip_prefix(TOOL_PREFIX)?;
+        let running = self.tools.contains_key(tool) || self.background.contains_key(tool);
+        running.then(|| self.tasks.get(tool).cloned()).flatten()
+    }
+
     fn on_system(&mut self, msg: &Value) -> Vec<Out> {
+        let task = |key: &str| msg[key].as_str().filter(|id| !id.is_empty()).map(String::from);
+        if msg["subtype"] == "task_started" {
+            if let (Some(tool), Some(id)) = (task("tool_use_id"), task("task_id")) {
+                self.tasks.insert(tool, id);
+            }
+            return Vec::new();
+        }
         if msg["subtype"] == "task_notification" {
+            if let Some(tool) = task("tool_use_id").filter(|id| msg["status"] == "stopped" && self.tools.contains_key(id)) {
+                self.stopped.insert(tool);
+            }
             return self.on_task_notification(msg);
         }
         let uuid = msg["uuid"].as_str().unwrap_or_default();
@@ -722,6 +746,32 @@ agentId: a1"}]}]},
         assert_eq!(tool_state(&outs, "claude:tool:toolu_bg"), Some(JournalToolState::Completed));
         assert_eq!(outs[0].turn_id.as_deref(), Some("prompt:1"));
         assert!(j.on(&json!({"type":"system","subtype":"task_notification","task_id":"a1","tool_use_id":"toolu_bg","status":"completed"}), 10).is_empty());
+    }
+
+    /// 单独停下一个任务（通知形状取自 2026-12-24 对真实 CLI 的实测）：能查到它的 task_id，停下后算已中断。
+    /// 前台子任务先来通知，再来一条出错回执，不能显示成失败。
+    #[test]
+    fn a_task_stopped_on_its_own_is_interrupted_not_failed() {
+        let call = |id: &str, name: &str| json!({"type":"assistant","parent_tool_use_id":null,"message":{"id":id,"content":[{"type":"tool_use","id":id,"name":name,"input":{"command":"sleep 40","description":"等待","prompt":"等"}}]}});
+        let started = |id: &str, task: &str| json!({"type":"system","subtype":"task_started","task_id":task,"tool_use_id":id});
+        let ended = |id: &str, task: &str| json!({"type":"system","subtype":"task_notification","task_id":task,"tool_use_id":id,"status":"stopped"});
+        let mut j = ClaudeJournal::default();
+        j.begin_prompt("等一会儿", "u1", 1);
+        run(&mut j, &[call("fg", "Agent")]);
+        assert_eq!(j.running_task("claude:tool:fg"), None);
+        run(&mut j, &[started("fg", "a1")]);
+        assert_eq!(j.running_task("claude:tool:fg").as_deref(), Some("a1"));
+        assert_eq!(j.running_task("fg"), None);
+        let outs = run(&mut j, &[ended("fg", "a1"), json!({"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","content":"[Request interrupted by user for tool use]","is_error":true,"tool_use_id":"fg"}]}})]);
+        assert_eq!(tool_state(&outs, "claude:tool:fg"), Some(JournalToolState::Interrupted));
+        assert_eq!(j.running_task("claude:tool:fg"), None);
+
+        run(&mut j, &[call("bg", "Bash"), started("bg", "b9"),
+            json!({"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"tool_use_id":"bg","type":"tool_result","content":"Command running in background with ID: b9."}]},"tool_use_result":{"backgroundTaskId":"b9"}})]);
+        assert_eq!(j.running_task("claude:tool:bg").as_deref(), Some("b9"));
+        let outs = run(&mut j, &[ended("bg", "b9")]);
+        assert_eq!(tool_state(&outs, "claude:tool:bg"), Some(JournalToolState::Interrupted));
+        assert_eq!(j.running_task("claude:tool:bg"), None);
     }
 
     /// 2026-12-10 用户截图那一条（2.1.340，回执形状取自真实 transcript，id 缩短）：子代理完成后

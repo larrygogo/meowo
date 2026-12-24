@@ -70,7 +70,8 @@ impl Store {
         Ok(self.conn.execute_batch(include_str!("schema.sql"))?)
     }
 
-    // 事务只包本地操作，不持写锁等模型启动或网络回执。
+    /// 执行者有自己的家族、账号、模型和目录，不必和主会话相同。
+    /// 不核对目录里有没有别人在改。主会话明确要留在当前目录，或目录是刚为它建的，才用这个。
     #[allow(clippy::too_many_arguments)]
     pub fn delegate_reserve_bound(
         &self,
@@ -83,6 +84,40 @@ impl Store {
         workspace_write: bool,
         provider: &str,
         model: &str,
+    ) -> Result<(Delegation, Option<LaunchPermit>), StoreError> {
+        self.reserve(parent, request_id, goal, cwd, profile_id, retry_of, workspace_write, provider, model, false)
+    }
+
+    /// 同 [`Self::delegate_reserve_bound`]，同一目录里已有执行者在改文件时不登记。
+    #[allow(clippy::too_many_arguments)]
+    pub fn delegate_reserve_alone(
+        &self,
+        parent: i64,
+        request_id: &str,
+        goal: &str,
+        cwd: &str,
+        profile_id: Option<&str>,
+        workspace_write: bool,
+        provider: &str,
+        model: &str,
+    ) -> Result<(Delegation, Option<LaunchPermit>), StoreError> {
+        self.reserve(parent, request_id, goal, cwd, profile_id, None, workspace_write, provider, model, true)
+    }
+
+    // 事务只包本地操作，不持写锁等模型启动或网络回执。
+    #[allow(clippy::too_many_arguments)]
+    fn reserve(
+        &self,
+        parent: i64,
+        request_id: &str,
+        goal: &str,
+        cwd: &str,
+        profile_id: Option<&str>,
+        retry_of: Option<&str>,
+        workspace_write: bool,
+        provider: &str,
+        model: &str,
+        alone: bool,
     ) -> Result<(Delegation, Option<LaunchPermit>), StoreError> {
         require(matches!(provider, "claude" | "codex"), "provider")?;
         require(
@@ -102,11 +137,9 @@ impl Store {
         self.prepare_delegations()?;
         let header = self.session_header(parent)?;
         require(
-            parent > 0 && header.cwd.as_deref() == Some(cwd) && header.superseded_by.is_none(),
+            parent > 0 && header.superseded_by.is_none(),
             "wrong_session",
         )?;
-        require(header.provider == provider, "provider")?;
-        require(header.profile.as_deref() == profile_id, "profile")?;
         let is_child: bool = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM delegation_dispatches WHERE child_id=?1)",
             [parent],
@@ -129,9 +162,11 @@ impl Store {
         ).optional()?;
         if let Some((id, prior)) = repeat {
             let task = self.snapshot(&id)?;
-            check_identity(&task)?;
+            // 模型在启动后会换成实际用的那个，重放时不能拿当初的写法来比。
             require(
-                same_input(&task) && retry_of == prior.as_deref(),
+                task.provider == provider
+                    && same_input(&task)
+                    && retry_of == prior.as_deref(),
                 "conflict",
             )?;
             tx.commit()?;
@@ -161,13 +196,18 @@ impl Store {
                 self.verify_child(&old)?;
             }
             check_context(goal, Some(&old), None)?;
+            if workspace_write {
+                self.check_directory(&old)?;
+            }
             self.invalidate(&old.dispatch_id)?;
             // 只有新代次才作废上一次的回执。同一派发的请求重试已在上面返回。
             self.clear_late_claims(&old.dispatch_id)?;
             (old.task_id, old.generation + 1, old.version)
         } else {
             check_context(goal, None, None)?;
-            for old in self.open_tasks(parent)?.iter().filter(|d| d.goal == goal) {
+            // 已交付的不算在做，可以再派一次同样的事。
+            let same = |d: &&Delegation| d.goal == goal && d.state != State::Submitted;
+            for old in self.open_tasks(parent)?.iter().filter(same) {
                 // 同一件事派两次会让两个执行者互相覆盖。停下的旧任务只有改了权限才算另一件。
                 require(
                     old.can_reassign && old.workspace_write != workspace_write,
@@ -194,6 +234,10 @@ impl Store {
         let id = self.insert_dispatch(&task_id, generation, retry_of, version, workspace_write)?;
         self.remember_request(parent, request_id, &id)?;
         let task = self.snapshot(&id)?;
+        if alone && workspace_write {
+            // 出错时事务回滚，刚登记的一并撤销。
+            self.check_directory(&task)?;
+        }
         tx.commit()?;
         Ok((task, Some(LaunchPermit(id))))
     }
@@ -229,16 +273,31 @@ impl Store {
         Ok(id)
     }
 
-    // 启动进程期间、继续前，主会话可能已切换身份。旧任务允许停止，不能投递或启动。
+    // 主会话可以换模型、换账号，执行者不跟着变。只有主会话已被别的会话接替时才不再往来。
     fn verify_parent(&self, task: &Delegation) -> Result<(), StoreError> {
         let parent = self.session_header(task.parent_id)?;
-        require(parent.provider == task.provider, "provider")?;
         require(task.model.is_some(), "model")?;
-        require(parent.profile == task.profile_id, "profile")?;
-        require(
-            parent.cwd.as_ref() == Some(&task.cwd) && parent.superseded_by.is_none(),
-            "wrong_session",
-        )
+        require(parent.superseded_by.is_none(), "wrong_session")
+    }
+
+    /// 派发时可以不指定模型，或只写简称。启动后换成执行者实际用的那个，恢复和重派都以它为准。
+    pub fn delegate_resolve_model(
+        &self,
+        dispatch_id: &str,
+        model: &str,
+        permit: &LaunchPermit,
+    ) -> Result<Delegation, StoreError> {
+        text(model, 1024)?;
+        let tx = ImmediateTx::begin(&self.conn)?;
+        let task = self.current(dispatch_id)?;
+        self.launch(task.parent_id, dispatch_id, permit)?;
+        self.conn.execute(
+            "UPDATE delegation_models SET model=?1 WHERE task_id=?2",
+            params![model, task.task_id],
+        )?;
+        let task = self.snapshot(dispatch_id)?;
+        tx.commit()?;
+        Ok(task)
     }
 
     // 重派和写入升级会继承旧成果。执行者身份对不上时，只能保留历史和停止旧任务。

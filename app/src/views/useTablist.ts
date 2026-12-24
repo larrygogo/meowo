@@ -18,7 +18,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 ///   <div {...tabs.panelProps}>…当前页签内容…</div>
 /// 面板元素本身不该改 role 时（例如 <nav> 地标），只取 id：`id={tabs.panelId}`。
 /// 页签和面板不在同一个组件里时，父组件 useId 出一个前缀传给页签侧的 `idBase`，
-/// 面板侧用 `tablistIds(前缀)` 拼 id（TasksDockPanel 即此用法）。
+/// 面板侧用 `tablistIds(前缀)` 拼 id。
 export type TablistOptions<K extends string | number> = {
   keys: readonly K[];
   active: K | null;

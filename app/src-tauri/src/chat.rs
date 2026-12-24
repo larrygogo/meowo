@@ -334,6 +334,7 @@ fn load_chat_history(
         chat_queue_dispatch: chat_session.then_some(true),
         chat_undo: chat_undo_scope.is_some(),
         chat_undo_scope,
+        chat_task_stop: caps.and_then(|c| c.task_stop),
         chat_continue: caps.is_some_and(|c| c.continue_turn),
         chat_takeover: !coordinator && caps.is_some_and(|c| c.takeover),
         cleared_context: selections.contains_key(crate::terminal::CHAT_CLEARED_MARKER),

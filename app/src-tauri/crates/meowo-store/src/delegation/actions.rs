@@ -106,6 +106,15 @@ impl Store {
         check_action(action)?;
         let tx = ImmediateTx::begin(&self.conn)?;
         let task = self.current(&action.dispatch_id)?;
+        if action.kind == Kind::Stop && task.child_id.is_none() && self.duplicate(sender, action)? {
+            tx.commit()?;
+            return Ok(task);
+        }
+        if action.kind == Kind::Stop && task.state == State::Reserved && task.child_id.is_none() {
+            let stopped = self.stop_reserved(sender, action, &task)?;
+            tx.commit()?;
+            return Ok(stopped);
+        }
         let child = task.child_id.ok_or_else(|| invalid("unverified"))?;
         let from_child = direct_child_input
             || matches!(
@@ -132,7 +141,9 @@ impl Store {
                 (State::Failed, Some(task.parent_id))
             }
             (State::Waiting | State::Running | State::Idle, Kind::Answer)
-            | (State::Submitted, Kind::Revise)
+            | (State::Submitted, Kind::Answer | Kind::Revise)
+            // 出错的执行者会话还在，发消息就能接着做。已经确认退出的走重派。
+            | (State::Failed, Kind::Answer)
             | (State::Paused, Kind::Resume) => (State::Running, Some(child)),
             (State::Submitted, Kind::Accept | Kind::Complete) => (State::Accepted, None),
             (State::Running | State::Waiting | State::Idle, Kind::Pause) => (State::Pausing, None),
@@ -148,6 +159,12 @@ impl Store {
             ) => (State::Stopping, None),
             _ => return Err(invalid("invalid_state")),
         };
+        if task.state == State::Failed && action.kind == Kind::Answer {
+            require(!task.can_reassign, "invalid_state")?;
+        }
+        if task.state == State::Submitted && next == State::Running && task.workspace_write {
+            self.check_directory(&task)?;
+        }
 
         if from_child || target == Some(child) || action.kind == Kind::Complete {
             self.verify_parent(&task)?;
@@ -187,6 +204,25 @@ impl Store {
         let updated = self.snapshot(&task.dispatch_id)?;
         tx.commit()?;
         Ok(updated)
+    }
+
+    /// 启动途中应用退出会一直停在 reserved。绑定之前执行者收不到任何消息，可以直接算停下。
+    /// 若启动仍在进行，它绑定时会发现状态变了，自己关掉进程。
+    fn stop_reserved(
+        &self,
+        sender: i64,
+        action: &DelegationAction,
+        task: &Delegation,
+    ) -> Result<Delegation, StoreError> {
+        require(sender == task.parent_id, "wrong_session")?;
+        require(task.version == action.version, "stale")?;
+        let version = task.version + 1;
+        self.conn.execute(
+            "UPDATE delegation_dispatches SET state=?1,version=?2,terminated_at=?3 WHERE dispatch_id=?4",
+            params![label(State::Stopped)?, version, now_ms(), task.dispatch_id],
+        )?;
+        self.append(sender, None, version, action)?;
+        self.snapshot(&task.dispatch_id)
     }
 
     /// 必须由宿主核实本次执行确已停止写入。回合结束、发送取消成功、会话关闭都不能单独作证。

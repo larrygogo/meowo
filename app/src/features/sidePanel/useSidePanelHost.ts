@@ -248,10 +248,10 @@ export function useSidePanelHost(deps: SidePanelHostDeps) {
     tasks,
   });
   const tasksShown = shownPanelState.visible && panel.active?.type === "tasks";
-  const { toggleTasks } = panelActions;
+  const { toggleTasks, showTask } = panelActions;
   const tasksLink = useMemo<TasksLink>(
-    () => ({ shown: tasksShown, onToggle: liveCwd ? toggleTasks : null }),
-    [tasksShown, liveCwd, toggleTasks],
+    () => ({ shown: tasksShown, onToggle: liveCwd && !remoteUi() ? toggleTasks : null, onOpen: liveCwd && !remoteUi() ? showTask : null }),
+    [tasksShown, liveCwd, toggleTasks, showTask],
   );
 
   // 手机面板切页（RemotePanel 的 onTabChange）。RemotePanel 是 memo 的，这里给内联函数的话每次击键都是
@@ -281,7 +281,7 @@ export function useSidePanelHost(deps: SidePanelHostDeps) {
       else panelActions.openItem();
     },
     panelAgentBusy: !panelState.visible && panel.agentBusy,
-    // 收起时，里面有东西在等用户：网页的权限请求优先，其次是子任务。
+    // 收起时，里面有东西在等用户：网页的权限请求优先，其次是执行者。
     panelWaiting: panelState.visible ? null : panel.permissionWaiting ? "browser" : tasks && tasks.groups.pending.length > 0 ? "tasks" : null,
     info: !remoteUi() && liveCwd && !panelState.visible ? { open: info.open, onToggle: info.toggleInfo } : null,
   };

@@ -919,7 +919,7 @@ fn apply_blocking(
     let store = crate::open_store(db)?;
     let header = store.session_header(session_id).map_err(|e| e.to_string())?;
     if model.is_some() || !modes.is_empty() {
-        crate::delegation::check_session_change(&store, session_id)?;
+        crate::delegation::reject_worker(&store, session_id)?;
     }
     if !modes.is_empty() {
         crate::delegation::coordinator::reject(&store, session_id)?;
@@ -1247,7 +1247,7 @@ pub(crate) async fn record_session_settings(
         }
         let store = crate::open_store(&db)?;
         let header = store.session_header(session_id).map_err(|e| e.to_string())?;
-        if crate::delegation::check_session_change(&store, session_id).is_err()
+        if crate::delegation::reject_worker(&store, session_id).is_err()
             || crate::delegation::coordinator::marked(&crate::delegation::coordinator::selections(&store, session_id)?) {
             return Ok(());
         }
@@ -1455,6 +1455,14 @@ fn request_json(model: Option<&str>, effort: Option<&str>, modes: &HashMap<Strin
 
 fn wait_for(request: &serde_json::Value) -> Option<&str> {
     request["waitFor"].as_str()
+}
+
+/// 排着还没生效的各栏选择。
+pub(crate) fn queued_modes(session_id: i64) -> HashMap<String, String> {
+    let queue = queue();
+    let modes = queue.get(&session_id).and_then(|q| q.request["modes"].as_object());
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+    modes.into_iter().flatten().map(|(k, v)| (k.clone(), text(v))).collect()
 }
 
 #[tauri::command]
@@ -2849,6 +2857,18 @@ mod tests {
         assert_eq!(store.session_header(sid).unwrap().status, "ended");
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 执行者代批前要看排着的权限（见 `coordinator::lowering`）。
+    #[test]
+    fn delegation_reads_queued_modes() {
+        let _queue = queue_test_lock();
+        let sid = 914_201_351;
+        enqueue(sid, &serde_json::json!({"modes": {"approval": "ask"}}));
+        let lowering = crate::delegation::coordinator::lowering;
+        let (own, other) = (lowering(sid, "approval", "yolo"), lowering(sid + 1, "approval", "yolo"));
+        queue().remove(&sid);
+        assert!(own && !other);
     }
 
     /// 最终做空 P5：只含终端项的条目，会话归档 / 删除时出队并带提醒文案；队列空了执行线程退出。

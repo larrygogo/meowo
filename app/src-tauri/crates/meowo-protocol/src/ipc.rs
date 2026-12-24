@@ -500,6 +500,18 @@ pub enum ChatMidTurnDelivery {
     Agent,
 }
 
+/// 对话里能单独停下哪些进行中的工作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase")]
+pub enum ChatTaskStop {
+    /// 只能停子任务。
+    Subagents,
+    /// 子任务和后台命令都能停。
+    All,
+}
+
 /// 对话协议原位撤回的影响范围。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -786,6 +798,10 @@ pub struct ChatHistoryDto {
     /// 对话会话回合进行中能直接收话（Claude、Codex、Kimi KAP、OpenCode HTTP）。false 的（通用 ACP）回合中发的话进宿主排队卡片。
     #[serde(default)]
     pub chat_mid_turn_input: bool,
+    /// 能单独停下哪些子任务和后台命令。None = 不支持，界面不显示停止按钮。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub chat_task_stop: Option<ChatTaskStop>,
     /// 对话中直接发送时的处理方式，和终端的按键行为分开。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]

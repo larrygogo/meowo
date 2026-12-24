@@ -19,8 +19,6 @@ use super::timeline::{compaction_status, Assembler, TextItem, TimelineEvent};
 
 #[path = "codex_journal/background.rs"]
 mod background;
-#[path = "codex_journal/handover.rs"]
-mod handover;
 
 /// Codex app-server 通知的翻译层：只把通知翻成中间事件，条目怎么写由公共组装器决定（和 ACP 共用）。
 pub(crate) struct CodexJournal {
@@ -28,8 +26,6 @@ pub(crate) struct CodexJournal {
     // 读线程可能在 turn/start 的 RPC 返回前就收到条目。按下一真实回合及其首条输入 id 过滤回显。
     expecting_delivery: bool,
     delivery: Option<(String, Option<String>)>,
-    handover: Option<handover::Handover>,
-    cancelled_turn: Option<String>,
     /// 命令输出、补丁进度、计划的增量：条目 id → (条目类型, 已收到的全文)。正文、思考由组装器累加。
     streams: HashMap<String, (String, String)>,
     /// 进行中的条目最近一次 started 的原样：增量到达时补标题。
@@ -78,8 +74,6 @@ impl Default for CodexJournal {
             asm: Assembler::new("codex"),
             expecting_delivery: false,
             delivery: None,
-            handover: None,
-            cancelled_turn: None,
             streams: HashMap::new(),
             started: HashMap::new(),
             commands: HashMap::new(),
@@ -465,9 +459,7 @@ impl CodexJournal {
                 self.streams.clear();
                 self.started.clear();
                 // 没收到 completed 的条目（被打断）由组装器收尾，不留着转圈。
-                let handover = self.confirm_handover(params);
-                let divider = state == JournalTurnState::Interrupted && handover.is_none();
-                out.extend(handover);
+                let divider = state == JournalTurnState::Interrupted;
                 out.extend(self.asm.apply(TimelineEvent::TurnEnd {
                     turn: Some(turn),
                     at,
@@ -600,6 +592,17 @@ impl CodexJournal {
 }
 
 impl CodexJournal {
+    /// 这一行对应的子线程，只认还在跑的。
+    pub(crate) fn running_child(&self, item: &str) -> Option<String> {
+        let open = |spawn: &Spawn| spawn.key == item && spawn.phase != SpawnPhase::Closed;
+        self.subagents.iter().find(|(_, spawn)| open(spawn)).map(|(thread, _)| thread.clone())
+    }
+
+    /// 用户单独停下了它。Codex 不一定再发结束通知，这里直接收成已中断。
+    pub(crate) fn stop_child(&mut self, thread: &str) -> Vec<Out> {
+        self.subagent_activity(&serde_json::json!({"agentThreadId": thread, "kind": "interrupted"}))
+    }
+
     /// 派子代理（Codex 0.173 实测：派出不再发 collabAgentToolCall 的 spawnAgent，改发 subAgentActivity，
     /// kind=started 带子线程 id 和路径，子代理结束再来一条 kind=completed，两条条目 id 不同）→ 一行子代理调用，
     /// 子线程 id 记进子任务定位（展开子任务块时按它读子线程 rollout）。路径就是 root 本身的不算子代理。
@@ -881,6 +884,24 @@ mod tests {
         assert!(matches!(&end[0].body, JournalBody::ToolCall { state: JournalToolState::Completed, subagent: Some(l), .. }
             if l.call_id.as_deref() == Some("spawn") && l.threads == ["a"]));
         assert!(!j.on_stopped(6).iter().any(|row| row.id == start[0].id));
+    }
+
+    #[test]
+    fn a_child_can_be_stopped_by_its_row_only_while_running() {
+        let mut j = CodexJournal::default();
+        j.on("turn/started", &json!({"turn": {"id": "t"}}), 1);
+        let start = j.on("item/completed", &json!({"item": {"type":"subAgentActivity",
+            "kind":"started", "agentThreadId":"a", "agentPath":"/root/check"}}), 2);
+        assert_eq!(j.running_child(&start[0].id).as_deref(), Some("a"));
+        assert_eq!(j.running_child("other"), None);
+        // 主回合结束后仍在跑，也能停。
+        j.on("turn/completed", &json!({"turn":{"id":"t","status":"completed"}}), 3);
+        assert_eq!(j.running_child(&start[0].id).as_deref(), Some("a"));
+        let stopped = j.stop_child("a");
+        assert!(matches!(&stopped[0].body, JournalBody::ToolCall { state: JournalToolState::Interrupted, .. }));
+        assert_eq!(stopped[0].id, start[0].id);
+        assert_eq!(j.running_child(&start[0].id), None);
+        assert!(j.stop_child("a").is_empty());
     }
 
     #[test]

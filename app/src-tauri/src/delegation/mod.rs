@@ -13,6 +13,7 @@ mod parallel_tests;
 mod tests;
 mod upgrade;
 pub(crate) mod worker;
+mod workspace;
 
 use meowo_protocol::delegation::*;
 use meowo_store::{Store, StoreError};
@@ -21,7 +22,7 @@ use tauri::{AppHandle, Emitter};
 pub(crate) use delivery::{
     closed, completed, profile_changed, reopened, track, track_receipt, turn_done, user_input, wake,
 };
-pub(crate) use identity::{active_task, check_session_change, coordinating, pinned};
+pub(crate) use identity::{check_session_change, pinned, DEFAULT_MODEL};
 pub(crate) use launch::{
     before_reopen, pinned_policy, reject_replacement, reject_worker, worker_policy,
 };
@@ -63,6 +64,7 @@ fn reason(e: StoreError) -> String {
                 "delegation/context_limit"
                     | "delegation/active"
                     | "delegation/duplicate"
+                    | "delegation/shared_directory"
                     | "delegation/model"
                     | "delegation/provider"
                     | "delegation/profile"
@@ -125,7 +127,7 @@ pub(crate) fn reply(
     session_id: i64,
     action: &DelegationAction,
 ) -> Result<Delegation, String> {
-    if !parent_action(action.kind) && action.kind != DelegationKind::Complete {
+    if !parent_action(action.kind) {
         return Err("delegation/invalid".into());
     }
     let db = store()?;
@@ -147,13 +149,19 @@ pub(crate) fn reply(
     {
         return Err("delegation/wrong_session".into());
     }
+    if d.child_id.is_none() && action.kind == DelegationKind::Stop {
+        let stopped = db.delegate_act(parent, action).map_err(reason)?;
+        changed(app, &stopped);
+        // 读到之后它刚好启动完成，进程要照常关掉。
+        if stopped.state == DelegationState::Stopping {
+            launch::request_stop(app, &stopped);
+        }
+        return Ok(stopped);
+    }
     let child = d.child_id.ok_or("delegation/unavailable")?;
     let lane = delivery::track(child);
     let _guard = lane.gate.lock().map_err(|_| "delegation/locked")?;
-    if matches!(
-        action.kind,
-        DelegationKind::Accept | DelegationKind::Complete
-    ) {
+    if action.kind == DelegationKind::Accept {
         let latest = db
             .delegate_dispatch(&action.dispatch_id)
             .map_err(reason)?;
@@ -176,7 +184,7 @@ pub(crate) fn reply(
         if current.child_id != Some(child) {
             return Err("delegation/conflict".into());
         }
-        identity::validate(&db, current)?;
+        identity::validate(current)?;
         let needs_active = matches!(
             action.kind,
             DelegationKind::Answer | DelegationKind::Revise | DelegationKind::Resume

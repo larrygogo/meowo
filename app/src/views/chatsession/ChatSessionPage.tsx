@@ -95,6 +95,8 @@ type Props = {
   leadTab: LeadTabLink | null;
   tasks: SessionTasks | null;
   tasksLink: TasksLink;
+  /** 把一句话写进输入框，由用户自己发。 */
+  onInsertPrompt: (text: string) => void;
   /** 目录已删：只读回看，输入区换成说明。 */
   dirGone: ReactNode | null;
   /** 已被接替：只读，给去链尾的出口。 */
@@ -606,10 +608,10 @@ export function ChatSessionPage(props: Props) {
         />
       </div>
       <div className="chat-dock">
-        {active && !remoteUi() && <DelegationDock tasks={props.tasks} link={props.tasksLink} coordinator={!!history?.coordinator} />}
+        {active && <DelegationDock tasks={props.tasks} link={props.tasksLink} coordinator={!!history?.coordinator} />}
         <DockWork sessionId={sessionId} cwd={cwd} ccSessionId={history ? history.ccSessionId ?? null : undefined} lead={props.lead} leadTab={props.leadTab}
           facts={dockFacts} history={history} loading={!ready} returnFocusTo={draft.inputRef}
-          live={dockLive} />
+          live={dockLive} workers={active ? props.tasks : null} onOpenWorker={props.tasksLink.onOpen} onInsertPrompt={props.onInsertPrompt} />
         {/* 排队面板贴在输入框正上方（照 Orca）：排着的是还没发出的草稿，不放进对话流。 */}
         <QueuedPrompts
           sessionId={sessionId}

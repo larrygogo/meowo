@@ -789,7 +789,9 @@ impl PtyBroker {
             }
             self.clear_pending_review_if_no_requests(&crate::db_path(), request.session_id);
         };
-        if matches!(hold, ApprovalHold::Reject) {
+        // 对话会话没有终端可退回。窗口藏着时两个会话同时来问，只会切到其中一个，
+        // 另一个只要界面还在就留着等人处理，不能当成拒绝。
+        if matches!(hold, ApprovalHold::Reject) && !self.has_any_approval_consumer() {
             finish(RuntimeRequestStatus::Cancelled, "consumer_unavailable");
             return ApprovalDecision::Pass;
         }

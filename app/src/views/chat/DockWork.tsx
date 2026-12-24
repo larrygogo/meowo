@@ -1,22 +1,25 @@
-/// 停靠栏（对照 Kimi ChatDock 的 workbar + 向上弹出的面板）：计划、当前进度、后台 Bash、子代理。
+/// 停靠栏（对照 Kimi ChatDock 的 workbar + 向上弹出的面板）：计划、当前进度、派出去的工作。
 ///
 /// 为什么单独成模块：这一块只读 transcript 与几项会话元信息，却把开合状态、关闭规则、入口
 /// 显隐判定、四块面板、连同只有它用的任务列表重建，全摊在 ChatWindow 里。收拢后 ChatWindow
 /// 只交数据，入口何时出现（dockEntries）是可单测的纯函数。
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { probeSubagentStates, type ChatItem, type ChatHistory } from "../../api";
-import { recordSubagentSteps, useSubagentStepProbe } from "./subagentActivity";
+import type { ChatItem, ChatHistory } from "../../api";
+import { WorkGroups, workSummary, type SessionWork } from "../../features/delegation/WorkGroups";
+import { WorkPage } from "../../features/delegation/WorkPage";
+import { reassignWith } from "../../features/delegation/TasksPanel";
+import type { SessionTasks } from "../../features/delegation/useSessionTasks";
+import { useSubagentStepProbe } from "./subagentActivity";
 import { buildTranscriptTodos, type TaskUpdateCache, type TranscriptTodo } from "../../chat/transcriptTodos";
 import { pushEscLayer } from "../../escLayers";
 import { swallowDismissClick } from "../../dismissClick";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import { latestPlan, latestPlanReviewed, PlanPanel } from "./PlanPanel";
-import { collectBackgroundTasks, TasksDockPanel, type BackgroundTask, type TaskProbe } from "./TasksPanel";
+import { collectBackgroundTasks, type BackgroundTask } from "./TasksPanel";
 import { TodoListItems, type TodoRow } from "./TodoPanel";
-import { requestOpenSubagent } from "./openSubagent";
 import { LeadGateCard, LeadPanel, LeadPill, leadTaskTitle, useLeadTask, type LeadTaskState } from "./LeadPanel";
 import { BottomSheet } from "./BottomSheet";
 import { useRemotePhone } from "./useMediaQuery";
@@ -24,10 +27,10 @@ import { ASSUME_LIVE, type SessionLive } from "./toolState";
 import type { PanelState } from "./panelTabs";
 import { remoteUi } from "../../remoteMode";
 import { Icon } from "../../icons/Icon";
-import { icFlag, icList, icSparkles, icTerminalBox } from "../../icons/glyphs.chat";
+import { icFlag, icFolderTree, icList } from "../../icons/glyphs.chat";
 import { icPencil } from "../../icons/glyphs";
 
-type Panel = "plan" | "todos" | "tasks" | "subagents" | "lead";
+type Panel = "plan" | "todos" | "work" | "lead";
 
 const NO_ITEMS: ChatItem[] = [];
 
@@ -67,8 +70,6 @@ export function dockEntries({ items, facts, plan, planMode, planPending, live = 
     currentPlan,
     planReviewed: timeline.planReviewed,
     showPlan: currentPlan !== null || planMode || planPending,
-    bashRunning: backgroundTasks.bash.filter((task) => task.state === "run").length,
-    subagentsRunning: backgroundTasks.subagents.filter((task) => task.state === "run").length,
   };
 }
 
@@ -76,18 +77,6 @@ export function dockEntries({ items, facts, plan, planMode, planPending, live = 
 /// 由 CSS 的 min() 兜成不显示而不是越界。导出给单测。
 export function dockPanelRoom(anchorTop: number, ceiling: number): number {
   return Math.max(0, Math.floor(anchorTop - ceiling - 8));
-}
-
-function TerminalPillIcon({ className }: { className: string }) {
-  return (
-    <Icon glyph={icTerminalBox} size={16} className={className} />
-  );
-}
-
-function SparklesPillIcon({ className }: { className: string }) {
-  return (
-    <Icon glyph={icSparkles} size={16} className={className} />
-  );
 }
 
 function TodosIcon({ className }: { className: string }) {
@@ -112,8 +101,14 @@ export function leadTabLink(state: PanelState, visible: boolean, onOpen: () => v
   return { open: !!tab, shown: !!tab && visible && state.active === tab.key, onOpen };
 }
 
-export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts, history, loading, returnFocusTo, live, lead, leadTab }: {
+export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts, history, loading, returnFocusTo, live, lead, leadTab, workers = null, onOpenWorker = null, onInsertPrompt }: {
   sessionId: number;
+  /** 这个会话派出的执行者。 */
+  workers?: SessionTasks | null;
+  /** 在右侧面板打开执行者的详情。没有面板可用时为 null。 */
+  onOpenWorker?: ((taskId: string) => void) | null;
+  /** 把一句话写进输入框。 */
+  onInsertPrompt?: (text: string) => void;
   /// 对话窗已经取好的 Lead 任务（和侧边面板的 Lead 页签共用一份）。不给就自己取（单测、旧调用）。
   lead?: LeadTaskState;
   leadTab?: LeadTabLink | null;
@@ -129,7 +124,7 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
   items?: ChatItem[];
   /** 对话会话：由日志条目算好的（chatsession/journalFacts），给了就不读 items。 */
   facts?: DockFacts;
-  history: Pick<ChatHistory, "plan" | "agentModes" | "pendingReview" | "todos"> | null;
+  history: Pick<ChatHistory, "plan" | "agentModes" | "pendingReview" | "todos" | "chatTaskStop"> | null;
   loading: boolean;
 }) {
   const t = useT();
@@ -170,11 +165,6 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
   // 也顺带封住无界增长。
   const taskUpdateCacheRef = useRef<TaskUpdateCache>(new Map());
   useEffect(() => { taskUpdateCacheRef.current = new Map(); }, [sessionId]);
-  // 子代理面板的 token 与最初委派的说明：向侧车实测（probe_subagent_states），拿不到的 provider 不显示。
-  const probeSubagents = useCallback((ids: string[]) => probeSubagentStates(sessionId, ids), [sessionId]);
-  const acceptProbes = useCallback((probes: Record<string, TaskProbe>) => {
-    recordSubagentSteps(sessionId, probes);
-  }, [sessionId]);
   const transcriptTodos = useMemo(
     () => facts ? facts.todos : buildTranscriptTodos(items, lastUserIdx, taskUpdateCacheRef.current),
     [facts, items, lastUserIdx],
@@ -185,7 +175,7 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
 
   const planMode = (history?.agentModes ?? []).some((mode) => mode.value === "plan");
   const planPending = history?.pendingReview === "plan";
-  const { backgroundTasks, currentPlan, planReviewed, showPlan, bashRunning, subagentsRunning } = useMemo(
+  const { backgroundTasks, currentPlan, planReviewed, showPlan } = useMemo(
     () => dockEntries({ items, facts, plan: history?.plan, planMode, planPending, live }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- live 是每次渲染新建的对象，按它的两个字段比
     [items, facts, history?.plan, planMode, planPending, live?.activity, live?.alive],
@@ -195,8 +185,18 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
     () => backgroundTasks.subagents.filter((task) => task.state === "run" && !task.resumed).map((task) => task.id),
     [backgroundTasks],
   );
+  const work: SessionWork = {
+    sessionId, workers: workers?.worker ? null : workers,
+    subagents: backgroundTasks.subagents, commands: backgroundTasks.bash, stop: history?.chatTaskStop,
+  };
+  const summary = workSummary(work, t);
+  // 手机没有右侧面板，列表和详情都在一整页里。
+  const [page, setPage] = useState(false);
+  const pill = useRef<HTMLButtonElement>(null);
+  const closePage = () => { setPage(false); pill.current?.focus({ preventScroll: true }); };
+  const workOpen = panel === "work" || page;
   // 子任务面板开着时它自己每 5 秒探测一次（要用量），顺带记下当前一步；这一路让给它，不两路同时读侧车。
-  useSubagentStepProbe(sessionId, runningSubagentIds, panel === "subagents" && backgroundTasks.subagents.length > 0);
+  useSubagentStepProbe(sessionId, runningSubagentIds, workOpen && backgroundTasks.subagents.length > 0);
 
   // 开着的面板：Esc 关（走层栈，审批卡的 Esc 不抢）；点面板外关（对照 Kimi 的 ChatDock）。
   // 入口胶囊本身除外：它的 click 自己负责开合，若这里先在 pointerdown 关掉，随后的 click
@@ -272,11 +272,19 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
         <div className="dock-work-body"><TodoListItems todos={todos} /></div>
       </div>
     )
-    : panel === "tasks" && backgroundTasks.bash.length > 0
-      ? <TasksDockPanel key="bash" title={t.chat.tasksBackground} icon={<TerminalPillIcon className="dock-work-title-icon" />} tasks={backgroundTasks.bash} onClose={close} />
-    : panel === "subagents" && backgroundTasks.subagents.length > 0
-      ? <TasksDockPanel key={`subagents:${sessionId}`} title={t.chat.tasksSubagents} icon={<SparklesPillIcon className="dock-work-title-icon" />} tasks={backgroundTasks.subagents} onClose={close} probe={probeSubagents} onProbes={acceptProbes}
-          onOpen={(task) => { if (requestOpenSubagent(task.id)) close(); }} />
+    : panel === "work" && summary ? (
+      <div className="dock-work-panel panel-work" role="group" aria-label={t.delegation.work}>
+        <div className="dock-work-body">
+          <WorkGroups work={work} onOpened={close} onReassign={onInsertPrompt ? reassignWith((text) => { close(); onInsertPrompt(text); }, t) : null}
+            onOpenWorker={(id) => {
+              close();
+              if (onOpenWorker) { onOpenWorker(id); return; }
+              const child = workers?.all.find((task) => task.taskId === id)?.childId;
+              if (child != null) workers?.onSelectSession(child);
+            }} />
+        </div>
+      </div>
+    )
     : null;
   // 手机不再把 Lead 挤在胶囊和输入框上方：可视区全高交给面板，正文独立滚动。
   // portal 到 body 避免输入框的 backdrop-filter 变成 fixed 包含块；Esc 仍由上面的 dock 层统一处理。
@@ -301,6 +309,7 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
         </BottomSheet>,
         document.body,
       )}
+      {page && summary && <WorkPage work={work} onClose={closePage} onInsertPrompt={(text) => onInsertPrompt?.(text)} />}
       {!loading && (
         <div className="dock-workbar">
           {leadTask && (leadTab
@@ -322,18 +331,12 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
               {t.chat.todoStripProgress(done, todos.length)}
             </button>
           )}
-          {backgroundTasks.bash.length > 0 && (
-            <button type="button" className={"ui-pill" + (panel === "tasks" ? " is-active" : "")} onClick={() => toggle("tasks")}>
-              <TerminalPillIcon className="ui-pill-icon" />
-              {t.chat.tasksBackground}
-              {bashRunning > 0 && <span className="ui-pill-meta"><span className="chat-task-spin" aria-hidden="true" />{bashRunning}</span>}
-            </button>
-          )}
-          {backgroundTasks.subagents.length > 0 && (
-            <button type="button" className={"ui-pill" + (panel === "subagents" ? " is-active" : "")} onClick={() => toggle("subagents")}>
-              <SparklesPillIcon className="ui-pill-icon" />
-              {t.chat.tasksSubagents}
-              {subagentsRunning > 0 && <span className="ui-pill-meta"><span className="chat-task-spin" aria-hidden="true" />{subagentsRunning}</span>}
+          {summary && (
+            <button type="button" ref={pill} className={"ui-pill" + (workOpen ? " is-active" : "")} aria-expanded={workOpen}
+              onClick={() => { if (remoteUi()) setPage(true); else toggle("work"); }}>
+              {summary.active ? <span className="chat-task-spin" aria-hidden="true" /> : <Icon glyph={icFolderTree} size={16} className="ui-pill-icon" />}
+              {summary.text}
+              {summary.pending > 0 && <span className="ui-pill-pending">{t.delegation.pending(summary.pending)}</span>}
             </button>
           )}
         </div>

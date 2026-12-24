@@ -257,12 +257,14 @@ export function usePanel(sessionId: number, cwd: string | null, onError: (messag
     openLead: () => update((prev) => openSingleton(prev, "lead")),
     /** 事项「进展」页签：开着就切过去，没开就新加；面板收起时一并展开。 */
     openItem: () => update((prev) => openSingleton(prev, "item")),
-    /** 子任务：正在看就收起，否则打开或切过去。 */
+    /** 执行者：正在看就收起，否则打开或切过去。 */
     toggleTasks: () => update((prev) => {
       const tab = activeTab(prev);
       return prev.visible && tab?.type === "tasks" ? setVisible(prev, false) : openSingleton(prev, "tasks");
     }),
     openTasks: () => update((prev) => openSingleton(prev, "tasks")),
+    /** 停靠区里点了一个执行者：展开面板看它的详情。 */
+    showTask: (task: string) => update((prev) => selectTask(openSingleton(prev, "tasks"), task)),
     selectTask: (task: string | null) => update((prev) => selectTask(prev, task)),
     /** 对话里点了改过的文件：打开「更改」并定位到它的 diff（path 为绝对路径，见 panelReveal.ts）。 */
     revealDiff: (path: string) => update((prev) => revealIn(prev, "diff", path)),

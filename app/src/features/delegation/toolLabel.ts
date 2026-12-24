@@ -1,6 +1,7 @@
 import type { useT } from "../../i18n";
+import { taskName } from "./taskList";
 
-// 只有宿主注册的工具用子任务文案。不能把其他 MCP 服务的同名工具误标成自己的操作。
+// 只有宿主注册的工具用执行者文案。不能把其他 MCP 服务的同名工具误标成自己的操作。
 const names = [
   ["mcp__lead__dispatch", "dispatch"], ["meowo_dispatch", "dispatch"],
   ["mcp__lead__reply", "reply"], ["meowo_reply", "reply"],
@@ -19,7 +20,9 @@ export function delegationTool(name: string) {
 export function taskToolSummary(raw: string) {
   try {
     const args = JSON.parse(raw);
-    const subject = args.goal ?? args.body ?? args.question ?? args.summary ?? args.path;
+    // 一次派出几个时把各自的目标接在一起。
+    const goals = Array.isArray(args.tasks) ? args.tasks.flatMap((task: { goal?: unknown }) => (typeof task?.goal === "string" ? [taskName(task.goal)] : [])) : [];
+    const subject = goals.length > 0 ? goals.join(" · ") : args.goal ?? args.body ?? args.question ?? args.summary ?? args.path;
     return typeof subject === "string" ? subject : "";
   } catch {
     // 流式工具参数可能暂时不完整。保留在展开详情中，不把半个对象当成任务要求。

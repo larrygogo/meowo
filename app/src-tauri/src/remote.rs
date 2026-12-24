@@ -78,6 +78,11 @@
 //! 校验——手机端指定不了版本、地址或安装包。后果是电脑上的 Meowo 重启、运行中的会话中断，和已放行的
 //! `stop_managed_terminal` 同级，界面上先确认。
 //!
+//! 例外（2026-12-24 用户决定：手机上也能看和处理子任务）：`delegation_tasks` / `delegation_history` /
+//! `delegation_session_links` / `delegation_act` 放行。请求只带会话 id 和业务内容，执行者、目录、账号都由
+//! 宿主解析；`delegation_act` 只收用户自己的六种操作（答复、退回、暂停、继续、停止、验收），派发和重派
+//! 不在其中。比已放行的 `send_acp_prompt`、`stop_acp_session` 窄，不扩大风险面。
+//!
 //! 注意：白名单内的 `write_managed_terminal` 本身就等于「在宿主机上执行任意命令」
 //! （往 agent CLI 的 PTY 写任意按键）——这是产品功能（远程发消息/打断/答题），
 //! 不是疏漏；它成立的前提正是上面的 token 门 + 网络层假设。
@@ -207,10 +212,16 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     // 对话界面会话（没有终端）：发消息、中断、结束 /「在终端继续」、恢复、/clear。
     "send_acp_prompt",
     "cancel_acp_turn",
+    "stop_chat_task",
     "undo_chat_turn",
     "continue_chat_turn",
     "takeover_chat_session",
     "stop_acp_session",
+    // 子任务：看列表和记录、答复、暂停、停止、验收（2026-12-24 用户决定，收口见模块头「例外」一节）。
+    "delegation_tasks",
+    "delegation_history",
+    "delegation_session_links",
+    "delegation_act",
     "reopen_chat_session",
     // 目录已删的会话搬到原项目主目录接着聊（只复制会话记录、改库里的目录，不删任何东西）。
     "continue_in_origin",
@@ -1805,6 +1816,10 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
             let a = args!(SessionArg);
             reply(crate::acp::cancel_acp_turn(a.session_id).await)
         }
+        "stop_chat_task" => {
+            let a = args!(StopChatTaskArgs);
+            reply(crate::acp::stop_chat_task(a.session_id, a.item_id).await)
+        }
         "undo_chat_turn" => {
             let a = args!(UndoChatTurnArgs);
             reply(crate::acp::undo_chat_turn(app.clone(), a.session_id, a.turn_id).await)
@@ -1820,6 +1835,19 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
         "stop_acp_session" => {
             let a = args!(StopAcpSessionArgs);
             reply(crate::acp::stop_acp_session(a.session_id, a.for_terminal).await)
+        }
+        "delegation_tasks" => {
+            let a = args!(SessionArg);
+            reply(crate::delegation::delegation_tasks(app.clone(), a.session_id).await)
+        }
+        "delegation_history" => {
+            let a = args!(SessionArg);
+            reply(crate::delegation::delegation_history(a.session_id).await)
+        }
+        "delegation_session_links" => reply(crate::delegation::delegation_session_links().await),
+        "delegation_act" => {
+            let a = args!(DelegationActArgs);
+            reply(crate::delegation::delegation_act(app.clone(), a.session_id, a.action).await)
         }
         "reopen_chat_session" => {
             let a = args!(SessionArg);
@@ -3146,6 +3174,8 @@ Connection: close
             "model_sources",
             "switch_session_source",
             "switch_session_engine",
+            "delegation_tasks",
+            "delegation_act",
         ] {
             assert!(BRIDGED_COMMANDS.contains(&cmd), "{cmd} 应在白名单");
         }
@@ -3825,6 +3855,9 @@ Connection: close
             "send_acp_prompt" => {
                 parse::<SendAcpPromptArgs>(br#"{"sessionId":7,"text":"/compact","attachments":["/tmp/a.png"]}"#).map(|_| ())
             }
+            "stop_chat_task" => {
+                parse::<StopChatTaskArgs>(br#"{"sessionId":7,"itemId":"claude:tool:t1"}"#).map(|_| ())
+            }
             "undo_chat_turn" => {
                 parse::<UndoChatTurnArgs>(br#"{"sessionId":7,"turnId":null}"#).map(|_| ())
             }
@@ -3873,6 +3906,13 @@ Connection: close
             .and_then(|()| parse::<ResolveChatImageArgs>(br#"{"src":"a.png"}"#).map(|_| ())),
             "prompt_queue_orphans" => Ok(()),
             "prompt_queue_restore_orphan" => parse::<PromptQueueEntryArgs>(br#"{"sessionId":-1,"id":1}"#).map(|_| ()),
+            "delegation_tasks" | "delegation_history" => {
+                parse::<SessionArg>(br#"{"sessionId":7}"#).map(|_| ())
+            }
+            "delegation_act" => parse::<DelegationActArgs>(
+                br#"{"sessionId":7,"action":{"id":"a1","dispatchId":"d1","version":1,"kind":"answer","body":"ok","evidence":null}}"#,
+            )
+            .map(|_| ()),
             "prompt_queue_list" | "prompt_queue_claim_batch" => parse::<SessionArg>(br#"{"sessionId":42}"#).map(|_| ()),
             "prompt_queue_dispatch_chat" => {
                 parse::<PromptQueueDispatchChatArgs>(br#"{"sessionId":42,"id":1,"afterInterrupt":false}"#)?;
@@ -4091,6 +4131,7 @@ Connection: close
             | "forge_accounts"
             | "list_cleanable_worktrees"
             // workspaces.ts refreshWorkspaces：invoke("workspace_list") 不带参数。
+            | "delegation_session_links"
             | "workspace_list" => parse::<serde::de::IgnoredAny>(br#"{}"#).map(|_| ()),
             // 白名单新增项必须补样例——落到此臂是样例漏写，不是命令坏了。
             _ => Err(format!("{cmd} 在 sample_payload_parse_check 缺 payload 样例")),

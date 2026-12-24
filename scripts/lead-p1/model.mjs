@@ -15,7 +15,7 @@ export const format = '按年月日的格式核对。'
 export const nextTask = '再数一下样例表格有几行数据。'
 export const retry = '按原来的要求重新做一次。'
 
-function claude(res,model,block) {
+export function claude(res,model,block) {
   const tool = block.type === 'tool_use'
   const message = {type:'message',id:'msg_'+randomUUID(),model,role:'assistant',
     content:[],stop_reason:null,stop_sequence:null,usage:{input_tokens:5,output_tokens:0}}
@@ -34,7 +34,7 @@ function claude(res,model,block) {
   res.end()
 }
 
-function codex(res,item) {
+export function codex(res,item) {
   const id = 'response-'+randomUUID()
   const events = [
     {type:'response.created',response:{id}},
@@ -115,7 +115,7 @@ export function model(record,scenario) {
       const dispatch = (goal,needsWrite=false)=>call('dispatch',{tasks:[{goal,needsWrite}]})
       const report = reports.at(-1)
       // 回报里带着编号。用户只说日期格式时，多件任务里只有第二件在问日期。
-      const number = report?.task ?? (scenario.startsWith('multi-') && message===format?2:undefined)
+      const number = report?.task
       const update = (action,body)=>call('reply',{...number?{task:number}:{},action,body})
       const previous = rows.findLast(r=>r.role==='parent')?.reply
       const args = previous?.input ?? JSON.parse(previous?.arguments ?? '{}')
@@ -154,7 +154,7 @@ export function model(record,scenario) {
         : message===coordinate?dispatch(limited)
         : text('已收到。')
       log({...info,role:'parent',received,reports,result,denied:recv?.is_error,reply})
-      if (!/^(role|denied|read-only|upgrade|multi)/.test(scenario)) assert.ok(!recv?.is_error,'coordination rejected')
+      if (!/^(role|denied|read-only|upgrade)/.test(scenario)) assert.ok(!recv?.is_error,'coordination rejected')
       if (received.includes(hold)) await delayed.get('parent')
       return emit(reply)
     }

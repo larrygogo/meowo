@@ -102,7 +102,7 @@ pub(crate) fn restart_session_checked(
     before_stop: Option<&dyn Fn() -> Result<(), String>>,
 ) -> Result<bool, String> {
     // 对话通道的会话：停对话进程 → 等它退出 → 按活跃账号接回同一会话，仍留在对话里。
-    crate::delegation::check_session_change(store, sid)?;
+    crate::delegation::reject_worker(store, sid)?;
     coordinator::reject(store, sid)?;
     // 切模型 / 模式不走这里（对话里由 acp::apply_selection_change 当场切或下次打开生效），
     // 所以带 overrides 进来的不碰对话会话，照旧返回「没动它」。

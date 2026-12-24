@@ -1142,15 +1142,15 @@ export function ChatWindow() {
 
   // 右侧面板整块（页签状态、宽度、信息栏、快捷键、reveal、Lead、「更改」数据、面板模型）见 features/sidePanel。
   // 标题栏、命令面板、ReviewBar、停靠区、对话会话页读它的结果，<SidePanelHost> 渲染面板本身。
-  // 子任务只在 Windows 的对话会话里有（宿主同一条件）。概况和面板共用这一份。
+  // 子任务只在 Windows 的对话会话里有（宿主同一条件）。手机不知道宿主平台，照常读，读到空就不显示。
   const tasks = useSessionTasks({
     sessionId,
-    enabled: chatPage && isWindows() && !remoteUi() && sessionId > 0 && history?.sessionId === sessionId && !!provider,
+    enabled: chatPage && (isWindows() || remoteUi()) && sessionId > 0 && history?.sessionId === sessionId && !!provider,
     agents: agentsForOptions,
     onSelectSession: selectSession,
   });
   const panelHost = useSidePanelHost({
-    tasks,
+    tasks: remoteUi() ? null : tasks,
     sessionId,
     cwd,
     liveCwd,
@@ -1735,7 +1735,7 @@ export function ChatWindow() {
           searchOpen,
           onCloseSearch: () => setSearchOpen(false),
           lead: leadState, leadTab,
-          tasks, tasksLink: panelHost.tasksLink,
+          tasks, tasksLink: panelHost.tasksLink, onInsertPrompt: insertPanelPrompt,
           dirGone: dirGone && history ? <footer className="chat-compose is-dir-gone">{supersededGate ?? dirGoneGate}</footer> : null,
           superseded: dirGone ? null : supersededGate,
           onReset: (id) => resetTo(id),

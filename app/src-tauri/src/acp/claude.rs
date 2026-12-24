@@ -30,10 +30,13 @@ use serde_json::{json, Value};
 use super::unapplied::Setting;
 
 mod coordinator;
-mod guard;
+mod dispatch;
+mod tasks;
 mod worker;
+pub(crate) use worker::full_access;
 
-pub(crate) use guard::{approve_write, effective_model, may_dispatch, reserve_dispatch, valid_upgrade, worker_matches};
+pub(crate) use dispatch::{approve_write, effective_model, may_dispatch, worker_matches};
+pub(crate) use tasks::stop_task;
 
 /// 握手的等待上限：claude 冷启动要跑 SessionStart hook、连 MCP，实测数秒。
 const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
@@ -434,7 +437,10 @@ fn spawn(
 ) -> Result<i64, String> {
     let exe = argv.first().ok_or("找不到启动命令")?;
     let claude_id = claude_id.to_string();
-    let worker = worker::Worker::from_options(selections)?;
+    let mut worker = worker::Worker::from_options(selections)?;
+    if let Some(worker) = worker.as_mut().filter(|w| w.model.is_none()) {
+        worker.model = coordinator::configured_model(env);
+    }
     let restricted = worker.is_some() || crate::delegation::coordinator::marked(selections);
     let mut args = if restricted {
         let args = coordinator::args(&argv[1..], &claude_id, worker.as_ref());
@@ -484,7 +490,7 @@ fn spawn(
     if !restricted {
         let memory = crate::memory_scope::launch_args("claude", env, Some(cwd), &args);
         args.extend(memory);
-        if cfg!(windows) { guard::append(&mut args); }
+        if cfg!(windows) { dispatch::append(&mut args); }
     }
     let mut cmd = Command::new(exe);
     cmd.args(args)
@@ -627,7 +633,6 @@ fn spawn(
     let mut initialize = json!({"subtype": "initialize", "hooks": null});
     if session.coordinator.is_some() {
         initialize["sdkMcpServers"] = json!(["lead"]);
-        if !restricted { initialize["hooks"] = guard::initialize(); }
     }
     match session.control(initialize, Some(SETUP_TIMEOUT)) {
         Ok(response) => {
@@ -636,7 +641,7 @@ fn spawn(
                 return Err("delegation/unsupported".into());
             }
             if let Some(channel) = &session.coordinator {
-                if let Err(error) = guard::ready(sid, &session, channel, &response) {
+                if let Err(error) = dispatch::ready(&session, channel) {
                     let _ = stop(sid);
                     return Err(error);
                 }
@@ -744,15 +749,8 @@ fn on_message(app: &tauri::AppHandle, sid: i64, session: &Arc<ClaudeSession>, ms
     if let Some(channel) = &session.coordinator {
         if msg["type"] == "control_request" {
             let request = &msg["request"];
-            if !channel.restricted && request["subtype"] == "hook_callback" {
-                guard::hook(sid, session, channel, &msg);
-                return;
-            }
             let worker_asks = channel.worker.is_some() && request["subtype"] == "can_use_tool";
-            // 协调期间放行的查看工具，读工作区外的文件时 CLI 仍会来问，照常交给用户决定。
-            let view_asks = !channel.restricted && request["subtype"] == "can_use_tool"
-                && channel.guard.lock().is_ok_and(|g| g.may_view(&request["tool_name"]));
-            if (channel.blocks_execution() && !worker_asks && !view_asks) || request["subtype"] == "mcp_message" {
+            if (channel.restricted && !worker_asks) || request["subtype"] == "mcp_message" {
                 coordinator::handle(sid, session, channel, &msg);
                 return;
             }
@@ -903,13 +901,13 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapt
         if !input.is_delegation() || !crate::delegation::can_deliver(session_id, &session.claude_session_id) {
             return Err("delegation/locked".into());
         }
-    } else if session.coordinator.as_ref().map(|channel| channel.can_configure(session_id)).transpose()?.unwrap_or(true) {
+    } else if session.coordinator.as_ref().is_none_or(|channel| !channel.restricted) {
         apply_selections(&session, session_id)?;
     }
     let uuid = new_uuid()?;
     let mut journal = session.journal.lock().map_err(|error| error.to_string())?;
     if let Some(channel) = &session.coordinator {
-        channel.begin(session_id, &session, &uuid, &input)?;
+        channel.begin(session_id, &session, &uuid)?;
     }
     if let Ok(store) = crate::open_store(&crate::db_path()) {
         input.record_start(&store, session_id, crate::now_ms());
@@ -928,7 +926,7 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapt
     };
     drop(journal);
     crate::journal::write_outs(&app, session_id, outs);
-    if !input.is_delegation() && !session.coordinator.as_ref().is_some_and(coordinator::Channel::blocks_execution) {
+    if !input.is_delegation() && !session.coordinator.as_ref().is_some_and(|channel| channel.restricted) {
         request_title(&app, session_id, &session, &input.to_plain_text());
     }
     Ok(())
@@ -1278,10 +1276,8 @@ pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
 /// 对话里切档。等 CLI 应答，失败报错。
 pub(crate) fn set_permission_mode(session_id: i64, mode: &str) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
-    if let Some(channel) = &session.coordinator {
-        if !channel.can_configure(session_id)? {
-            return Err("delegation/locked".into());
-        }
+    if session.coordinator.as_ref().is_some_and(|channel| channel.restricted) {
+        return Err("delegation/locked".into());
     }
     session.control(
         json!({"subtype": "set_permission_mode", "mode": mode}),

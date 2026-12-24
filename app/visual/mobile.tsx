@@ -15,6 +15,7 @@ import { installInputModality } from "../src/input-modality";
 import { DEMO_INSTALLED_AGENTS, demoChatUi, installMocks, setExtraMock, store } from "../src/demo/mock";
 import { patchChatUi, promptQueueScene } from "./qaFlow";
 import { checkpointSceneMock } from "./checkpointScene";
+import { taskSceneMock } from "./taskScene";
 import { reviewSceneMock } from "./reviewScene";
 import { cardSceneMock } from "./cardScenes";
 import { toolSceneMock } from "./toolScenes";
@@ -36,6 +37,8 @@ const q = new URLSearchParams(location.search);
 const lang: "zh" | "en" = q.get("lang") === "en" ? "en" : "zh";
 const theme = q.get("theme") === "light" ? "light" : "dark";
 const scene = q.get("scene") ?? "mobile-chat";
+// mobile-delegation：主会话派出的子任务，数据和桌面 tasks 场景同一份。
+const delegationMock = scene === "mobile-delegation" ? taskSceneMock(lang, q, chatMock(lang)) : null;
 
 // 默认把 Date.now 冻结在 FIXED_NOW。?clock=live：不冻结，时间跟着截图脚本的假时钟走（它同样从 FIXED_NOW 起步，
 // 只在脚本推进时前进），用来拍要等时间过去才出现的状态（审批卡倒计时归零后的「已过期」）。
@@ -61,7 +64,7 @@ const cardScene = scene.startsWith("mobile-card-") ? scene.slice("mobile-card-".
 const toolScene = scene.startsWith("mobile-tools-") ? scene.slice("mobile-tools-".length) : null;
 // mobile-images-<段>：图片消息与缩略图（数据在 imageScenes.ts，与桌面 flow-images-* 同一份）。
 const imageScene = scene.startsWith("mobile-images-") ? scene.slice("mobile-images-".length) : null;
-const inChat = tmsChat || cardScene !== null || toolScene !== null || imageScene !== null || scene === "mobile-chat" || scene === "mobile-cli" || scene === "mobile-dir-gone" || scene === "mobile-dir-gone-continue" || scene === "mobile-changes" || scene === "mobile-idle" || scene === "mobile-lead" || scene === "mobile-lead-c" || scene === "mobile-lead-rich" || scene === "mobile-lead-long" || scene === "mobile-question" || scene === "mobile-tasks" || scene === "mobile-queued" || scene === "mobile-checkpoints" || scene === "mobile-pr-review";
+const inChat = tmsChat || cardScene !== null || toolScene !== null || imageScene !== null || scene === "mobile-chat" || scene === "mobile-cli" || scene === "mobile-dir-gone" || scene === "mobile-dir-gone-continue" || scene === "mobile-changes" || scene === "mobile-idle" || scene === "mobile-lead" || scene === "mobile-lead-c" || scene === "mobile-lead-rich" || scene === "mobile-lead-long" || scene === "mobile-question" || scene === "mobile-tasks" || scene === "mobile-delegation" || scene === "mobile-queued" || scene === "mobile-checkpoints" || scene === "mobile-pr-review";
 /// 后台任务的假数据：判据是「回执带子任务结局」（与 TasksPanel 同口径），一条调用配一条回执。
 function taskItems(zh: boolean): unknown[] {
   const at = (minutes: number) => new Date(FIXED_NOW - minutes * 60_000).toISOString();
@@ -182,9 +185,12 @@ setExtraMock((cmd, args) => {
   if (cmd === "lead_task_snapshot" && scene === "mobile-lead-c") return leadTask(lang, "C");
   if (cmd === "lead_task_snapshot" && scene === "mobile-lead-rich") return leadTask(lang, "rich");
   if (cmd === "lead_task_snapshot" && scene === "mobile-lead-long") return leadTask(lang, "long");
+  const delegated = delegationMock?.(cmd, args);
+  if (delegated !== undefined) return delegated;
   if (scene === "mobile-tasks") {
     // 模型按钮带档位（「Fable 5.2 · Medium」）：要 effort 能力 + 历史里有模型与档位。
     if (cmd === "agent_chat_ui") return patchChatUi(demoChatUi());
+    if (cmd === "probe_subagent_states") return {};
     if (cmd === "pending_interaction") return { approval: null, question: null };
     if (cmd === "get_chat_history") return { ...(chat(cmd) as object), items: taskItems(lang === "zh"), todos: [], pendingReview: null, status: "running", model: "Fable 5.2", effort: "medium" };
   }

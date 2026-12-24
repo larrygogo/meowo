@@ -31,7 +31,7 @@ export function ApprovalRequestCard({ model, countdown, resolving, error, escArm
   onCollapse?: () => void;
   /// 暂时收起（只藏不卸）：调用方只在卡上没有「仅收起」时给（broker 审批）。
   fold?: ApprovalFold;
-  /** 代看别的会话时写明这张卡属于谁。快捷键归主会话，卡上不标。 */
+  /** 代看别的会话时给读屏说明这张卡属于谁。快捷键归主会话，卡上不标。 */
   owner?: string;
 }) {
   const t = useT();
@@ -62,7 +62,8 @@ export function ApprovalRequestCard({ model, countdown, resolving, error, escArm
       fold={fold}
       // 截图脚本与测试用这个类名找屏幕通道的卡；没有对应样式，两条通道长相相同。
       className={model.channel === "terminal" ? "chat-screen-approval" : undefined}
-      title={owner ? t.delegation.ownedCard(owner, title) : title}
+      title={title}
+      label={owner && t.delegation.ownedCard(owner, title)}
       badge={cardBadge(model.plan ? "plan" : "approval", model.state, t, model.deadline ? countdown : null)}
       // 左侧组放「不作本次决定」的动作：零副作用的仅收起、范围比这一次大的持久放行、
       // 认不出作用的其他选项（照终端原文列出，不带数字键，不放进右侧的允许与拒绝里）。

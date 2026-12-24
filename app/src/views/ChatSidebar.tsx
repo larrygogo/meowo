@@ -308,7 +308,7 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
   const [delegationLinks, setDelegationLinks] = useState<DelegationSessionLink[]>([]);
   const delegationLinkReadSeq = useRef(0);
   useEffect(() => {
-    if (!sessions || remoteUi()) {
+    if (!sessions) {
       setDelegationLinks([]);
       return;
     }

@@ -68,37 +68,44 @@ function mount(initial: Delegation | null, enabled = true, role?: "read" | "writ
 const composer = () => screen.getByRole<HTMLTextAreaElement>("combobox", { name: "发送消息给 Agent" });
 const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", { name });
 const click = (name: string) => fireEvent.click(button(name));
-const trigger = async () => (await waitFor(() => {
-  const found = document.querySelector<HTMLButtonElement>(".delegation-trigger");
-  if (!found) throw new Error("还没有任务条");
-  return found;
-}));
-/** 从任务条打开右侧面板，再点进那件任务。已经在看就不动。 */
+const pill = () => screen.findByRole<HTMLButtonElement>("button", { name: /个执行者/ });
+/** 从输入框上方的入口点进那件任务，在右侧面板里看。已经在看就不动。 */
 const open = async (id = "task") => {
-  const bar = await trigger();
-  if (bar.getAttribute("aria-pressed") !== "true") fireEvent.click(bar);
-  await waitFor(() => expect(document.querySelector(".tasks-panel")).toBeTruthy());
-  const row = document.querySelector(`[data-task="${id}"]`);
+  if (!document.querySelector(".tasks-panel")) fireEvent.click(await pill());
+  const row = await waitFor(() => {
+    const found = document.querySelector(`[data-task="${id}"]`);
+    if (!found && !document.querySelector(".task-detail")) throw new Error("还没有这件任务");
+    return found;
+  });
   if (row) fireEvent.click(row);
   await waitFor(() => expect(document.querySelector(".task-detail")).toBeTruthy());
 };
-const showRecord = () => click("记录");
+const menu = (name: string) => {
+  click("更多操作");
+  fireEvent.click(screen.getByRole("menuitem", { name }));
+};
+const offers = (name: string) => {
+  click("更多操作");
+  const found = screen.queryByRole("menuitem", { name }) !== null;
+  click("更多操作");
+  return found;
+};
+const showRecord = () => menu("记录");
 const type = (name: string, text: string) => fireEvent.change(screen.getByRole("textbox", { name }), { target: { value: text } });
 const field = (name = "补充要求") => screen.getByRole<HTMLTextAreaElement>("textbox", { name });
 
-describe("委派中的补充草稿和恢复", () => {
-  it.each(["claude", "codex"])("%s 账号变更时收起面板仍说明自动恢复，切回后去掉提示", async (provider) => {
+describe("执行者的补充草稿和恢复", () => {
+  it.each(["claude", "codex"])("%s 账号变更时入口提示待处理，点进去说明自动恢复，切回后去掉提示", async (provider) => {
     const pending = task({ provider, profileId: "private-account-id",
       events: [record("progress", "已定位问题", { delivery: "pending" })] });
     const blocked = { ...pending, deliveryBlocked: "delegation/profile" };
     const { read, action, update } = mount(blocked);
     const hint = "当前账号与任务不符。切回原账号后，更新会在会话空闲时自动发送。";
-    expect(await screen.findByText(hint)).toBeTruthy();
+    expect((await pill()).textContent).toContain("1 个待处理");
     expect(screen.queryByText(/private-account-id|delegation\/profile/)).toBeNull();
     expect(screen.queryByRole("button", { name: "停止" })).toBeNull();
     await open();
-    // 面板里操作这件任务的地方也说明原因。
-    expect(screen.getAllByText(hint)).toHaveLength(2);
+    expect(screen.getAllByText(hint)).toHaveLength(1);
     type("补充要求", "保留这条草稿");
     read.mockClear();
     read.mockReturnValueOnce(pending);
@@ -112,7 +119,7 @@ describe("委派中的补充草稿和恢复", () => {
     expect(screen.queryByText(hint)).toBeNull();
     expect(field().value).toBe("保留这条草稿");
     await update(blocked);
-    expect(screen.getAllByText(hint)).toHaveLength(2);
+    expect(screen.getAllByText(hint)).toHaveLength(1);
     await update(task({ provider }));
     expect(screen.queryByText(hint)).toBeNull();
     expect(action).not.toHaveBeenCalled();
@@ -128,17 +135,18 @@ describe("委派中的补充草稿和恢复", () => {
     await update(task({ state: "waiting", version: 3 }));
     expect(document.activeElement).toBe(field("答复"));
     expect(field("答复").value).toBe(note);
-    click("返回子任务列表");
+    click("返回执行者列表");
     await open();
     expect(field("答复").value).toBe(note);
     showRecord();
-    click("对话");
+    menu("对话");
     expect(field("答复").value).toBe(note);
-    fireEvent.click(await trigger());
+    act(() => field("答复").blur());
+    fireEvent.keyDown(document.body, { key: "Escape" });
     expect(document.querySelector(".tasks-panel")).toBeNull();
     await open();
     expect(field("答复").value).toBe(note);
-    click("在主区域打开完整会话");
+    menu("打开完整会话");
     await screen.findByText("会话内容 12");
     await screen.findByRole("button", { name: "返回主会话" });
     expect(screen.queryByDisplayValue(note)).toBeNull();
@@ -148,14 +156,14 @@ describe("委派中的补充草稿和恢复", () => {
     await open();
     expect(field("答复").value).toBe(note);
     await update(task({ state: "submitted", version: 4 }));
-    expect(field("修改要求").value).toBe(note);
-    expect(document.querySelector(".task-head [role=status]")?.textContent).toBe("已交付");
-    expect(screen.queryByText("待验收")).toBeNull();
-    expect(button("验收").disabled).toBe(true);
+    // 交付即完成，不用再验收。还能接着提要求。
+    expect(field().value).toBe(note);
+    expect(document.querySelector(".task-head [role=status]")?.textContent).toBe("已完成");
+    expect(screen.queryByRole("button", { name: /验收|退回/ })).toBeNull();
     expect(action).not.toHaveBeenCalled();
-    click("退回修改");
+    click("发送补充");
     await waitFor(() => expect(field().value).toBe(""));
-    expect(action).toHaveBeenCalledWith(expect.objectContaining({ kind: "revise", version: 4, body: note }));
+    expect(action).toHaveBeenCalledWith(expect.objectContaining({ kind: "answer", version: 4, body: note }));
   });
 
   it("发送中可继续编辑，旧操作完成只清理实际发送的那次输入", async () => {
@@ -186,7 +194,7 @@ describe("委派中的补充草稿和恢复", () => {
     action.mockReturnValueOnce(new Promise<Delegation>((done) => { resolve = done; }));
     type("补充要求", "只读分析");
     click("发送补充");
-    click("在主区域打开完整会话");
+    menu("打开完整会话");
     await screen.findByRole("button", { name: "返回主会话" });
     fireEvent.click(await screen.findByRole("button", { name: "返回主会话" }));
     await screen.findByText("会话内容 11");
@@ -216,9 +224,7 @@ describe("委派中的补充草稿和恢复", () => {
     await act(async () => reject("delegation/conflict"));
     expect(field().value).toBe("新任务");
     expect(screen.queryByRole("alert")).toBeNull();
-    click("停止");
     await update(task({ taskId: "other", dispatchId: "d3", version: 3 }));
-    expect(screen.queryByRole("button", { name: "确认停止" })).toBeNull();
     expect(field().value).toBe("新任务");
   });
 
@@ -226,18 +232,18 @@ describe("委派中的补充草稿和恢复", () => {
     const { update, action } = mount(task());
     await open();
     type("补充要求", "先核对日期");
-    click("暂停");
+    menu("暂停");
     await screen.findAllByText("正在暂停");
     await update(task({ state: "paused" }));
     action.mockRejectedValueOnce(reason);
     click("继续");
     expect((await screen.findByRole("alert")).textContent).toContain("重试");
-    click("刷新子任务");
+    click("刷新");
     await act(async () => {});
     expect(screen.getAllByText("已暂停").length).toBeGreaterThan(0);
     expect(screen.getByRole("alert").textContent).toContain("重试");
     click("继续");
-    await screen.findByRole("button", { name: "暂停" });
+    await waitFor(() => expect(offers("暂停")).toBe(true));
     expect(action.mock.calls[1][0]).toEqual(action.mock.calls[2][0]);
     expect(screen.queryByRole("alert")).toBeNull();
     expect(field().value).toBe("先核对日期");
@@ -262,9 +268,6 @@ describe("委派中的补充草稿和恢复", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("未发送");
     await update(task({ state: "idle" }));
     expect(field().value).toBe("限制");
-    click("停止");
-    click("取消");
-    expect(field().value).toBe("限制");
   });
 
   it.each(["read", "write"] as const)("旧版协调会话也没有手动发起或提权入口（%s）", async (role) => {
@@ -274,14 +277,14 @@ describe("委派中的补充草稿和恢复", () => {
     expect(screen.queryByRole("button", { name: /再委派|允许写入工作区/ })).toBeNull();
   });
 
-  it("普通主会话 /clear 被宿主拒绝时说明处理方法，保留命令和委派", async () => {
+  it("普通主会话 /clear 被宿主拒绝时说明处理方法，保留命令和执行者", async () => {
     const { clear } = mount(task(), false);
     await screen.findByText("会话内容 11");
     const input = screen.getByRole<HTMLTextAreaElement>("combobox", { name: "发送消息给 Agent" });
     fireEvent.change(input, { target: { value: "/clear " } });
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(clear).toHaveBeenCalledTimes(1));
-    expect(await screen.findByText(/委派.*结束/)).toBeDefined();
+    expect(await screen.findByText(/执行者.*结束/)).toBeDefined();
     expect(input.value.trim()).toBe("/clear");
     await open();
     showRecord();
@@ -289,7 +292,7 @@ describe("委派中的补充草稿和恢复", () => {
   });
 });
 
-describe("对话页的独立委派区", () => {
+describe("对话页里的执行者", () => {
   it("系统事件翻译原因，子会话用户补充保留相同的原文", async () => {
     mount(task({ events: [
       record("answer", "delegation/no_submission", { senderId: 12, targetId: 12 }),
@@ -298,10 +301,10 @@ describe("对话页的独立委派区", () => {
     ] }));
     await open();
     showRecord();
-    expect(screen.getByText("子会话中的补充")).toBeDefined();
+    expect(screen.getByText("在执行者会话里的补充")).toBeDefined();
     expect(screen.getAllByText("delegation/no_submission")).toHaveLength(1);
-    expect(screen.getByText(/本轮结束，子会话尚未提交成果/)).toBeDefined();
-    expect(screen.getByText(/本轮执行失败。请查看子会话/)).toBeDefined();
+    expect(screen.getByText(/本轮结束，执行者没有交付成果/)).toBeDefined();
+    expect(screen.getByText(/本轮执行失败。请查看执行者的会话/)).toBeDefined();
   });
   it("空会话只有普通输入框，无需开关、表单或能力探测", async () => {
     const { read } = mount(null);
@@ -320,7 +323,7 @@ describe("对话页的独立委派区", () => {
       await update(task({ provider, model }));
       await open();
       showRecord();
-      expect(screen.getByText(`${name} · ${model} · 只读`)).toBeTruthy();
+      expect(screen.getByText(`#1 · ${name} · ${model} · 只读`)).toBeTruthy();
     },
   );
 
@@ -329,24 +332,30 @@ describe("对话页的独立委派区", () => {
     await open();
     expect(screen.getByText(/旧任务未记录模型.*查看记录.*停止任务/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "继续" })).toBeNull();
-    click("停止");
-    click("确认停止");
+    menu("停止");
     await waitFor(() => expect(action).toHaveBeenCalledWith(expect.objectContaining({ kind: "stop" })));
   });
 
   it("历史任务缺少模型，仍可查看但不能借用新模型重派", async () => {
     mount(task({ provider: "codex", model: null, state: "stopped", canReassign: true }));
     await open();
+    showRecord();
     expect(screen.getByText(/未记录模型/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "重新安排" })).toBeNull();
   });
 
-  it("手机桥不调用本机委派命令", async () => {
+  it("手机上从输入框上方进到整页，操作和电脑一样", async () => {
     markRemoteUi();
-    mount(null);
+    const { action } = mount(task({ state: "waiting", events: [record("question", "是否支持旧版？")] }));
     await screen.findByText("会话内容 11");
-    await act(async () => {});
-    expect(invoke.mock.calls.some(([cmd]) => cmd.startsWith("delegation_"))).toBe(false);
+    expect(document.querySelector(".delegation-dock")).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: /个执行者.*1 个待处理/ }));
+    type("答复", "保留旧版");
+    click("发送答复");
+    await waitFor(() => expect(action).toHaveBeenCalledWith(expect.objectContaining({ dispatchId: "d1", kind: "answer", body: "保留旧版" })));
+    fireEvent.click(document.querySelector<HTMLElement>('[data-task="task"]')!);
+    menu("停止");
+    await waitFor(() => expect(action).toHaveBeenCalledWith(expect.objectContaining({ kind: "stop" })));
   });
 
   it.each([false, true])("已有任务才展示实际权限，查看后能回原会话（写入 %s）", async (write) => {
@@ -354,7 +363,7 @@ describe("对话页的独立委派区", () => {
     await open();
     showRecord();
     expect(screen.getByText(write ? /可写入工作区/ : /只读/)).toBeTruthy();
-    click("在主区域打开完整会话");
+    menu("打开完整会话");
     await screen.findByText("会话内容 12");
     expect(screen.queryByRole("button", { name: "委派任务" })).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "返回主会话" }));
@@ -367,7 +376,7 @@ describe("对话页的独立委派区", () => {
     action.mockRejectedValueOnce("delegation/unavailable");
     await open();
     // 问题就在答复框上方，不用切到记录。
-    expect(document.querySelector(".task-question")?.textContent).toBe("是否支持旧版？");
+    expect(document.querySelector(".task-foot .task-say")?.textContent).toBe("是否支持旧版？");
     type("答复", "保留旧版");
     click("发送答复");
     await screen.findByRole("alert");
@@ -377,7 +386,7 @@ describe("对话页的独立委派区", () => {
     expect(action.mock.calls[1][0].id).toBe(action.mock.calls[0][0].id);
   });
 
-  it("进度、补充、两次交付和退回都有记录，历史可回看，也可主动验收", async () => {
+  it("进度、补充和两次交付都有记录，完成后仍可补充，历史可回看", async () => {
     const { action, update } = mount(task());
     await open();
     showRecord();
@@ -387,44 +396,41 @@ describe("对话页的独立委派区", () => {
     await waitFor(() => expect(action).toHaveBeenCalledWith(expect.objectContaining({ kind: "answer" })));
     const v1 = record("result", "第一版", { evidence: "v1.log" });
     await update(task({ state: "submitted", version: 3, events: [v1] }));
-    type("修改要求", "补测试");
-    click("退回修改");
-    await waitFor(() => expect(action).toHaveBeenCalledWith(expect.objectContaining({ kind: "revise", version: 3, body: "补测试" })));
+    type("补充要求", "补测试");
+    click("发送补充");
+    await waitFor(() => expect(action).toHaveBeenCalledWith(expect.objectContaining({ kind: "answer", version: 3, body: "补测试" })));
     const v2 = record("result", "第二版", { id: "v2", version: 4, evidence: "v2.log", delivery: "claimed" });
-    await update(task({ state: "submitted", version: 4, events: [v1, record("revise", "补测试"), v2] }));
+    await update(task({ state: "submitted", version: 4, events: [v1, record("answer", "补测试"), v2] }));
     expect(screen.getByText("v1.log")).toBeTruthy();
     expect(screen.getByText("v2.log")).toBeTruthy();
     expect(screen.getByText("未确认送达")).toBeTruthy();
-    click("验收");
-    await waitFor(() => expect(action).toHaveBeenCalledWith(expect.objectContaining({ kind: "accept", version: 4 })));
-    await waitFor(() => expect(document.querySelector(".task-head [role=status]")?.textContent).toBe("已验收"));
-    click("返回子任务列表");
-    // 全部结束时历史直接展开。
+    expect(document.querySelector(".task-head [role=status]")?.textContent).toBe("已完成");
+    click("返回对话");
+    click("返回执行者列表");
     expect(await screen.findByText("上一项任务")).toBeTruthy();
   });
 
-  it("暂停和停止先等确认，停止后重新安排只写进输入框，由用户发送", async () => {
+  it("暂停和停止等宿主回话才算数，停止后重新安排只写进输入框，由用户发送", async () => {
     const { update, action } = mount(task());
     await open();
-    click("暂停");
+    menu("暂停");
     await screen.findAllByText("正在暂停");
     expect(screen.queryByRole("button", { name: "继续" })).toBeNull();
     await update(task({ state: "paused" }));
     click("继续");
-    await screen.findByRole("button", { name: "暂停" });
-    click("停止");
-    click("确认停止");
+    await waitFor(() => expect(offers("暂停")).toBe(true));
+    menu("停止");
     await screen.findAllByText("正在停止");
     expect(screen.queryByRole("button", { name: "重新安排" })).toBeNull();
     await update(task({ state: "stopped", canReassign: true, workspaceWrite: true }));
     const calls = action.mock.calls.length;
     click("重新安排");
-    await waitFor(() => expect(composer().value).toContain("请重新安排子任务 #1（修复表单校验）。"));
+    await waitFor(() => expect(composer().value).toContain("请重新安排执行者 #1（修复表单校验）。"));
     expect(action).toHaveBeenCalledTimes(calls);
     expect(invoke.mock.calls.some(([cmd]) => /send|prompt_enqueue/.test(cmd))).toBe(false);
   });
 
-  it("主会话核对成果不冒充用户验收，任务条说明都已结束", async () => {
+  it("主会话核对过的成果照实记录，都做完后入口只报总数", async () => {
     const { update, action } = mount(task({ state: "submitted" }));
     await open();
     showRecord();
@@ -434,7 +440,7 @@ describe("对话页的独立委派区", () => {
     expect(screen.getByText("主会话已核对")).toBeTruthy();
     expect(screen.queryByText(/验收/)).toBeNull();
     expect(document.querySelector(".task-head [role=status]")?.textContent).toBe("已完成");
-    expect((await trigger()).textContent).toContain("都已结束");
+    expect((await pill()).textContent).toBe("2 个执行者");
     expect(action).not.toHaveBeenCalled();
   });
 

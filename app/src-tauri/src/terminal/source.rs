@@ -118,7 +118,7 @@ fn switch_blocking(
 ) -> Result<(), String> {
     let state = app.state::<crate::AppState>();
     let store = crate::open_store(&state.db_path)?;
-    crate::delegation::check_session_change(&store, sid)?;
+    crate::delegation::reject_worker(&store, sid)?;
     crate::delegation::coordinator::reject(&store, sid)?;
     let agent = chat::chat_agent_ready(provider)?;
     if !agent.supports_cross_account_resume() {

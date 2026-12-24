@@ -6,7 +6,7 @@ import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import { useTaskEditor } from "./DelegationEditors";
 
-export type ParentAction = Extract<DelegationKind, "answer" | "revise" | "pause" | "resume" | "stop" | "accept">;
+export type ParentAction = Extract<DelegationKind, "answer" | "pause" | "resume" | "stop">;
 
 /** 用户对一件任务的操作。草稿、在途请求和报错都只属于这一件。 */
 export function useTaskActions(task: Delegation, refresh: () => Promise<void>) {
@@ -30,7 +30,7 @@ export function useTaskActions(task: Delegation, refresh: () => Promise<void>) {
 
   const act = async (kind: ParentAction) => {
     if (locked.current || busy) return;
-    const sendingDraft = kind === "answer" || kind === "revise";
+    const sendingDraft = kind === "answer";
     const text = sendingDraft ? body.trim() : "";
     const { dispatchId, version, parentId } = task;
     // 网络或进程中断时，重试同一内容须沿用原编号。变更指派、版本或正文才算另一次操作。

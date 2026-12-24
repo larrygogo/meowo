@@ -1,4 +1,4 @@
-// 子任务测试的样例：编号 n 的任务由会话 100+n 执行，主会话是 11。
+// 执行者测试的样例：编号 n 的任务由会话 100+n 执行，主会话是 11。
 import type { Delegation } from "../../generated/contracts/Delegation";
 import { groupTasks } from "./taskList";
 import type { SessionTasks } from "./useSessionTasks";

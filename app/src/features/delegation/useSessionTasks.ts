@@ -5,6 +5,7 @@ import { useTauriEvent } from "../../hooks/useTauriEvent";
 import { useVisibleInterval } from "../../hooks/useVisibleInterval";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
+import { remoteUi } from "../../remoteMode";
 import { groupTasks, type TaskGroups } from "./taskList";
 
 type Change = Pick<Delegation, "parentId" | "childId">;
@@ -28,7 +29,7 @@ export type SessionTasks = {
 const NONE: readonly Delegation[] = [];
 const NOBODY: ReadonlySet<number> = new Set();
 
-/** 打开会话和宿主通知时各读一次。只有子会话在等人处理时才定时复查，因为答完提问没有通知。 */
+/** 打开会话和宿主通知时各读一次。电脑上只有子会话在等人处理时才定时复查，因为答完提问没有通知。 */
 export function useSessionTasks({ sessionId, enabled, agents, onSelectSession }: {
   sessionId: number;
   enabled: boolean;
@@ -55,7 +56,8 @@ export function useSessionTasks({ sessionId, enabled, agents, onSelectSession }:
       // 未结束的以核对过的那份为准。执行者的历史接口返回的是整个主会话，只留自己那件。
       const known = new Set(open.map((task) => task.taskId));
       const rest = history.filter((task) => !known.has(task.taskId) && (!mine || task.childId === sessionId));
-      setRead({ sessionId, all: [...open, ...rest].sort((a, b) => a.number - b.number), error: "" });
+      const all = [...open, ...rest].sort((a, b) => a.number - b.number);
+      setRead((prev) => (prev.sessionId === sessionId && !prev.error && JSON.stringify(prev.all) === JSON.stringify(all) ? prev : { sessionId, all, error: "" }));
     } catch (e) {
       if (order !== sequence.current) return;
       const message = formatBackendError(e, locale);
@@ -94,7 +96,14 @@ export function useSessionTasks({ sessionId, enabled, agents, onSelectSession }:
   useTauriEvent("pending-approval", () => void check(), watch);
   useTauriEvent("pending-approval-cleared", () => void check(), watch);
   useTauriEvent("interactive-question", () => void check(), watch);
-  useVisibleInterval(() => { if (awaiting.size > 0) void check(); }, 2500);
+  useVisibleInterval(() => { if (awaiting.size > 0 && !remoteUi()) void check(); }, 2500);
+  // 手机收不到宿主通知，定时读。上一次还没回来就跳过，否则网络慢时每次都被下一次作废。
+  const polling = useRef(false);
+  useVisibleInterval(() => {
+    if (!remoteUi() || !enabled || polling.current) return;
+    polling.current = true;
+    void Promise.all([refresh(), check()]).finally(() => { polling.current = false; });
+  }, 4000);
 
   return useMemo(() => {
     if (all.length === 0) return null;

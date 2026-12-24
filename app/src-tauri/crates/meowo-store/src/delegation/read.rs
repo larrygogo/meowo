@@ -137,7 +137,8 @@ impl Store {
             "SELECT EXISTS(SELECT 1 FROM delegation_runs r
              JOIN delegation_dispatches d USING(task_id)
              WHERE r.parent_id=?1 AND (
-               (r.accepted_at IS NULL AND r.retired_at IS NULL AND d.terminated_at IS NULL)
+               (r.accepted_at IS NULL AND r.retired_at IS NULL AND d.terminated_at IS NULL
+                AND d.state<>'submitted')
                OR EXISTS(SELECT 1 FROM delegation_events e WHERE e.dispatch_id=d.dispatch_id
                          AND e.delivery IN ('pending', 'claimed'))))",
             [sid],
@@ -290,7 +291,35 @@ impl Store {
         Ok(tasks)
     }
 
-    /// 主会话是否还有未结束的任务。每次工具调用都要问，所以不展开事件。
+    /// 可写的执行者开始或重新开始干活前，同一目录里不能有别的正在改文件的执行者。
+    /// 放在各自的写事务里核对，两边同时开工也只有一边能成。
+    pub(super) fn check_directory(&self, task: &Delegation) -> Result<(), StoreError> {
+        let same = |cwd: &str| {
+            let plain = |s: &str| s.replace('\\', "/").trim_end_matches('/').to_lowercase();
+            plain(cwd) == plain(&task.cwd)
+        };
+        let busy = self.open_tasks(task.parent_id)?.iter().any(|d| {
+            d.task_id != task.task_id
+                && d.workspace_write
+                && !d.can_reassign
+                && !matches!(d.state, State::Submitted | State::Accepted | State::Stopped)
+                && same(&d.cwd)
+        });
+        require(!busy, "shared_directory")
+    }
+
+    /// 重开已交付的执行者之前先核对，免得进程起来了消息却发不出去。
+    pub fn delegate_check_directory(&self, dispatch: &str) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let task = self.snapshot(dispatch)?;
+        if task.workspace_write {
+            self.check_directory(&task)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// 主会话是否还有没做完的任务。交付了就算做完，执行者的会话留着供补充要求。
     pub fn delegate_active(&self, parent: i64) -> Result<bool, StoreError> {
         if !self.has_delegations()? {
             return Ok(false);
@@ -298,7 +327,7 @@ impl Store {
         Ok(self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM delegation_runs r JOIN delegation_dispatches d USING(task_id)
              WHERE r.parent_id=?1 AND r.accepted_at IS NULL AND r.retired_at IS NULL
-               AND d.terminated_at IS NULL)",
+               AND d.terminated_at IS NULL AND d.state<>'submitted')",
             [parent],
             |row| row.get(0),
         )?)
