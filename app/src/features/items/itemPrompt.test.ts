@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ItemDto } from "../../api";
-import { buildChildSessionPrompt, buildStartItemPrompt, draftAttachmentsToItem, itemHasRichProgress, splitDraftTitleAndNote } from "./itemPrompt";
+import { buildChildSessionPrompt, buildStartItemPrompt, draftAttachmentsToItem, itemContextBlock, itemDraftPatch, itemHasRichProgress, splitDraftTitleAndNote } from "./itemPrompt";
 
 const sampleItem: ItemDto = {
   id: 7,
@@ -78,6 +78,24 @@ describe("itemPrompt", () => {
       title: "shot.png",
       note: "",
     });
+  });
+
+  it("首行超过 120 字时存回再打开，全文不丢也不重复", () => {
+    const text = `${"长".repeat(130)}\n第二行`;
+    const { title, note } = splitDraftTitleAndNote(text, [], "未命名草稿");
+    expect(title).toBe("长".repeat(120));
+    expect(buildStartItemPrompt({ ...sampleItem, title, note, plan: "", conclusion: "" }).prompt).toBe(text);
+  });
+
+  it("带方案的草稿改正文后，方案不会混进正文；改了方案则以全文为准", () => {
+    const context = itemContextBlock(sampleItem);
+    const { prompt } = buildStartItemPrompt(sampleItem);
+    expect(itemDraftPatch(prompt.replace("跳回上一段", "跳动"), [], context, "未命名草稿")).toEqual({
+      title: sampleItem.title, note: "长对话快速滑动时视口会跳动。", attachments: [],
+    });
+    const edited = itemDraftPatch(`${prompt}，已确认`, [], context, "未命名草稿");
+    expect(edited).toMatchObject({ plan: "", conclusion: "" });
+    expect(edited.note).toContain("高度预估，已确认");
   });
 
   it("draftAttachmentsToItem maps image and file attachments cleanly", () => {

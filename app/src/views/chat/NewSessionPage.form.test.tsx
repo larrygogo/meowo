@@ -9,7 +9,6 @@ import { render, screen, fireEvent, waitFor, cleanup, act, within } from "@testi
 // （否则 TDZ：ReferenceError: Cannot access 'api' before initialization）。
 const api = vi.hoisted(() => ({
   newSession: vi.fn(),
-  itemCreate: vi.fn(),
   itemUpdate: vi.fn(),
   recentCwds: vi.fn(),
   checkProviderHooks: vi.fn(),
@@ -453,17 +452,63 @@ describe("新建会话表单（新建页）", () => {
     expect(api.newSession.mock.calls[0][2]).not.toHaveProperty("effort");
   });
 
-  it("新建页首次保存事项后直接发送时交回草稿编号", async () => {
-    api.newSession.mockResolvedValue(-7);
-    api.itemCreate.mockResolvedValue({ id: 42 });
-    api.itemUpdate.mockResolvedValue({ id: 42 });
-    const onLaunched = renderPage();
-    await screen.findByTestId("nsp-agent");
-    fireEvent.change(screen.getByTestId("nsp-input"), { target: { value: "处理草稿" } });
-    fireEvent.click(screen.getByTestId("nsp-save-draft"));
-    await screen.findByTestId("nsp-delete-draft");
-    fireEvent.click(screen.getByTestId("nsp-send"));
-    await waitFor(() => expect(onLaunched).toHaveBeenCalledWith(-7, "claude", "处理草稿", [], 42));
+  describe("编辑左侧栏已有的草稿", () => {
+    const draftPrefill = { cwd: DIR, itemId: 42, itemRole: "main" as const, draftItem: true, initialPrompt: "处理草稿" };
+    const openDraft = async (onLaunched = vi.fn()) => {
+      api.itemUpdate.mockReset().mockResolvedValue({ id: 42 });
+      const view = render(<NewSessionPage prefill={draftPrefill} onLaunched={onLaunched} />);
+      await screen.findByTestId("nsp-agent");
+      return { ...view, onLaunched };
+    };
+    const type = (value: string) => fireEvent.change(screen.getByTestId("nsp-input"), { target: { value } });
+    const savedPrompt = () => JSON.parse(localStorage.getItem("meowo-new-session-draft") ?? "{}").prompt;
+
+    it("停下输入后自动存回这条草稿，不盖掉新建页没写完的内容", async () => {
+      localStorage.setItem("meowo-new-session-draft", JSON.stringify({ prompt: "没写完的新会话", promptCwd: DIR }));
+      await openDraft();
+      type("处理草稿\n补充一句");
+      await waitFor(() => expect(api.itemUpdate).toHaveBeenCalledWith(42, { title: "处理草稿", note: "补充一句", attachments: [] }));
+      expect(savedPrompt()).toBe("没写完的新会话");
+    });
+
+    it("改完马上离开也会存；没改过或清空了不写", async () => {
+      const edited = await openDraft();
+      type("改后的草稿");
+      edited.unmount();
+      await waitFor(() => expect(api.itemUpdate).toHaveBeenCalledWith(42, { title: "改后的草稿", note: "", attachments: [] }));
+
+      const untouched = await openDraft();
+      untouched.unmount();
+      const cleared = await openDraft();
+      type("");
+      cleared.unmount();
+      await act(async () => {});
+      expect(api.itemUpdate).not.toHaveBeenCalled();
+    });
+
+    it("前一次写入没完成时不并发写，最后存的是最新内容", async () => {
+      const view = await openDraft();
+      let finish!: () => void;
+      api.itemUpdate.mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve({ id: 42 }); }));
+      type("第一版");
+      await waitFor(() => expect(api.itemUpdate).toHaveBeenCalledTimes(1));
+      type("第二版");
+      view.unmount();
+      await act(async () => {});
+      expect(api.itemUpdate).toHaveBeenCalledTimes(1);
+      finish();
+      await waitFor(() => expect(api.itemUpdate).toHaveBeenLastCalledWith(42, { title: "第二版", note: "", attachments: [] }));
+    });
+
+    it("发送前先存改动，再把草稿编号交回", async () => {
+      api.newSession.mockResolvedValue(-7);
+      const { onLaunched } = await openDraft();
+      type("改后发送");
+      fireEvent.click(screen.getByTestId("nsp-send"));
+      await waitFor(() => expect(onLaunched).toHaveBeenCalledWith(-7, "claude", "改后发送", [], 42));
+      expect(api.itemUpdate).toHaveBeenCalledTimes(1);
+      expect(api.itemUpdate.mock.invocationCallOrder[0]).toBeLessThan(api.newSession.mock.invocationCallOrder[0]);
+    });
   });
 
   it("启动成功交回临时负 id；「正在启动」反馈由看板占位卡承担，不再 emit session-starting", async () => {
