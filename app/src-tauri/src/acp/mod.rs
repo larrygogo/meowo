@@ -620,7 +620,7 @@ pub(crate) async fn send_acp_prompt(
 /// 后端自己替用户发一句（换账号前的压缩），和对话页发送同一条路。
 pub(crate) fn send_prompt_blocking(app: tauri::AppHandle, session_id: i64, text: String) -> Result<(), String> {
     // 换账号前的自动压缩命令不是用户在子会话里给出的新要求。
-    crate::delegation::check_session_change(&crate::open_store(&crate::db_path())?, session_id)?;
+    crate::delegation::reject_worker(&crate::open_store(&crate::db_path())?, session_id)?;
     send_prompt_input_blocking(app, session_id, adapter::PromptInput::plain(text))
 }
 
@@ -681,6 +681,16 @@ pub(crate) async fn cancel_acp_turn(session_id: i64) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || cancel(session_id))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// 单独停下一个子任务或后台命令，主回合照常进行。
+#[tauri::command]
+pub(crate) async fn stop_chat_task(session_id: i64, item_id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        adapter::of(session_id).ok_or("对话界面会话已结束")?.stop_task(session_id, &item_id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 结束对话界面的进程；会话行收尾后，对话页的「恢复」即在终端里接着这个会话。

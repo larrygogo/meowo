@@ -5,6 +5,7 @@ import type { ChatFailureDto } from "./ChatFailureDto";
 import type { ChatItem } from "./ChatItem";
 import type { ChatMidTurnDelivery } from "./ChatMidTurnDelivery";
 import type { ChatOptionsDto } from "./ChatOptionsDto";
+import type { ChatTaskStop } from "./ChatTaskStop";
 import type { ChatUndoScope } from "./ChatUndoScope";
 import type { PendingReviewKind } from "./PendingReviewKind";
 import type { RetiredManagedDto } from "./RetiredManagedDto";
@@ -145,6 +146,10 @@ acpFork: boolean,
  * 对话会话回合进行中能直接收话（Claude、Codex、Kimi KAP、OpenCode HTTP）。false 的（通用 ACP）回合中发的话进宿主排队卡片。
  */
 chatMidTurnInput: boolean, 
+/**
+ * 能单独停下哪些子任务和后台命令。None = 不支持，界面不显示停止按钮。
+ */
+chatTaskStop?: ChatTaskStop, 
 /**
  * 对话中直接发送时的处理方式，和终端的按键行为分开。
  */

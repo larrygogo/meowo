@@ -132,7 +132,7 @@ impl Store {
                 (State::Failed, Some(task.parent_id))
             }
             (State::Waiting | State::Running | State::Idle, Kind::Answer)
-            | (State::Submitted, Kind::Revise)
+            | (State::Submitted, Kind::Answer | Kind::Revise)
             | (State::Paused, Kind::Resume) => (State::Running, Some(child)),
             (State::Submitted, Kind::Accept | Kind::Complete) => (State::Accepted, None),
             (State::Running | State::Waiting | State::Idle, Kind::Pause) => (State::Pausing, None),

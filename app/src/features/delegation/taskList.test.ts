@@ -9,16 +9,21 @@ const event = (kind: DelegationEvent["kind"], body: string): DelegationEvent => 
 });
 
 describe("子任务的分组和次序", () => {
-  it("提问、失败、停在审批上的排前面，其余按编号，已结束的收进历史", () => {
+  it("提问、失败、停在审批上的排前面，其余按编号，交付的算结束", () => {
     const groups = groupTasks([
       sampleTask(6, { state: "stopped" }), sampleTask(5), sampleTask(4, { state: "failed" }), sampleTask(3),
       sampleTask(2, { state: "waiting" }), sampleTask(1, { state: "accepted" }), sampleTask(7, { state: "submitted" }),
     ], new Set([105]));
     expect(numbers(groups.pending)).toEqual([2, 4, 5]);
-    expect(numbers(groups.rest)).toEqual([3, 7]);
-    expect(numbers(groups.ended)).toEqual([6, 1]);
-    // 已交付的在等主会话核对，不算在跑。
+    expect(numbers(groups.rest)).toEqual([3]);
+    expect(numbers(groups.ended)).toEqual([7, 6, 1]);
     expect(groups.running).toBe(1);
+  });
+
+  it("执行者的账号对不上时要用户处理，做完的不再提醒", () => {
+    const blocked = { deliveryBlocked: "delegation/profile" };
+    const groups = groupTasks([sampleTask(1, blocked), sampleTask(2, { ...blocked, state: "submitted" })], new Set());
+    expect(numbers(groups.pending)).toEqual([1]);
   });
 
   it("来了新进展也不改变次序", () => {

@@ -110,8 +110,6 @@ fn identity_is_fixed_across_retries_claims_and_reopen() {
                 parent, id, "goal", "/same", profile, prior, false, agent, model,
             )
         };
-        assert!(reserve("a", other, Some("a"), "m1", None).is_err());
-        assert!(reserve("a", provider, None, "m1", None).is_err());
         assert!(reserve("a", provider, Some("a"), " ", None).is_err());
         let (d, launch) = reserve("a", provider, Some("a"), "m1", None).unwrap();
         assert_eq!(d.model.as_deref(), Some("m1"));
@@ -120,28 +118,23 @@ fn identity_is_fixed_across_retries_claims_and_reopen() {
         let bind = || db.delegate_bind(parent, &d.dispatch_id, child, &permit);
         assert!(bind().is_err());
         db.set_session_profile(child, Some("a")).unwrap();
-        db.set_session_profile(parent, None).unwrap();
-        assert!(bind().is_err());
-        db.set_session_profile(parent, Some("a")).unwrap();
         let d = bind().unwrap();
-        assert!(reserve("a", provider, Some("a"), "m2", None).is_err());
+        assert!(reserve("a", other, Some("a"), "m1", None).is_err());
         let reopened = file.open();
         assert_eq!(reopened.delegate_get(child).unwrap().unwrap(), d);
         assert_eq!(reopened.delegate_targets().unwrap(), vec![child]);
-        for sid in [parent, child] {
-            db.set_session_profile(sid, Some("b")).unwrap();
-            assert!(reopened.delegate_claim(child).unwrap().is_none());
-            assert!(db
-                .delegate_act(child, &action(&d, "q", Kind::Question))
-                .is_err());
-            db.set_session_profile(sid, Some("a")).unwrap();
-            db.set_session_provider(sid, other).unwrap();
-            assert!(!reopened.delegate_pending(child).unwrap());
-            assert!(db
-                .delegate_preflight(parent, &action(&d, "a", Kind::Answer))
-                .is_err());
-            db.set_session_provider(sid, provider).unwrap();
-        }
+        db.set_session_profile(child, Some("b")).unwrap();
+        assert!(reopened.delegate_claim(child).unwrap().is_none());
+        assert!(db
+            .delegate_act(child, &action(&d, "q", Kind::Question))
+            .is_err());
+        db.set_session_profile(child, Some("a")).unwrap();
+        db.set_session_provider(child, other).unwrap();
+        assert!(!reopened.delegate_pending(child).unwrap());
+        assert!(db
+            .delegate_preflight(parent, &action(&d, "a", Kind::Answer))
+            .is_err());
+        db.set_session_provider(child, provider).unwrap();
         deliver(&db, child, Kind::Request);
         let stopped = db
             .delegate_act(parent, &action(&d, "stop", Kind::Stop))
@@ -155,6 +148,58 @@ fn identity_is_fixed_across_retries_claims_and_reopen() {
         assert_eq!(next.provider, d.provider);
         assert_eq!(next.task_id, d.task_id);
     }
+}
+
+/// 主会话换模型、换账号、换目录、甚至换成另一家，都不影响已经派出的执行者。
+#[test]
+fn a_worker_keeps_its_own_agent_account_and_directory() {
+    let db = Store::open_in_memory().unwrap();
+    let parent = session(&db, "parent", "claude");
+    let child = session(&db, "child", "codex");
+    db.set_session_cwd(child, "/tree", 5).unwrap();
+    db.set_session_profile(child, Some("work")).unwrap();
+    let (d, permit) = db
+        .delegate_reserve_bound(
+            parent, "r", "review", "/tree", Some("work"), None, false, "codex", "default",
+        )
+        .unwrap();
+    let permit = permit.unwrap();
+    let d = db.delegate_resolve_model(&d.dispatch_id, "gpt-real", &permit).unwrap();
+    assert_eq!(d.model.as_deref(), Some("gpt-real"));
+    let d = db.delegate_bind(parent, &d.dispatch_id, child, &permit).unwrap();
+    // 启动之后模型就定了，不能再改。
+    assert!(db.delegate_resolve_model(&d.dispatch_id, "other", &permit).is_err());
+    db.set_session_profile(parent, Some("another")).unwrap();
+    db.set_session_cwd(parent, "/moved", 6).unwrap();
+    deliver(&db, child, Kind::Request);
+    let asked = db.delegate_act(child, &action(&d, "q", Kind::Question)).unwrap();
+    assert_eq!(deliver(&db, parent, Kind::Question).body, "q");
+    db.delegate_act(parent, &action(&asked, "a", Kind::Answer)).unwrap();
+    assert_eq!(db.delegate_targets().unwrap(), [child]);
+}
+
+/// 交付就算做完：主会话不再被占住，之后仍能在原会话里补充，也能重新派同样的事。
+#[test]
+fn a_submission_ends_the_task_but_keeps_the_conversation() {
+    let db = Store::open_in_memory().unwrap();
+    let (parent, child, d) = start(&db);
+    deliver(&db, child, Kind::Request);
+    assert!(db.delegate_active(parent).unwrap());
+    let done = db.delegate_act(child, &action(&d, "result", Kind::Result)).unwrap();
+    assert!(!db.delegate_active(parent).unwrap());
+    deliver(&db, parent, Kind::Result);
+    assert!(db.delegate_check_replacement(parent).is_ok());
+    let again = db.delegate_act(parent, &action(&done, "more", Kind::Answer)).unwrap();
+    assert_eq!((again.state, again.child_id), (State::Running, Some(child)));
+    assert!(db.delegate_active(parent).unwrap());
+    deliver(&db, child, Kind::Answer);
+    db.delegate_act(child, &action(&again, "result-2", Kind::Result)).unwrap();
+    let (next, permit) = db
+        .delegate_reserve_bound(
+            parent, "same", &d.goal, "/same", None, None, false, "codex", "fixture-model",
+        )
+        .unwrap();
+    assert!(permit.is_some() && next.task_id != d.task_id);
 }
 
 #[test]
@@ -191,10 +236,7 @@ fn legacy_rows_are_readable_but_never_routed_using_a_guessed_model() {
     );
     // 旧版允许 Claude 主会话交给 Codex，不能用父会话的当前模型修补这条记录。
     db.set_session_provider(parent, "claude").unwrap();
-    rejected(
-        db.delegate_preflight(parent, &answer),
-        "delegation/provider",
-    );
+    rejected(db.delegate_preflight(parent, &answer), "delegation/model");
     let other = session(&db, "other", "claude");
     db.delegate_reserve_bound(
         other, "r", "goal", "/same", None, None, false, "claude", "m2",
@@ -359,9 +401,8 @@ fn write_upgrade_is_fenced_by_identity_version_and_verified_stop() {
         .delegate_terminated(p, &d.dispatch_id, c, stopping.version)
         .unwrap();
     assert!(upgrade(prior.version, "write").is_err());
+    // 主会话换了账号，执行者仍按自己的账号继续。
     db.set_session_profile(p, Some("another")).unwrap();
-    assert!(upgrade(stopped.version, "write").is_err());
-    db.set_session_profile(p, None).unwrap();
     let (new, permit) = upgrade(stopped.version, "write").unwrap();
     assert_eq!(
         (new.task_id.as_str(), new.generation, new.version),

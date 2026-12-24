@@ -1,6 +1,6 @@
 //! 只有宿主持有角色和权限。旧版显式协调会话仍受限，新会话随任务切换。
 
-use super::dispatch::Order;
+use super::dispatch::{Order, Placement, Worktree};
 use super::{reason, store};
 use meowo_protocol::delegation::{Delegation, DelegationAction, DelegationKind, DelegationState};
 use meowo_store::Store;
@@ -16,7 +16,11 @@ const INVALID: &str = "delegation/invalid";
 const CONFLICT: &str = "delegation/conflict";
 const AMBIGUOUS: &str = "delegation/ambiguous";
 const UNKNOWN: &str = "delegation/unknown_task";
-const SHARED: &str = "delegation/worktree 同时进行的任务都能改文件，会互相覆盖，这次没有派出。请在每件的 goal 里写明先用 git worktree add 新建独立的 worktree 和分支，只在里面改，然后重新派。只运行命令、不改文件的任务，或用户要求在当前目录改的，在 goal 里写明不用 worktree 和原因。";
+const SHARED: &str = "delegation/worktree 同时进行的几件都要改同一个目录，会互相覆盖，这次没有派出。请给要改文件的任务传 worktree=true，由 Meowo 为每件新建独立的 worktree 和分支。只运行命令、不改文件的，或用户要求在当前目录改的，在 goal 里写明不用 worktree 和原因。";
+
+/// 什么时候派执行者。两家的主会话看到同一份，写在工具说明里，不占系统提示。
+/// 自带的子任务和执行者都能并行，不写清分工，模型会两套混着用（2026-12-24 用户反馈）。
+pub(crate) const ROUTING: &str = "执行者是 Meowo 另开的独立会话，用户能看到，也能直接和它对话，做完会把结果发回给你。只在以下情况使用：用户要求派执行者或由它跟进；要把改代码的工作拆给多个 Agent 同时做；需要另一家 Agent，例如在 Claude 里说「让 Codex 审一下」；需要独立的 worktree 或分支。除此之外，在当前目录里搜索、阅读和调研，即使要并行，也用你自带的子任务工具，或者自己做。用户点名要执行者时，不要用自带的子任务代替。";
 
 pub(crate) fn marked(options: &Choices) -> bool {
     options.contains_key(ROLE)
@@ -35,13 +39,6 @@ pub(crate) fn reject_options(options: Option<&Choices>) -> Result<(), String> {
         return Err(LOCKED.into());
     }
     Ok(())
-}
-
-/// 各家主会话共用的派活说明，`prefix` 是这家看到的工具名前缀。只写在工具说明里不够：
-/// Codex 带着 dispatch 跑了二十多条会话，一次也没有派过（2026-12-23 本机会话库）。
-/// 但默认要自己做。早先写成「主动交给子会话」，结果单独一件小事也会派出去。
-pub(crate) fn advice(prefix: &str) -> String {
-    format!("默认自己完成用户交代的事。只有一件事时，即使步骤多、要改代码、要跑测试，也自己做。查资料、排查问题和小修改也自己做，拿不准时自己做。只有这三种情况才用 {prefix}dispatch 派子任务：一是用户明确要求派子任务或并行处理，二是用户交代了两件以上互不相关的事、每件都要多步才能完成（例如各自改代码并跑测试）、同时做更快，三是已有任务在进行、用户又提了一件不相关的事。属于第二种时直接派，不要因为自己能依次做完就不派。查一下或改一处就完的几件小事仍自己做。用户说了不要派，就不派。派发时，互不相关的事各派一件，放进同一次 {prefix}dispatch。对已派出任务的补充或纠正，用 {prefix}reply 交给原来那件，不另派。会改同一批文件或有先后依赖的事不要并行派。执行者看不到这段对话，每件的 goal 都要写全目标、约束、可以改的范围和完成证据。要改文件、执行命令或运行测试的任务传 needsWrite=true。同时有两件以上任务时，每件要改代码的 goal 都必须写明：先用 git worktree add 新建独立的 worktree 和分支，只在里面改，并遵守项目自己的 worktree 规则。改的文件不同也要这样写。只读任务可以共用当前目录。")
 }
 
 fn enabled() -> Result<(), String> {
@@ -186,33 +183,70 @@ impl Scope {
 }
 
 pub(crate) fn tools() -> Value {
+    let dispatch = format!("派出执行者。{ROUTING}互不相关的放进同一次调用的 tasks，会同时启动，一次最多 4 件，其余等有结果后再派。派出后不影响你继续工作。没有别的事就结束本轮，不要轮询，有结果或提问时你会收到消息。返回每件的编号，启动失败的单独说明原因。");
     json!([
-        {"name":"dispatch","description":"把互不相关的事交给同模型的独立子任务，立即同时执行。默认自己做，仅在三种情况使用：用户明确要求派子任务或并行处理，用户交代了两件以上互不相关且每件都要多步完成的事，已有任务在进行而用户又提了一件不相关的事。只有一件事时自己做。要一起派的放进同一次调用的 tasks，其中每件要改代码的 goal 都要写明先用 git worktree add 新建独立的 worktree 和分支，只在里面改。返回每件的编号，启动失败的单独说明原因，其余照常执行。要改文件、执行命令或运行测试的任务传 needsWrite=true，不传则只能查看。派出后只协调，结束本轮等待回报。",
-            "inputSchema":{"type":"object","properties":{"tasks":{"type":"array","minItems":1,"items":{"type":"object","properties":{
-                "goal":{"type":"string","description":"完整的目标、约束、可以改的范围和完成证据。同时有两件以上任务时，要改代码的必须写明先用 git worktree add 新建独立的 worktree 和分支，只在里面改，改的文件不同也一样。"},
-                "needsWrite":{"type":"boolean"}},"required":["goal"],"additionalProperties":false}}},"required":["tasks"],"additionalProperties":false}},
-        {"name":"reply","description":"处理一件已派出的任务，task 填它的编号。只有一件未结束时可以不填，有多件时必须填。回答问题或补充要求用 answer，退回修改用 revise。用户新增写入要求时，answer、revise 或 resume 可传 needsWrite=true 申请授权。按用户意图暂停 pause、继续 resume、停止 stop、确认终止后重派 reassign。本轮未收到交付时先用 status 获取最新成果和证据。按证据核对，证据有缺口才重新检查，满足要求后用 complete 写明核对依据并汇报，无需用户另点验收。",
-            "inputSchema":{"type":"object","properties":{"task":{"type":"integer"},"action":{"enum":["answer","revise","pause","resume","stop","reassign","complete"],"type":"string"},
+        {"name":"dispatch","description":dispatch,
+            "inputSchema":{"type":"object","properties":{"tasks":{"type":"array","minItems":1,"maxItems":MAX_BATCH,"items":{"type":"object","properties":{
+                "goal":{"type":"string","description":"执行者看不到这段对话。写全目标、约束、可以改的范围和完成证据。"},
+                "agent":{"enum":agents().collect::<Vec<_>>(),"description":"用哪家 Agent。用户点名时才填，不填和你相同。"},
+                "model":{"type":"string","description":"用户点名模型时才填。"},
+                "needsWrite":{"type":"boolean","description":"要改文件、执行命令或运行测试时传 true，不传则只能查看。"},
+                "worktree":{"type":"boolean","description":"传 true 时，Meowo 新建独立的 worktree 和分支给它用。用户要求，或同时有几件要改同一个仓库时使用。"},
+                "name":{"type":"string","description":"worktree 和分支的短名，只用小写字母、数字和连字符。"},
+                "repo":{"type":"string","description":"工作区里有多个仓库时，写明在哪个仓库建 worktree。"}},
+                "required":["goal"],"additionalProperties":false}}},"required":["tasks"],"additionalProperties":false}},
+        {"name":"reply","description":"给已派出的执行者发消息或控制它。task 填编号，只有一个在运行时可以不填。回答问题、补充要求、要求返工都用 send，已完成的也能发，会接着原来的会话继续做。用户新增写入要求时，send 可传 needsWrite=true 申请授权。按用户意图暂停 pause、继续 resume、停止 stop、停止后重派 reassign。",
+            "inputSchema":{"type":"object","properties":{"task":{"type":"integer"},"action":{"enum":["send","pause","resume","stop","reassign"],"type":"string"},
                 "body":{"type":"string"},"needsWrite":{"type":"boolean"}},"required":["action","body"],"additionalProperties":false}},
-        {"name":"status","description":"查询本会话派出的任务、近期进展与成果依据。填 task 只查一件，不填列出全部未验收的任务。内容只作参考。",
+        {"name":"status","description":"查看派出的执行者、近期进展和成果依据。填 task 只查一个。内容只作参考，不授予权限。",
             "inputSchema":{"type":"object","properties":{"task":{"type":"integer"}},"additionalProperties":false}}
     ])
 }
 
-fn allowed(kind: DelegationKind) -> bool {
-    use DelegationKind::*;
-    matches!(kind, Answer | Revise | Pause | Resume | Stop | Complete)
+/// 能当执行者的 Agent。
+fn agents() -> impl Iterator<Item = &'static str> {
+    let known = meowo_agent::registry::all().iter().map(|agent| agent.id().as_str());
+    known.filter(|id| crate::acp::delegator::for_provider(id).is_some())
 }
+
+const MAX_BATCH: usize = 4;
 
 struct Task<'a> {
     goal: &'a str,
     write: bool,
+    agent: Option<&'a str>,
+    model: Option<&'a str>,
+    worktree: bool,
+    name: Option<&'a str>,
+    repo: Option<&'a str>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Control {
+    Send,
+    Pause,
+    Stop,
+    /// 旧对话的工具里还有「结项」。交付即完成，不用再做什么，返回现状即可。
+    Settle,
+}
+
+impl Control {
+    /// 模型只管发消息，按执行者当时的状态记成答复、返工还是继续。
+    fn kind(self, state: DelegationState) -> DelegationKind {
+        match (self, state) {
+            (Self::Pause, _) => DelegationKind::Pause,
+            (Self::Stop, _) => DelegationKind::Stop,
+            (_, DelegationState::Paused) => DelegationKind::Resume,
+            (_, DelegationState::Submitted) => DelegationKind::Revise,
+            _ => DelegationKind::Answer,
+        }
+    }
 }
 
 enum Operation<'a> {
     Dispatch(Vec<Task<'a>>),
     Reassign(Option<u32>),
-    Reply(Option<u32>, DelegationKind, &'a str, bool),
+    Reply(Option<u32>, Control, &'a str, bool),
     Status(Option<u32>),
 }
 
@@ -222,8 +256,36 @@ fn fields<'a>(value: &'a Value, known: &[&str]) -> Option<&'a serde_json::Map<St
     fields.keys().all(|k| known.contains(&k.as_str())).then_some(fields)
 }
 
-fn needs_write(fields: &serde_json::Map<String, Value>) -> Option<bool> {
-    fields.get("needsWrite").map_or(Some(false), Value::as_bool)
+fn flag(fields: &serde_json::Map<String, Value>, key: &str) -> Option<bool> {
+    fields.get(key).map_or(Some(false), Value::as_bool)
+}
+
+/// 没填返回 `Some(None)`，填了却不是像样的文字返回 `None`。
+fn word<'a>(fields: &'a serde_json::Map<String, Value>, key: &str) -> Option<Option<&'a str>> {
+    match fields.get(key) {
+        Some(v) => {
+            let text = v.as_str()?.trim();
+            (!text.is_empty() && !text.starts_with('-')).then_some(Some(text))
+        }
+        None => Some(None),
+    }
+}
+
+fn task(item: &Value) -> Option<Task<'_>> {
+    let item = fields(item, &["goal", "agent", "model", "needsWrite", "worktree", "name", "repo"])?;
+    let agent = word(item, "agent")?;
+    if agent.is_some_and(|id| !agents().any(|known| known == id)) {
+        return None;
+    }
+    Some(Task {
+        goal: item.get("goal")?.as_str()?,
+        write: flag(item, "needsWrite")?,
+        agent,
+        model: word(item, "model")?,
+        worktree: flag(item, "worktree")?,
+        name: word(item, "name")?,
+        repo: word(item, "repo")?,
+    })
 }
 
 fn number(fields: &serde_json::Map<String, Value>) -> Option<Option<u32>> {
@@ -236,35 +298,31 @@ fn number(fields: &serde_json::Map<String, Value>) -> Option<Option<u32>> {
 fn parse<'a>(name: &str, args: &'a Value) -> Option<Operation<'a>> {
     match name {
         // Codex 恢复旧对话时沿用建对话时登记的工具，那时一次只能派一件。
-        "dispatch" if args.get("goal").is_some() => {
-            let item = fields(args, &["goal", "needsWrite"])?;
-            Some(Operation::Dispatch(vec![Task { goal: item.get("goal")?.as_str()?, write: needs_write(item)? }]))
-        }
+        "dispatch" if args.get("goal").is_some() => Some(Operation::Dispatch(vec![task(args)?])),
         "dispatch" => {
             let tasks = fields(args, &["tasks"])?
                 .get("tasks")?
                 .as_array()?
                 .iter()
-                .map(|item| {
-                    let item = fields(item, &["goal", "needsWrite"])?;
-                    Some(Task { goal: item.get("goal")?.as_str()?, write: needs_write(item)? })
-                })
+                .map(task)
                 .collect::<Option<Vec<_>>>()?;
-            (!tasks.is_empty()).then_some(Operation::Dispatch(tasks))
+            (1..=MAX_BATCH).contains(&tasks.len()).then_some(Operation::Dispatch(tasks))
         }
         "reply" => {
             let fields = fields(args, &["task", "action", "body", "needsWrite"])?;
-            let (task, write) = (number(fields)?, needs_write(fields)?);
-            let action = fields.get("action")?;
-            if write && !matches!(action.as_str()?, "answer" | "revise" | "resume") {
-                return None;
-            }
+            let (task, write) = (number(fields)?, flag(fields, "needsWrite")?);
             let body = fields.get("body")?.as_str()?;
-            if action == "reassign" && !body.trim().is_empty() {
-                return Some(Operation::Reassign(task));
-            }
-            let kind = serde_json::from_value(action.clone()).ok()?;
-            allowed(kind).then_some(Operation::Reply(task, kind, body, write))
+            let control = match fields.get("action")?.as_str()? {
+                "reassign" if !write => return Some(Operation::Reassign(task)),
+                // answer 和 revise 是旧对话里的叫法。
+                "send" | "answer" | "revise" if !body.trim().is_empty() => Control::Send,
+                "resume" => Control::Send,
+                "pause" if !write => Control::Pause,
+                "stop" if !write => Control::Stop,
+                "complete" if !write => Control::Settle,
+                _ => return None,
+            };
+            Some(Operation::Reply(task, control, body, write))
         }
         "status" => Some(Operation::Status(number(fields(args, &["task"])?)?)),
         _ => None,
@@ -286,11 +344,12 @@ fn choices(tasks: &[&Delegation]) -> String {
     format!("可选的任务：{}。", list.join("，"))
 }
 
-/// 只在没有歧义时才允许省略编号，绝不替模型猜。
+/// 只在没有歧义时才允许省略编号，绝不替模型猜。做完的还能接着发消息，但不和正在做的抢。
 fn pick(tasks: &[Delegation], wanted: Option<u32>, reassign: bool) -> Result<&Delegation, String> {
     let open: Vec<_> = tasks.iter().filter(|d| d.can_reassign == reassign).collect();
     let Some(wanted) = wanted else {
-        return match open.as_slice() {
+        let active: Vec<_> = open.iter().copied().filter(|d| super::identity::active(d)).collect();
+        return match if active.is_empty() { &open } else { &active }.as_slice() {
             [only] => Ok(only),
             [] => Err(CONFLICT.into()),
             _ => Err(format!("{AMBIGUOUS} 有多件任务，请用 task 指定编号。{}", choices(&open))),
@@ -298,6 +357,9 @@ fn pick(tasks: &[Delegation], wanted: Option<u32>, reassign: bool) -> Result<&De
     };
     match tasks.iter().find(|d| d.number == wanted) {
         Some(task) if task.can_reassign == reassign => Ok(task),
+        Some(task) if task.can_reassign => {
+            Err(format!("{CONFLICT} 任务 {wanted} 已停止，重做请用 reassign。"))
+        }
         Some(_) => Err(CONFLICT.into()),
         None => Err(format!("{UNKNOWN} 任务 {wanted} 不存在或已结束。{}", choices(&open))),
     }
@@ -308,53 +370,17 @@ fn pick(tasks: &[Delegation], wanted: Option<u32>, reassign: bool) -> Result<&De
 pub(crate) struct Revision {
     dispatch: String,
     version: u32,
-    observed_result: Option<String>,
 }
-impl Revision {
-    pub(crate) fn for_turn(d: &Delegation, automatic: bool) -> Self {
-        let mut rev = Self::from(d);
-        let exact_receipt = automatic
-            && super::delivery::tracked(d.parent_id).is_some_and(|lane| {
-                lane.receipt.lock().is_ok_and(|current| {
-                    current.as_ref().is_some_and(|r| {
-                        r.event.dispatch_id == d.dispatch_id
-                            && r.event.version == d.version
-                            && rev.observed_result.as_ref() == Some(&r.event.id)
-                    })
-                })
-            });
-        if !exact_receipt {
-            rev.observed_result = None;
-        }
-        rev
-    }
 
+impl Revision {
     fn matches(&self, d: &Delegation) -> bool {
         self.dispatch == d.dispatch_id && self.version == d.version
-    }
-
-    pub(super) fn can_complete(&self, d: &Delegation) -> bool {
-        self.observed_result.is_some() && *self == Self::from(d)
     }
 }
 
 impl From<&Delegation> for Revision {
     fn from(d: &Delegation) -> Self {
-        Self {
-            dispatch: d.dispatch_id.clone(),
-            version: d.version,
-            observed_result: d
-                .events
-                .last()
-                .filter(|e| {
-                    d.state == DelegationState::Submitted
-                        && e.kind == DelegationKind::Result
-                        && e.version == d.version
-                        && e.dispatch_id == d.dispatch_id
-                        && e.evidence.as_deref().is_some_and(|s| !s.trim().is_empty())
-                })
-                .map(|e| e.id.clone()),
-        }
+        Self { dispatch: d.dispatch_id.clone(), version: d.version }
     }
 }
 
@@ -363,9 +389,8 @@ impl From<&Delegation> for Revision {
 pub(crate) struct Seen(Vec<Revision>);
 
 impl Seen {
-    pub(crate) fn for_turn(sid: i64, automatic: bool) -> Result<Self, String> {
-        let tasks = store()?.delegate_tasks(sid).map_err(reason)?;
-        Ok(Self(tasks.iter().map(|d| Revision::for_turn(d, automatic)).collect()))
+    pub(crate) fn for_turn(sid: i64) -> Result<Self, String> {
+        Ok(store()?.delegate_tasks(sid).map_err(reason)?.iter().collect())
     }
 
     fn of(&self, d: &Delegation) -> Option<&Revision> {
@@ -398,7 +423,16 @@ fn recent(d: &Delegation, count: usize) -> Value {
         .map(|e| json!({"kind": e.kind, "body": e.body, "evidence": e.evidence}))
         .collect();
     json!({"task":d.number, "name":super::task_name(&d.goal), "state":d.state, "canReassign":d.can_reassign,
+        "agent":d.provider, "directory":d.cwd,
         "goal":d.goal, "workspaceWrite":d.workspace_write, "recentNewestFirst":recent})
+}
+
+/// 不指定编号时列出的几件：在做的全列，做完和停下的只列最近几件，列表不会越攒越长。
+fn listed(tasks: &[Delegation]) -> Vec<&Delegation> {
+    let ended: Vec<_> = tasks.iter().filter(|d| !super::identity::active(d)).collect();
+    let skip = ended.len().saturating_sub(5);
+    let old: Vec<_> = ended.iter().take(skip).map(|d| &d.dispatch_id).collect();
+    tasks.iter().filter(|d| !old.contains(&&d.dispatch_id)).collect()
 }
 
 pub(crate) fn check_dispatch(sid: i64, args: &Value) -> Result<(), String> {
@@ -408,21 +442,26 @@ pub(crate) fn check_dispatch(sid: i64, args: &Value) -> Result<(), String> {
         _ => return Err(INVALID.into()),
     };
     let db = store()?;
-    if shares_directory(&tasks, &db.delegate_tasks(sid).map_err(reason)?) {
-        let cwd = db.session_header(sid).map_err(reason)?.cwd.unwrap_or_default();
-        if !meowo_git::git::related_roots(&cwd).is_empty() {
-            return Err(SHARED.into());
-        }
+    let cwd = db.session_header(sid).map_err(reason)?.cwd.unwrap_or_default();
+    if shares_directory(&tasks, &db.delegate_tasks(sid).map_err(reason)?, &cwd)
+        && !meowo_git::git::related_roots(&cwd).is_empty()
+    {
+        return Err(SHARED.into());
     }
     Ok(())
 }
 
-/// 有两件以上能改文件的任务同时进行，新派的却没提 worktree。模型时常漏写，在同一个目录里会互相覆盖。
-/// 只核对有没有交代，不替它决定：不改文件的任务说明不用即可。
-fn shares_directory(tasks: &[Task], open: &[Delegation]) -> bool {
-    let writing = tasks.iter().filter(|t| t.write).count()
-        + open.iter().filter(|d| d.workspace_write && super::identity::active(d)).count();
-    writing > 1 && tasks.iter().any(|t| t.write && !t.goal.to_lowercase().contains("worktree"))
+/// 有两件以上能改文件的任务会落在同一个目录里。只核对有没有交代，不替它决定：不改文件的说明不用即可。
+fn shares_directory(tasks: &[Task], open: &[Delegation], cwd: &str) -> bool {
+    let writing = tasks.iter().filter(|t| t.write && !t.worktree).count()
+        + open
+            .iter()
+            .filter(|d| d.workspace_write && d.cwd == cwd && super::identity::active(d))
+            .count();
+    writing > 1
+        && tasks
+            .iter()
+            .any(|t| t.write && !t.worktree && !t.goal.to_lowercase().contains("worktree"))
 }
 
 /// 一批任务合用一张审批卡，逐件写明能不能改文件。用户只看到需要写入的那几件会误以为只派了这些。
@@ -466,7 +505,8 @@ fn outcome(goals: &[&str], results: &[Result<Delegation, String>], open: &[Deleg
         .zip(results)
         .zip(errors)
         .map(|((goal, result), error)| match result {
-            Ok(d) => json!({"task":d.number, "name":super::task_name(goal), "state":d.state, "workspaceWrite":d.workspace_write}),
+            Ok(d) => json!({"task":d.number, "name":super::task_name(goal), "state":d.state, "agent":d.provider,
+                "directory":d.cwd, "workspaceWrite":d.workspace_write}),
             Err(_) => json!({"name":super::task_name(goal), "error":error}),
         })
         .collect();
@@ -544,7 +584,8 @@ fn write_grant(
     }
     let db = store()?;
     scope.verify(&db, call.sid, call.native)?;
-    if selected != selections(&db, call.sid)? {
+    // 等待期间用户可能切进了计划模式，那时不能再放行写入。
+    if blocked(&selections(&db, call.sid)?) {
         return Err(CONFLICT.into());
     }
     Ok(true)
@@ -562,9 +603,10 @@ pub(crate) fn execute(
     let tasks = db.delegate_tasks(call.sid).map_err(reason)?;
     let updated = match parse(call.name, call.args).ok_or(INVALID)? {
         Operation::Status(None) => {
-            let count = if tasks.len() == 1 { 5 } else { 2 };
-            let rows: Vec<_> = tasks.iter().map(|d| recent(d, count)).collect();
-            return Ok((json!({"tasks":rows}), tasks.iter().collect()));
+            let shown = listed(&tasks);
+            let count = if shown.len() == 1 { 5 } else { 2 };
+            let rows: Vec<_> = shown.iter().map(|d| recent(d, count)).collect();
+            return Ok((json!({"tasks":rows}), shown.into_iter().collect()));
         }
         Operation::Status(Some(number)) => {
             // 已验收的也能查。主会话汇报时常要回看刚结束的那件。
@@ -584,7 +626,18 @@ pub(crate) fn execute(
             let goals: Vec<_> = orders.iter().map(|o| o.goal).collect();
             let batch: Vec<_> = orders
                 .iter()
-                .map(|o| Order { goal: o.goal.into(), write: o.write && granted, retry_of: None })
+                .map(|o| Order {
+                    goal: o.goal.into(),
+                    write: o.write && granted,
+                    placement: Placement::New {
+                        agent: o.agent.map(Into::into),
+                        model: o.model.map(Into::into),
+                        worktree: o.worktree.then(|| Worktree {
+                            name: o.name.map(Into::into),
+                            repo: o.repo.map(Into::into),
+                        }),
+                    },
+                })
                 .collect();
             let results = super::dispatch::dispatch(app, call.sid, call.id, &batch)?;
             let open = db.delegate_tasks(call.sid).map_err(reason)?;
@@ -597,15 +650,15 @@ pub(crate) fn execute(
                 return Err(CONFLICT.into());
             }
             let write = write_grant(scope, &call, &task.goal, task.workspace_write, false)?;
-            let order = Order { goal: task.goal.clone(), write, retry_of: Some(task.dispatch_id.clone()) };
+            let order = Order { goal: task.goal.clone(), write, placement: Placement::Retry(task.dispatch_id.clone()) };
             super::dispatch::dispatch(app, call.sid, call.id, &[order])?.remove(0)?
         }
-        Operation::Reply(number, kind, body, needs_write) => {
+        Operation::Reply(number, control, body, needs_write) => {
             let task = pick(&tasks, number, false)?;
-            let rev = call.seen.of(task).ok_or(CONFLICT)?;
-            if kind == DelegationKind::Complete && (body.trim().is_empty() || !rev.can_complete(task)) {
-                return Err(CONFLICT.into());
+            if control == Control::Settle {
+                return Ok((summary(task), std::iter::once(task).collect()));
             }
+            let rev = call.seen.of(task).ok_or(CONFLICT)?;
             if needs_write && !task.workspace_write {
                 if !rev.matches(task) {
                     return Err(CONFLICT.into());
@@ -615,6 +668,7 @@ pub(crate) fn execute(
                 write_grant(scope, &call, &request, true, true)?;
                 super::upgrade::after_approval(app, task, call.id, body)?
             } else {
+                let kind = control.kind(task.state);
                 let action = DelegationAction {
                     id: call.id.into(),
                     dispatch_id: rev.dispatch.clone(),
@@ -643,8 +697,10 @@ mod tests {
     #[test]
     fn coordinator_cannot_sign_for_the_user_or_the_worker() {
         use meowo_protocol::delegation::DelegationKind::*;
-        for kind in [Accept, Result, Failure, Progress, Request, Idle, Question] {
-            assert!(!allowed(kind));
+        for state in [DelegationState::Running, DelegationState::Submitted, DelegationState::Paused, DelegationState::Waiting] {
+            for control in [Control::Send, Control::Pause, Control::Stop] {
+                assert!(matches!(control.kind(state), Answer | Revise | Resume | Pause | Stop));
+            }
         }
         for key in [
             "parentId",
@@ -668,7 +724,21 @@ mod tests {
         }
         assert!(parse("dispatch", &json!({"tasks":[{"goal":"inspect"}]})).is_some());
         assert!(parse("dispatch", &json!({"tasks":[]})).is_none());
-        assert!(parse("reply", &json!({"action":"revise","body":"x"})).is_some());
+        for action in ["send", "answer", "revise"] {
+            assert!(parse("reply", &json!({"action":action,"body":"x"})).is_some());
+            assert!(parse("reply", &json!({"action":action,"body":" "})).is_none());
+        }
+        let task = |extra: Value| {
+            let mut item = json!({"goal":"inspect"});
+            item.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            parse("dispatch", &json!({"tasks":[item]})).is_some()
+        };
+        assert!(task(json!({"agent":"codex","model":"gpt","worktree":true,"name":"review"})));
+        assert!(!task(json!({"agent":"gemini"})));
+        assert!(!task(json!({"model":"--tools"})));
+        assert!(!task(json!({"worktree":"yes"})));
+        let five = vec![json!({"goal":"inspect"}); 5];
+        assert!(parse("dispatch", &json!({"tasks":five})).is_none());
         assert!(parse("status", &json!({})).is_some());
         assert!(parse("status", &json!({"parent": 1})).is_none());
         assert!(parse("status", &json!({"task": 1})).is_some());
@@ -703,8 +773,13 @@ mod tests {
         both[0].can_reassign = true;
         assert_eq!(pick(&both, None, false).unwrap().number, 2);
         assert_eq!(pick(&both, None, true).unwrap().number, 1);
-        assert_eq!(pick(&both, Some(1), false).unwrap_err(), CONFLICT);
+        assert!(pick(&both, Some(1), false).unwrap_err().contains("已停止，重做请用 reassign"));
         assert_eq!(pick(&[], None, false).unwrap_err(), CONFLICT);
+        // 做完的不和正在做的抢，全都做完后仍能接着补充。
+        both[0].can_reassign = false;
+        both[0].state = DelegationState::Submitted;
+        assert_eq!(pick(&both, None, false).unwrap().number, 2);
+        assert_eq!(pick(&both[..1], None, false).unwrap().number, 1);
     }
 
     #[test]
@@ -747,34 +822,47 @@ mod tests {
     #[test]
     fn delegation_parallel_writers_must_say_where_they_work() {
         let db = Store::open_in_memory().unwrap();
-        let task = |goal, write| Task { goal, write };
-        let plain = [task("改 a", true), task("改 b", true)];
-        assert!(shares_directory(&plain, &[]));
-        assert!(shares_directory(&[task("在 worktree 里改 a", true), task("改 b", true)], &[]));
-        assert!(!shares_directory(&[task("在 worktree 里改 a", true), task("不用 Worktree，只跑测试", true)], &[]));
+        let task = |goal, write, worktree| Task {
+            goal, write, worktree, agent: None, model: None, name: None, repo: None,
+        };
+        let shared = |tasks: &[Task], open: &[Delegation]| shares_directory(tasks, open, "/t");
+        let plain = [task("改 a", true, false), task("改 b", true, false)];
+        assert!(shared(&plain, &[]));
+        assert!(!shared(&[task("改 a", true, true), task("改 b", true, false)], &[]));
+        assert!(!shared(&[task("不用 Worktree，只跑测试", true, false), task("改 b", true, true)], &[]));
         // 单独一件，或其余只能查看，在当前目录改即可。
-        assert!(!shares_directory(&plain[..1], &[]));
-        assert!(!shares_directory(&[task("改 a", true), task("查看 b", false)], &[]));
+        assert!(!shared(&plain[..1], &[]));
+        assert!(!shared(&[task("改 a", true, false), task("查看 b", false, false)], &[]));
         let mut open = tasks(&db, &["进行中"]);
-        assert!(!shares_directory(&plain[..1], &open));
+        assert!(!shared(&plain[..1], &open));
         open[0].workspace_write = true;
-        assert!(shares_directory(&plain[..1], &open));
-        open[0].state = DelegationState::Accepted;
-        assert!(!shares_directory(&plain[..1], &open));
+        assert!(shared(&plain[..1], &open));
+        open[0].cwd = "/t-worker".into();
+        assert!(!shared(&plain[..1], &open), "在自己的 worktree 里改的不冲突");
+        open[0].cwd = "/t".into();
+        open[0].state = DelegationState::Submitted;
+        assert!(!shared(&plain[..1], &open));
     }
 
     #[test]
-    fn delegation_advice_defaults_to_working_alone() {
-        let texts = [advice("x_"), tools()[0]["description"].as_str().unwrap().into()];
-        for text in texts {
-            for rule in ["默认自己", "明确要求", "两件以上互不相关", "已有任务在进行"] {
-                assert!(text.contains(rule), "{rule}");
-            }
-            assert!(!text.contains("主动"));
+    fn delegation_routing_leaves_everyday_work_to_the_agents_own_subtasks() {
+        let text = tools()[0]["description"].as_str().unwrap().to_owned();
+        for rule in ["用户要求", "拆给多个 Agent", "另一家 Agent", "独立的 worktree", "用你自带的子任务工具", "不影响你继续工作"] {
+            assert!(text.contains(rule), "{rule}");
         }
-        for rule in ["不要并行派", "worktree", "x_reply", "拿不准时自己做", "用户说了不要派，就不派"] {
-            assert!(advice("x_").contains(rule), "{rule}");
+        assert!(!tools().to_string().contains("complete"));
+    }
+
+    #[test]
+    fn delegation_status_does_not_grow_without_end() {
+        let db = Store::open_in_memory().unwrap();
+        let goals: Vec<_> = (0..9).map(|n| format!("第 {n} 件")).collect();
+        let mut all = tasks(&db, &goals.iter().map(String::as_str).collect::<Vec<_>>());
+        for done in &mut all[1..] {
+            done.state = DelegationState::Submitted;
         }
+        let shown: Vec<_> = listed(&all).iter().map(|d| d.number).collect();
+        assert_eq!(shown, [1, 5, 6, 7, 8, 9]);
     }
 
     #[test]
@@ -868,7 +956,7 @@ fn delegation_native_write_requires_actual_workspace_permission() {
 #[test]
 fn delegation_native_conversation_accepts_review_not_user_impersonation() {
     let tools = tools().to_string();
-    for field in ["needsWrite", "complete", "reassign"] {
+    for field in ["needsWrite", "worktree", "reassign"] {
         assert!(tools.contains(field), "{field}");
     }
     assert!(parse("dispatch", &json!({"tasks":[{"goal":"检查表格","needsWrite":true}]})).is_some());

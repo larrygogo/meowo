@@ -29,15 +29,14 @@ use super::peer::{AcpError, Incoming, Peer};
 
 #[path = "codex/terminals.rs"]
 mod terminals;
-#[path = "codex/view.rs"]
-mod view;
 #[path = "codex/refresh.rs"]
 mod refresh;
 #[path = "codex/coordination.rs"]
 mod coordination;
-#[path = "codex/transfer.rs"]
-mod transfer;
-pub(crate) use coordination::{approve_write, reserve_dispatch, valid_handover, valid_upgrade};
+pub(crate) use coordination::{approve_write, may_dispatch};
+#[path = "codex/children.rs"]
+mod children;
+pub(crate) use children::stop_task;
 
 /// 握手、建 thread 的等待上限：app-server 冷启动要连 MCP，实测数秒。
 const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
@@ -108,9 +107,8 @@ impl StderrTail {
 
 struct CodexSession {
     coordination: Option<crate::delegation::coordinator::Scope>,
-    route: Mutex<coordination::Route>,
+    calls: Mutex<coordination::Calls>,
     refresh: refresh::Refresh,
-    dispatching: AtomicBool,
     // 只有宿主以委派权限开的线程能使用交付工具，恢复时从绑定记录核验。
     worker_policy: Option<Value>,
     peer: Arc<Peer>,
@@ -118,7 +116,6 @@ struct CodexSession {
     model: Option<String>,
     effort: Option<String>,
     /// 没有自定义读取限制。宿主替协调线程读文件时，范围不能超过这个会话原来的权限。
-    reads_everything: bool,
     /// thread 打开时的沙箱（应答里的 `sandbox`）：每回合换回「可写工作区」档时原样带回它，不自己拼。
     sandbox: Option<Value>,
     /// thread 打开时 Codex 报的权限档（[`OpenedThread::permission`]）。
@@ -155,6 +152,8 @@ struct CodexSession {
     carries_history: bool,
     /// 起标题用的临时 thread：thread id → 等它回合结束的人。它的通知不进主时间线（见 [`on_notification`]）。
     title_threads: Mutex<HashMap<String, TitleWait>>,
+    /// 子任务的子线程 → 它正在跑的回合，单独停下时要用。
+    child_turns: Mutex<HashMap<String, String>>,
 }
 
 /// 一个起标题的临时 thread：攒它的回复，回合结束时交出去。
@@ -198,6 +197,10 @@ pub(crate) fn is_worker(sid: i64) -> bool {
 
 pub(crate) fn worker_matches(sid: i64, native_id: Option<&str>, model: &str) -> bool {
     get(sid).is_some_and(|s| s.worker_policy.is_some() && Some(s.thread_id.as_str()) == native_id && s.model.as_deref()==Some(model))
+}
+
+pub(crate) fn worker_model(sid: i64) -> Option<String> {
+    get(sid).filter(|s| s.worker_policy.is_some())?.model.clone()
 }
 
 pub(crate) fn effective_model(sid:i64,native:&str, choices:&HashMap<String,String>) -> Option<String> {
@@ -283,7 +286,6 @@ pub(crate) fn reopen(
         return Err("这条对话已经在运行".into());
     }
     let delegated_policy = crate::delegation::worker_policy(sid)?;
-    let pinned = crate::delegation::active_task(&crate::open_store(&crate::db_path())?, sid)?;
     let exchanged = delegated_policy.is_some() || !super::handoff_context::unused(sid) && crate::open_store(&crate::db_path())
         .ok()
         .map(|store| {
@@ -300,7 +302,6 @@ pub(crate) fn reopen(
         sid,
         thread_id: prior_thread_id.to_string(),
         exchanged,
-        parent_model: pinned.and_then(|d|d.model),
     };
     launch(app, broker, argv, cwd, env, delegated_policy.or(policy), Some(resume), None, None).map(|_| ())
 }
@@ -309,7 +310,6 @@ struct Resume {
     sid: i64,
     thread_id: String,
     exchanged: bool,
-    parent_model: Option<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -419,22 +419,12 @@ fn launch(
         fail(child, e)
     };
     let capable = !delegated && init.as_ref().is_ok_and(coordination::supported);
-    let parent_model = resume.as_ref().and_then(|r|r.parent_model.as_deref());
-    if parent_model.is_some() && !capable {
-        return Err(fail(&mut child, "delegation/unsupported".into()));
-    }
-    let advice = capable.then(|| coordination::advice(&peer, cwd)).flatten();
     let request = |method: &str, mut params: Value| {
-        if let Some(model) = parent_model.filter(|_|matches!(method, "thread/start" | "thread/resume")) {
-            params["model"]=json!(model);
-            params["allowProviderModelFallback"]=json!(false);
-        }
         if delegated && matches!(method, "thread/start" | "thread/resume") {
             params["allowProviderModelFallback"]=json!(false);
         }
         if capable && method=="thread/start" {
-            params["dynamicTools"]=coordination::tools(false);
-            if let Some(text) = &advice { params["developerInstructions"]=json!(text); }
+            params["dynamicTools"]=coordination::tools();
         }
         peer.request(method, params, Some(SETUP_TIMEOUT))
     };
@@ -454,12 +444,6 @@ fn launch(
         Ok(o) => o,
         Err(e) => return Err(fail(&mut child, e)),
     };
-    if parent_model.is_some_and(|m|opened.model.as_deref()!=Some(m)) {
-        return Err(fail(&mut child,"delegation/model".into()));
-    }
-    if parent_model.is_some() && opened.superseded && resume.as_ref().is_some_and(|r|r.exchanged) {
-        return Err(fail(&mut child,"delegation/provider".into()));
-    }
     if delegated && resume.is_none() &&
         !matches!(crate::open_store(&crate::db_path()).and_then(|db| db.find_session_id_pub(&opened.thread_id).map_err(|e| e.to_string())), Ok(None)) {
         return Err(fail(&mut child, "delegation/conflict".into()));
@@ -491,9 +475,8 @@ fn launch(
         && (super::title::agent_has_title("codex", cwd, &opened.thread_id) || !super::title::still_provisional(sid));
     let session = Arc::new(CodexSession {
         coordination: capable.then(|| crate::delegation::coordinator::Scope::codex(pid,cwd,super::session::profile_in_env(env).map(String::from))),
-        route: Mutex::default(),
+        calls: Mutex::default(),
         refresh: refresh::Refresh::new(opened.path, carries_history),
-        dispatching: AtomicBool::new(false),
         worker_policy: policy.filter(|_| delegated),
         peer,
         child: Mutex::new(child),
@@ -502,7 +485,6 @@ fn launch(
         model: opened.model,
         effort: opened.effort,
         sandbox: opened.sandbox,
-        reads_everything: opened.reads_everything,
         permission: opened.permission,
         turn_id: Mutex::default(),
         reply: Mutex::default(),
@@ -518,6 +500,7 @@ fn launch(
         titled: super::title::TitleGate::new(titled || delegated),
         carries_history,
         title_threads: Mutex::default(),
+        child_turns: Mutex::default(),
     });
     sessions()
         .lock()
@@ -565,7 +548,6 @@ pub(crate) struct OpenedThread {
     pub(crate) effort: Option<String>,
     /// thread 的沙箱策略（应答里的 `sandbox`，对象形式）。
     pub(crate) sandbox: Option<Value>,
-    pub(crate) reads_everything: bool,
     /// 应答里的审批策略 + 沙箱合成的权限档 id（同 TUI `/permissions` 四档；对不上任何一档为 None），
     /// 底栏「没选过」时显示它（取自 Orca codex 的上报权限档，MIT）。
     pub(crate) permission: Option<&'static str>,
@@ -759,18 +741,10 @@ fn parse_opened(opened: &Value, superseded: bool) -> Result<OpenedThread, String
             .or_else(|| opened["thread"]["reasoningEffort"].as_str())
             .map(str::to_string),
         sandbox: opened.get("sandbox").filter(|v| v.is_object()).cloned(),
-        reads_everything: reads_everything(opened),
         permission: reported_permission(opened),
         superseded,
         path: opened["thread"]["path"].as_str().map(Into::into),
     })
-}
-
-/// Codex 自带的权限档都能读整个磁盘，只有用户自定义的档会限制读取。认不出时按有限制处理。
-fn reads_everything(opened: &Value) -> bool {
-    let named = &opened["activePermissionProfile"]["id"];
-    opened["sandbox"]["type"].is_string()
-        && (named.is_null() || named.as_str().is_some_and(|id| id.starts_with(':')))
 }
 
 /// 应答的 `approvalPolicy`、`sandbox`（对象取 type，也认字符串）、`approvalsReviewer` → 权限档 id。
@@ -899,11 +873,8 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapt
     if session.worker_policy.is_some() && !crate::delegation::can_deliver(session_id, &session.thread_id) {
         return Err("delegation/locked".into());
     }
-    let target = coordination::prepare(&session, session_id, input.is_delegation())?;
-    let coordinating = target != session.thread_id;
-    if !coordinating {
-        session.refresh.before_turn(&session);
-    }
+    coordination::begin(&session, session_id)?;
+    session.refresh.before_turn(&session);
     crate::chat::ensure_journal_for(session_id);
     if input.attachments.is_empty() && compact_with_args(&input.text) {
         return Err("/compact 后面不用加内容".into());
@@ -912,11 +883,11 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapt
         input.record_start(&store, session_id, crate::now_ms());
     }
     crate::watch::emit_board_changed(&app, "chat-codex-prompt");
-    if !coordinating && !input.is_delegation() && !(input.attachments.is_empty() && is_compact(&input.text)) {
+    if !input.is_delegation() && !(input.attachments.is_empty() && is_compact(&input.text)) {
         request_title(&app, session_id, &session, &input.to_plain_text());
     }
     if input.attachments.is_empty() && is_compact(&input.text) {
-        let params = json!({"threadId": target});
+        let params = json!({"threadId": session.thread_id});
         if let Err(e) = session.peer.request("thread/compact/start", params, Some(RPC_TIMEOUT)) {
             if let Ok(store) = crate::open_store(&crate::db_path()) {
                 let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Waiting, crate::now_ms());
@@ -942,14 +913,14 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapt
     let text_body = input.wire_text(fallback_paths);
     // 每回合带上协作模式（计划 / 默认），读这条会话存的选择：新建时选的计划、对话里切过的都算。
     // codex 只在计划模式下给模型提问工具（request_user_input）。
-    let mut params = turn_start_params(&target, &text_body);
+    let mut params = turn_start_params(&session.thread_id, &text_body);
     if let Some(items) = params["input"].as_array_mut() {
         for img in image_paths {
             items.push(json!({"type": "localImage", "path": img}));
         }
     }
     // 消息里用 `$名字` 点到的技能：带上技能条目，codex 才按技能执行（只认 skills/list 报过的）。
-    if let (false, None, Ok(skills), Some(items)) = (coordinating || input.is_delegation(), &session.worker_policy, session.skills.lock(), params["input"].as_array_mut()) {
+    if let (false, None, Ok(skills), Some(items)) = (input.is_delegation(), &session.worker_policy, session.skills.lock(), params["input"].as_array_mut()) {
         for (name, path) in super::commands::mentioned_skills(&input.text, &skills) {
             items.push(json!({"type": "skill", "name": name, "path": path}));
         }
@@ -963,15 +934,14 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapt
     let plan = selections.get("collaboration").map(String::as_str) == Some("plan");
     // 对话里选过的模型、思考档每回合带上（turn/start 的 model、effort），没选过沿用 thread 的。
     let (model, requested) = turn_model(&selections, session.model.as_deref(), session.effort.as_deref());
-    if let Ok(mut route)=session.route.lock(){ route.model=model.map(String::from); }
     let effort = super::options::turn_effort(session_id, model, requested);
-    if let Some(model) = selections.get("model").filter(|_|!coordinating) {
+    if let Some(model) = selections.get("model") {
         params["model"] = json!(model);
     }
-    if let Some(level) = effort.as_deref().filter(|level| !coordinating && (selections.contains_key("effort") || Some(*level) != requested)) {
+    if let Some(level) = effort.as_deref().filter(|level| selections.contains_key("effort") || Some(*level) != requested) {
         params["effort"] = json!(level);
     }
-    if let Some(mode) = collaboration_mode(plan, model, effort.as_deref()).filter(|_| !coordinating) {
+    if let Some(mode) = collaboration_mode(plan, model, effort.as_deref()) {
         params["collaborationMode"] = mode;
     }
     // 权限档也每回合带上（对话里切过的下一句就生效）：没选（跟 Codex 自己的配置）就不带。
@@ -983,7 +953,7 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapt
         .unwrap_or(&[]);
     // 已启动进程绑定的权限不能随全局账号切换或旧对话设置变化。
     let policy = session.worker_policy.clone().or_else(|| meowo_agent::acp::codex_permission_policy(options, &selections));
-    if let Some(policy) = policy.filter(|_|!coordinating) {
+    if let Some(policy) = policy {
         let fields = turn_permission(&policy, session.sandbox.as_ref());
         if let (Some(fields), Some(map)) = (fields.as_object(), params.as_object_mut()) {
             map.extend(fields.clone());
@@ -1015,7 +985,7 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapt
         }
     };
     if let Some(turn) = reply["turn"]["id"].as_str() {
-        if input.context.is_some() && !coordinating {
+        if input.context.is_some() {
             super::handoff_context::recorded(session_id, &session.thread_id);
         }
         if let Ok(mut t) = session.turn_id.lock() {
@@ -1027,7 +997,7 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapt
 
 /// 撤回上一轮（Codex app-server 原生 `thread/rollback`，`numTurns: 1`）。
 pub(crate) fn undo_turn(app: tauri::AppHandle, session_id: i64) -> Result<(), String> {
-    if crate::delegation::coordinating(session_id)? || is_worker(session_id) { return Err("delegation/active".into()); }
+    if is_worker(session_id) { return Err("delegation/active".into()); }
     let session = get(session_id).ok_or("对话界面会话已结束")?;
     let params = json!({"threadId": session.thread_id, "numTurns": 1});
     session
@@ -1102,9 +1072,6 @@ pub(crate) fn turn_start_params(thread_id: &str, text: &str) -> Value {
 pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
     let turn = session.turn_id.lock().ok().and_then(|t| t.clone());
-    if let Ok(mut journal) = session.journal.lock() {
-        journal.user_interrupt(turn.as_deref());
-    }
     coordination::cancel(&session);
     session.open_requests.cancel_all(&session.broker, false);
     let Some(turn) = turn else {
@@ -1114,7 +1081,7 @@ pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
         .peer
         .request(
             "turn/interrupt",
-            json!({"threadId": coordination::thread(&session), "turnId": turn}),
+            json!({"threadId": session.thread_id, "turnId": turn}),
             Some(RPC_TIMEOUT),
         )
         .map(|_| ())
@@ -1267,7 +1234,8 @@ fn on_notification(app: &tauri::AppHandle, sid: i64, method: &str, params: &Valu
     // 子线程的 turn/completed 进来会把主线程的回合提前收掉，条目会混进主时间线（实测：派子代理那条
     // 丢了，子代理的命令和回复出现在主对话里）。子线程的内容在展开子任务块时从它自己的 rollout 读。
     // 取自 Orca codex-structured-journal-translation-turns.ts（MIT）：回合生命周期只认 primaryThreadId。
-    if is_foreign_thread(params, &coordination::thread(&session)) {
+    if is_foreign_thread(params, &session.thread_id) {
+        children::observe(&session, method, params);
         return;
     }
     session.refresh.observe(method, params);
@@ -2904,16 +2872,6 @@ mod tests {
 #[cfg(test)]
 mod delegated_threads {
     use super::*;
-
-    #[test]
-    fn delegation_view_is_withheld_when_reads_are_restricted() {
-        let open = json!({"sandbox":{"type":"readOnly"}});
-        assert!(reads_everything(&open));
-        let profile = |id: &str| json!({"sandbox":{"type":"readOnly"},"activePermissionProfile":{"id":id}});
-        assert!(reads_everything(&profile(":workspace")));
-        assert!(!reads_everything(&profile("team")));
-        assert!(!reads_everything(&json!({})));
-    }
 
     #[test]
     fn delegation_rejects_elevated_policy_and_cross_account_fork() {

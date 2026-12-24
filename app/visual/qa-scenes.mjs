@@ -95,7 +95,7 @@ export const QA_SHOTS = [
   // 会话状态（2026-11-18）：只剩后台子代理在跑时运行条位置的说明与可发送的输入框；子代理面板的
   // 实时时长与 token（含 SendMessage 续上的那个）；API 卡住等重试时的运行条与侧栏状态点。
   { name: "qa-bg-only", scene: "flow-bg-only", sel: ".chat-running.is-background" },
-  { name: "qa-subagents-live", scene: "flow-subagents-live", sel: ".panel-tasks .chat-task-time", steps: [["click", ".dock-workbar .ui-pill >> nth=1"], ["tick", 600]] },
+  { name: "qa-subagents-live", scene: "flow-subagents-live", sel: ".panel-work .chat-task-time", steps: [["click", ".dock-workbar .ui-pill:has-text('子任务')"], ["tick", 600]] },
   // 重试行从终端画面里认：先切到终端页让画面落进来，再切回对话页（3 秒内都算新鲜）。
   { name: "qa-api-stalled", scene: "flow-api-stalled", sel: ".chat-running-verb.is-retry", steps: [["tick", 600], ["key", "Control+2"], ["tick", 900], ["key", "Control+1"], ["tick", 300]] },
   { name: "qa-queued-edit", scene: "flow-queued", sel: ".chat-queue-edit", steps: [["hover", ".chat-prompt-queue .chat-queue-row >> nth=0"], ["click", ".chat-prompt-queue .chat-queue-tool[aria-label=\"编辑\"] >> nth=0"]] },
@@ -476,11 +476,9 @@ export const QA_SHOTS = [
   // 证据版本是一整句话（真机截图：「证据版本 redteam-3 审查版本：项目非 git 仓库，文档未提交；…」不换行，撑出卡片右边）。
   { name: "qa-m-lead-stale-long-rev", page: "mobile", scene: "mobile-lead-c", size: PHONE, sel: ".panel-lead .lead-stale", steps: [["click", ".dock-workbar .ui-pill"], ["eval", "document.querySelector('.panel-lead .lead-stale-rev').textContent = '证据版本 redteam-3 审查版本：项目非 git 仓库，文档未提交；之后的 R5 修复、排序规则、8.4 调整为自验'"]], themes: ["dark"] },
   { name: "qa-m-lead-long-path", page: "mobile", scene: "mobile-lead-long", size: PHONE, sel: ".lead-sheet .lead-check-text", steps: [["click", ".dock-workbar .ui-pill"]], themes: ["dark"] },
-  // 后台任务面板（一条在跑、三条跑完）：面板头两行（标题 + 关闭钮 / 整行分段筛选），转圈是运行绿。
-  { name: "qa-m-tasks", page: "mobile", scene: "mobile-tasks", size: PHONE, sel: ".panel-tasks", steps: [["click", ".dock-workbar .ui-pill >> nth=0"]], langs: ["zh", "en"] },
-  { name: "qa-m-tasks-430", page: "mobile", scene: "mobile-tasks", size: [430, 932], sel: ".panel-tasks", steps: [["click", ".dock-workbar .ui-pill >> nth=0"]] },
-  { name: "qa-m-tasks-done", page: "mobile", scene: "mobile-tasks", size: PHONE, sel: ".panel-tasks", steps: [["click", ".dock-workbar .ui-pill >> nth=0"], ["click", ".chat-task-filter button >> nth=2"]], themes: ["dark"] },
-  { name: "qa-m-subagents", page: "mobile", scene: "mobile-tasks", size: PHONE, sel: ".panel-tasks", steps: [["click", ".dock-workbar .ui-pill >> nth=1"]], themes: ["dark"] },
+  // 任务整页（一条在跑、三条跑完）：子任务和后台命令分列，转圈是运行绿。
+  { name: "qa-m-tasks", page: "mobile", scene: "mobile-tasks", size: PHONE, sel: ".task-page", steps: [["click", ".dock-workbar .ui-pill >> nth=0"]], langs: ["zh", "en"] },
+  { name: "qa-m-tasks-430", page: "mobile", scene: "mobile-tasks", size: [430, 932], sel: ".task-page", steps: [["click", ".dock-workbar .ui-pill >> nth=0"]] },
   { name: "qa-m-approval-kbd", page: "mobile", scene: "mobile-chat", size: [375, 476], sel: ".chat-approval-actions", steps: [["click", TA]] },
   { name: "qa-m-settings-on", page: "mobile", scene: "mobile-settings", params: "on=1", size: PHONE, sel: ".pswitch.on", langs: ["zh", "en"] },
   // 设置分层（2026-12-05）：首页导航行推进去的两种子页——某家的账号与用量、外观三选一。
@@ -490,7 +488,7 @@ export const QA_SHOTS = [
   // 手机子任务整页：点子任务卡推进整页（结论 + 完整过程一起滚），已结束与在跑各一张。
   // 子任务行与正文左对齐（IMG_2788）；子任务面板点一行进同一个整页。
   { name: "qa-m-subagent-align", page: "mobile", scene: "mobile-tools-claude-agents", size: PHONE, sel: ".chat-subagent", steps: [...OPEN_FOLDS] },
-  { name: "qa-m-subagents-open", page: "mobile", scene: "mobile-tools-codex-agents-running", size: PHONE, sel: ".m-subagent-page", steps: [["click", ".dock-workbar .ui-pill:has-text(\"子任务\")"], ["click", ".panel-tasks .chat-task-row >> nth=0"], ["tick", 500]], themes: ["dark"] },
+  { name: "qa-m-subagents-open", page: "mobile", scene: "mobile-tools-codex-agents-running", size: PHONE, sel: ".m-subagent-page", steps: [["click", ".dock-workbar .ui-pill:has-text(\"子任务\")"], ["click", ".task-page .chat-task-main >> nth=0"], ["tick", 500]], themes: ["dark"] },
   { name: "qa-m-subagent-page", page: "mobile", scene: "mobile-tools-claude-agents", size: PHONE, sel: ".m-subagent-page", steps: [...OPEN_FOLDS, ["click", ".chat-subagent > summary >> nth=0"], ["tick", 500]] },
   { name: "qa-m-subagent-page-running", page: "mobile", scene: "mobile-tools-codex-agents-running", size: PHONE, sel: ".m-subagent-page", steps: [["click", ".chat-subagent > summary >> nth=0"], ["tick", 500]] },
   // Lead 关卡卡片的矮屏：SE 键盘态（375×376）正在写意见 / 焦点在输入框，以及横屏。标题吸顶、选项行 44。

@@ -51,19 +51,6 @@ describe("主列窄时输入框的模型、权限按钮只留图标", () => {
 describe("手机上的小控件不被触屏规则撑高", () => {
   const mobile = read("../../mobile/mobile.css");
   const css = read("../../styles.css");
-  it("后台任务面板头：标题行右端是关闭钮，分段筛选另起一行并平分", () => {
-    expect(mobile).toContain("body.remote-ui .panel-tasks .dock-work-actions { display: contents; }");
-    expect(mobile).toContain("body.remote-ui .panel-tasks .dock-work-close { order: 1; }");
-    expect(mobile).toMatch(/body\.remote-ui \.panel-tasks \.chat-task-filter \{ order: 2; flex: 1 1 100%;/);
-    // 桌面面板不到 480 宽同样排法（容器查询挂在面板锚点上）。
-    expect(css).toMatch(/@container dock-anchor \(max-width: 527px\) \{[^@]*\.panel-tasks \.dock-work-close \{ order: 1; \}/);
-  });
-  it("分段筛选的段高 28（凹槽 32），命中面靠 ::after 上下外扩", () => {
-    expect(mobile).toMatch(/body\.remote-ui \.chat-task-filter > button \{[^}]*min-height: 28px/);
-    expect(mobile).toContain("body.remote-ui .chat-task-filter > button::after { inset: -8px 0; }");
-    // 曾经的写法：直接把每一段撑到 44px，凹槽成了面板里最粗的一条。
-    expect(mobile).not.toMatch(/\.chat-task-filter > button \{[^}]*min-height: 44px/);
-  });
   it("更改面板：行内图标钮与列表/树切换不再撑到 36px", () => {
     expect(mobile).not.toMatch(/\.scm-icon-btn[^{]*\{[^}]*min-height: 36px/);
     expect(mobile).not.toMatch(/\.chat-diff-layout button \{[^}]*min-height: 36px/);

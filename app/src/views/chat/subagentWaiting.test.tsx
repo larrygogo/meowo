@@ -4,7 +4,7 @@ import { getSubagentTranscript, type ChatItem } from "../../api";
 import { zh } from "../../i18n/zh";
 import { resetFoldMemory } from "./foldMemory";
 import { outcomeBadge, SubagentBlock } from "./SubagentBlock";
-import { collectBackgroundTasks, filterTasks, TasksPanel } from "./TasksPanel";
+import { collectBackgroundTasks, orderTasks, TaskGroup } from "./TasksPanel";
 import type { ToolCall } from "./toolSteps";
 
 vi.mock("../../api", async (importOriginal) => ({
@@ -35,9 +35,9 @@ describe("子代理交了结论但后台仍在运行", () => {
   it("进度面板：按完成算，不占「进行中」，次行提示；再无 finished 时保持，finished 后提示消失", () => {
     const tasks = collectBackgroundTasks([use, launched, waiting]).subagents;
     expect(tasks.map((task) => [task.state, task.backgroundRunning])).toEqual([["done", true]]);
-    expect(filterTasks(tasks, "running")).toHaveLength(0);
-    expect(filterTasks(tasks, "done")).toHaveLength(1);
-    render(<TasksPanel tasks={tasks} filter="recent" />);
+    expect(orderTasks(tasks).running).toHaveLength(0);
+    expect(orderTasks(tasks).ended).toHaveLength(1);
+    render(<TaskGroup title="子任务" tasks={tasks} />);
     expect(screen.getByText("后台仍在运行")).toBeTruthy();
     expect(collectBackgroundTasks([use, launched, waiting, done]).subagents.map((task) => [task.state, task.backgroundRunning])).toEqual([["done", false]]);
   });

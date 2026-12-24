@@ -49,7 +49,8 @@
 
 - **Agent**：Claude Code、Codex 这类 AI 编程工具的统称。中文界面只写「Agent」，不写小写 agent、「智能体」「代理」（测试会拦）。说具体某家时写产品名（Claude Code，不写 claude）。
 - **会话**：一次和 Agent 的对话。恢复旧会话叫「恢复」，不叫「接回」。
-- **子任务**：Agent 派出的子代理（见 `statusVocab.json`）。扩展列表里 Claude Code 的扩展类型仍叫「子代理」。
+- **执行者**：Meowo 另开会话派出的 Agent，有自己的模型、账号和工作目录。英文 Worker。不和子任务混用，界面不写「委派」。
+- **子任务**：Agent 在自己进程里派出的子代理（见 `statusVocab.json`）。扩展列表里 Claude Code 的扩展类型仍叫「子代理」。
 - **关卡**：Lead 工作流里需要你决定的节点。
 - **worktree、PR、commit、CLI**：保留英文。
 - **代理**：只指网络代理。

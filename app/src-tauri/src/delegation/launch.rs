@@ -51,7 +51,11 @@ pub(crate) fn worker_policy(sid: i64) -> Result<Option<Value>, String> {
 
 pub(crate) fn pinned_policy(d: &Delegation) -> Result<Value, String> {
     let mut policy = policy(d.workspace_write)?;
-    policy["model"] = Value::String(d.model.clone().ok_or("delegation/model")?);
+    let model = d.model.as_deref().ok_or("delegation/model")?;
+    // 没有指定时由 Codex 按自己的配置选，启动后再记下它报回的模型。
+    if model != identity::DEFAULT_MODEL {
+        policy["model"] = Value::String(model.into());
+    }
     Ok(policy)
 }
 
@@ -66,7 +70,10 @@ pub(super) fn start(app: &AppHandle, d: &Delegation) -> Result<i64, String> {
     ensure_profile(d)?;
     crate::agent_launch::check_command(agent).map_err(|_| "delegation/unavailable")?;
     let mut choices = selections(d.workspace_write);
-    choices.insert("model".into(), d.model.clone().ok_or("delegation/model")?);
+    let model = d.model.clone().ok_or("delegation/model")?;
+    if model != identity::DEFAULT_MODEL {
+        choices.insert("model".into(), model);
+    }
     choices.insert("meowo.worker".into(), "1".into());
     choices.insert(
         "meowo.workerWrite".into(),
@@ -87,7 +94,6 @@ pub(super) fn start(app: &AppHandle, d: &Delegation) -> Result<i64, String> {
     let broker = app.state::<crate::AppState>().ptys.clone();
     let db = store()?;
     ensure_profile(d)?;
-    identity::validate(&db, d)?;
     let host = crate::acp::delegator::for_provider(&d.provider).ok_or("delegation/unsupported")?;
     let sid = host
         .start_worker(
@@ -241,6 +247,25 @@ pub(super) fn finish_writer(db: &Store, d: &Delegation) -> Result<(), String> {
         return Err("delegation/locked".into());
     }
     Ok(())
+}
+
+/// 完成后留一会儿，方便接着补充要求，之后关掉进程。会话和内容都在，再发消息会重新打开。
+const KEEP_OPEN: std::time::Duration = std::time::Duration::from_secs(120);
+
+pub(super) fn close_when_idle(done: &Delegation) {
+    let (dispatch, version) = (done.dispatch_id.clone(), done.version);
+    let Some(sid) = done.child_id else { return };
+    std::thread::spawn(move || {
+        std::thread::sleep(KEEP_OPEN);
+        let lane = delivery::track(sid);
+        let Ok(_guard) = lane.gate.lock() else { return };
+        let Ok(db) = store() else { return };
+        // 期间补充过要求的，版本已经变了，等它再次完成时重新计时。
+        let same = |d: &Delegation| d.version == version && d.state == State::Submitted;
+        if db.delegate_dispatch(&dispatch).is_ok_and(|d| same(&d) && finish_writer(&db, &d).is_err()) {
+            eprintln!("[delegation] 执行者完成后没能关闭，留给用户处理");
+        }
+    });
 }
 
 pub(super) fn request_stop(app: &AppHandle, d: &Delegation) {

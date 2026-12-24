@@ -1,4 +1,4 @@
-/* 输入框上方只有一行概况，内容和操作在右侧面板的「子任务」页签。 */
+/* 执行者自己的会话在输入框上方留一行归属。 */
 .chat-dock > .delegation-dock {
   width: min(var(--chat-col), calc(100% - 48px));
   margin: 0 auto var(--sp-6);
@@ -26,15 +26,15 @@
 .delegation-tag { font-size: var(--text-xs); color: var(--cc-text-dim); padding-inline: var(--sp-8); }
 .delegation-trigger { min-width: 0; max-width: 100%; }
 .delegation-name { overflow: hidden; text-overflow: ellipsis; }
-.delegation-overview, .delegation-state { color: var(--cc-text-faint); font-size: var(--text-xs); }
-.delegation-pending, .delegation-state:is([data-state="waiting"], [data-state="idle"]) { color: var(--cc-warn-text); }
+.delegation-state { color: var(--cc-text-faint); font-size: var(--text-xs); }
+.delegation-state:is([data-state="waiting"], [data-state="idle"]) { color: var(--cc-warn-text); }
 .delegation-state[data-state="running"] { color: var(--cc-ok-text); }
 .delegation-state[data-state="failed"] { color: var(--cc-fail-text); }
 .delegation-link { margin-left: auto; }
 .delegation-blocked { color: var(--cc-warn-text); }
 .delegation-dock .delegation-blocked { padding-inline: var(--sp-10); }
 
-/* 子任务的列表和详情。右侧面板与手机整页共用，手机的尺寸在后面单独一段。 */
+/* 执行者的列表和详情。右侧面板与手机整页共用，手机的尺寸在后面单独一段。 */
 .tasks-panel, .task-detail { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; color: var(--cc-text); font-size: var(--text-sm); line-height: var(--leading-normal); }
 .task-list { flex: 1; min-height: 0; overflow-y: auto; padding: var(--sp-8); }
 .task-list ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-6); }
@@ -64,10 +64,31 @@
 .task-age { color: var(--cc-text-faint); font-size: var(--text-xs); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .task-mark { flex: none; display: grid; place-items: center; width: 16px; height: 16px; color: var(--cc-text-faint); }
 .task-mark[data-tone="pending"] { color: var(--cc-warn-text); }
+.task-mark[data-tone="done"] { color: var(--cc-ok-text); }
 .task-mark[data-tone="failed"] { color: var(--cc-fail-text); }
-.task-history { display: flex; align-items: center; gap: var(--sp-10); min-height: 36px; margin-block: var(--sp-6); padding: 0 var(--sp-12); border: 0; border-radius: var(--radius-md); background: transparent; color: var(--cc-text-dim); font: inherit; cursor: pointer; }
-.task-history:hover { background: var(--fill-hover); }
-.task-history[aria-expanded="true"] svg { transform: rotate(90deg); }
+/* 停止按钮对齐任务名那一行，不随下面的进展行居中。 */
+.task-line { display: flex; align-items: flex-start; }
+.task-line > .task-row { flex: 1; min-width: 0; }
+.task-stop { flex: none; margin: 9px var(--sp-4) 0 0; color: var(--cc-text-dim); }
+.task-item > .task-problem { padding: 0 var(--sp-12) var(--sp-8); }
+
+/* 停靠区的面板和手机整页：执行者、子任务、后台命令各一组。 */
+.work-groups { display: flex; flex-direction: column; gap: var(--sp-14); color: var(--cc-text); font-size: var(--text-sm); }
+.work-group > h3 { margin: 0 0 var(--sp-4); color: var(--cc-text-dim); font-size: var(--text-xs); font-weight: var(--fw-medium); }
+.work-more { padding: var(--sp-6) 0; border: 0; background: transparent; color: var(--cc-text-dim); font: inherit; font-size: var(--text-xs); cursor: pointer; }
+.work-more:hover { color: var(--cc-text); }
+.task-list > .work-more { padding-inline: var(--sp-12); }
+/* 没有停止按钮的行让出同样宽度，时间才对得齐。 */
+.task-line:not(:has(.task-stop)) { padding-right: calc(var(--icon-button-sm) + var(--sp-4)); }
+.panel-work .task-line:not(:has(.task-stop)) { padding-right: var(--icon-button-sm); }
+.panel-work .task-stop { margin: 3px 0 0; }
+.panel-work .task-list { padding: 0; overflow: visible; }
+.panel-work .task-list ul { gap: 0; }
+.panel-work .task-item { margin-inline: calc(-1 * var(--sp-8)); border-radius: var(--radius-sm); }
+.panel-work .task-item[data-open] { margin-block: var(--sp-4); background: var(--fill-hover); box-shadow: none; }
+.panel-work .task-row { min-height: calc(32px * var(--cc-ui)); padding: var(--sp-6) var(--sp-8); border-radius: var(--radius-sm); }
+.panel-work .task-list > .work-more { padding-inline: 0; }
+.panel-work .task-act { padding: 0 var(--sp-8) var(--sp-10) calc(var(--sp-8) + 16px + var(--sp-10)); }
 
 /* 就地处理的内容与任务名左对齐。 */
 .task-act { display: flex; flex-direction: column; gap: var(--sp-10); padding: 0 var(--sp-12) var(--sp-12) calc(var(--sp-12) + 16px + var(--sp-10)); }
@@ -120,11 +141,7 @@
   border-radius: var(--radius-sm);
 }
 
-/* 手机：输入框上方一行，点开整页。触控目标 44px，输入 16px 免得 iOS 放大页面。 */
-.task-pill { display: flex; align-items: center; gap: 8px; width: calc(100% - 24px); min-height: 44px; margin: 0 12px 8px; padding: 0 14px; border: 0; border-radius: 14px; background: var(--fill-selected); color: var(--cc-text); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
-.task-pill svg { flex: none; }
-.task-pill .task-age { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
-.task-pill strong { color: var(--cc-warn-text); font-size: 13px; font-weight: var(--fw-medium); white-space: nowrap; }
+/* 手机整页。触控目标 44px，输入 16px 免得 iOS 放大页面。 */
 .task-page :is(.tasks-panel, .task-act, .task-foot, .delegation-goal) { font-size: 15px; }
 .task-page .task-head { height: 52px; padding: 0 4px; gap: 6px; }
 .task-page .task-head h2 { font-size: 17px; }
@@ -138,7 +155,18 @@
 .task-page .task-name { white-space: normal; }
 .task-page :is(.task-news, .task-age, .delegation-note, .delegation-path, .delegation-event-head, .delegation-evidence) { font-size: 13px; }
 .task-page .task-act { padding: 0 14px 14px; }
-.task-page .task-history { min-height: 44px; padding-inline: 14px; }
+.task-page .task-stop, .task-page .chat-task-stop { width: 44px; height: 44px; margin: 0; }
+.task-page > .work-groups { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; gap: 22px; padding: 12px 12px calc(24px + env(safe-area-inset-bottom, 0px)); font-size: 15px; }
+.task-page > .work-groups > .work-group { flex: none; }
+.task-page .work-group > h3 { padding-inline: 14px; font-size: 13px; }
+.task-page .work-group .task-list { padding: 0; overflow: visible; }
+.task-page .work-more { min-height: 44px; padding-inline: 14px; font-size: 13px; }
+.task-page .chat-task-list { border-radius: 16px; background: var(--cc-panel-raised); }
+.task-page .task-line:not(:has(.task-stop)) { padding-right: 0; }
+.task-page .chat-task-row { margin: 0; font-size: 15px; }
+.task-page .chat-task-main { min-height: 52px; padding: 8px 14px; border-radius: 16px; }
+.task-page .chat-task-list[data-stoppable] > .chat-task-row:not(:has(.chat-task-stop)) { padding-right: 0; }
+body.remote-ui .delegation-strip > button { min-height: 44px; }
 .task-page .task-field { padding-left: 14px; border-radius: 24px; }
 .task-page .task-field textarea { min-height: 36px; padding-block: 6px; font-size: 16px; }
 .task-page .task-send { width: 36px; height: 36px; }

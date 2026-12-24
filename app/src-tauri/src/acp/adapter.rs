@@ -11,7 +11,7 @@ use std::sync::{Mutex, OnceLock};
 
 use meowo_agent::acp::{acp_permission_tier, codex_permission_policy, AcpTier, ChatProtocol};
 use meowo_agent::{AgentPlugin, LaunchOption};
-use meowo_protocol::ipc::{ChatMidTurnDelivery, ChatUndoScope};
+use meowo_protocol::ipc::{ChatMidTurnDelivery, ChatTaskStop, ChatUndoScope};
 
 /// 适配器种类，也是会话登记表里记的值。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -138,6 +138,8 @@ pub(crate) struct Capabilities {
     pub continue_turn: bool,
     /// 支持接管被另一终端/窗口占用的会话（Kimi KAP `:takeover`）。
     pub takeover: bool,
+    /// 能单独停下哪些子任务和后台命令。
+    pub task_stop: Option<ChatTaskStop>,
 }
 
 /// 可选方法。能力声明里打开的，适配器必须在 [`ChatAdapter::optional`] 里列出并真的实现。
@@ -223,6 +225,10 @@ pub(crate) trait ChatAdapter: Sync {
     fn prompt(&self, app: tauri::AppHandle, sid: i64, input: PromptInput) -> Result<(), String>;
     fn cancel(&self, sid: i64) -> Result<(), String>;
     fn stop(&self, sid: i64) -> Result<(), String>;
+    /// 单独停下一个子任务或后台命令，`item` 是它在对话日志里的条目 id。
+    fn stop_task(&self, _sid: i64, _item: &str) -> Result<(), String> {
+        Err("chat/task_stop_unsupported".into())
+    }
     /// 撤回上一轮（或指定回合 id）。
     fn undo(&self, _app: tauri::AppHandle, _sid: i64, _turn_id: Option<&str>) -> Result<(), String> {
         Err("这个对话不支持撤回上一轮".into())
@@ -284,6 +290,7 @@ impl ChatAdapter for ClaudeAdapter {
             undo_scope: None,
             continue_turn: false,
             takeover: false,
+            task_stop: Some(ChatTaskStop::All),
         }
     }
     fn optional(&self) -> &'static [Optional] {
@@ -306,6 +313,9 @@ impl ChatAdapter for ClaudeAdapter {
     }
     fn stop(&self, sid: i64) -> Result<(), String> {
         super::claude::stop(sid)
+    }
+    fn stop_task(&self, sid: i64, item: &str) -> Result<(), String> {
+        super::claude::stop_task(sid, item)
     }
     fn fold_selections(
         &self,
@@ -353,6 +363,7 @@ impl ChatAdapter for CodexAdapter {
             undo_scope: Some(ChatUndoScope::Conversation),
             continue_turn: false,
             takeover: false,
+            task_stop: Some(ChatTaskStop::Subagents),
         }
     }
     fn optional(&self) -> &'static [Optional] {
@@ -378,6 +389,9 @@ impl ChatAdapter for CodexAdapter {
     }
     fn stop(&self, sid: i64) -> Result<(), String> {
         super::codex::stop(sid)
+    }
+    fn stop_task(&self, sid: i64, item: &str) -> Result<(), String> {
+        super::codex::stop_task(sid, item)
     }
     fn undo(&self, app: tauri::AppHandle, sid: i64, _turn_id: Option<&str>) -> Result<(), String> {
         super::codex::undo_turn(app, sid)
@@ -407,6 +421,7 @@ impl ChatAdapter for KimiKapAdapter {
             undo_scope: Some(ChatUndoScope::Conversation),
             continue_turn: true,
             takeover: true,
+            task_stop: None,
         }
     }
     fn optional(&self) -> &'static [Optional] {
@@ -472,6 +487,7 @@ impl ChatAdapter for OpencodeHttpAdapter {
             undo_scope: Some(ChatUndoScope::Workspace),
             continue_turn: false,
             takeover: false,
+            task_stop: None,
         }
     }
     fn optional(&self) -> &'static [Optional] {
@@ -544,6 +560,7 @@ impl ChatAdapter for AcpAdapter {
             undo_scope: None,
             continue_turn: false,
             takeover: false,
+            task_stop: None,
         }
     }
     fn optional(&self) -> &'static [Optional] {
@@ -878,6 +895,7 @@ mod tests {
                     undo_scope: Some(ChatUndoScope::Conversation),
                     continue_turn: false,
                     takeover: false,
+                    task_stop: None,
                 }
             }
             fn start(&self, _: &Launch) -> Result<i64, String> {

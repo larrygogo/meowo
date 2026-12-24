@@ -30,7 +30,8 @@ pub(super) fn mode(write: bool) -> &'static str {
 
 pub(super) struct Worker {
     pub(super) write: bool,
-    pub(super) model: String,
+    /// 派发时指定的模型，可以是简称。没有指定时为空。
+    pub(super) model: Option<String>,
 }
 
 pub(super) fn concrete_model(value: &str) -> Option<&str> {
@@ -90,7 +91,7 @@ fn judge(write: bool, current: bool, parent_full: bool, request: &Value) -> Verd
 }
 
 /// 主会话此刻是不是完全访问。每次都重新看，不在派发时记下来：用户中途调低主会话的权限，
-/// 执行者的下一条命令就要改为询问。委派期间新选的权限不会写进主会话进程，所以存档也要看。
+/// 执行者的下一条命令就要改为询问。新选的权限可能还没写进主会话进程，所以存档也要看。
 fn parent_full_access(sid: i64) -> bool {
     let Some(task) = delegation::worker_task(sid) else {
         return false;
@@ -171,14 +172,11 @@ impl Worker {
             Some("0") => false,
             _ => return Err(LOCKED.into()),
         };
-        let model = options
-            .get("model")
-            .and_then(|m| concrete_model(m))
-            .ok_or(MODEL)?;
-        Ok(Some(Self {
-            write,
-            model: model.into(),
-        }))
+        let model = options.get("model").filter(|m| m.as_str() != delegation::DEFAULT_MODEL);
+        if model.is_some_and(|m| m.trim().is_empty() || m.starts_with('-') || m.contains(char::is_control)) {
+            return Err(MODEL.into());
+        }
+        Ok(Some(Self { write, model: model.cloned() }))
     }
 
     pub(super) fn call(

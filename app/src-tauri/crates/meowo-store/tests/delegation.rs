@@ -245,8 +245,8 @@ fn old_schema_is_untouched_until_explicit_reservation() {
         .delegate_reserve_bound(
             p,
             "bad",
-            "goal",
-            "/wrong",
+            " ",
+            "/same",
             None,
             None,
             false,

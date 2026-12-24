@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) fn preflight(d: &Delegation, body: &str) -> Result<(), String> {
     let db = store()?;
-    identity::validate(&db, d)?;
+    identity::validate(d)?;
     db.delegate_check_upgrade(d.parent_id, &d.dispatch_id, d.version, body)
         .map_err(reason)
 }
@@ -23,7 +23,7 @@ pub(super) fn after_approval(
     let child_guard = child_lane.gate.lock().map_err(|_| "delegation/locked")?;
     let db = store()?;
     let host = crate::acp::delegator::of(parent).ok_or("delegation/unsupported")?;
-    let authorized = || host.may_upgrade(parent, call_id);
+    let authorized = || host.may_dispatch(parent, call_id);
     if !authorized() {
         return Err("delegation/locked".into());
     }
@@ -53,7 +53,7 @@ pub(super) fn after_approval(
     if !authorized() {
         return Err("delegation/locked".into());
     }
-    identity::validate(&db, d)?;
+    identity::validate(d)?;
     let (new, permit) = db
         .delegate_reserve_upgrade(parent, call_id, &d.dispatch_id, stopping.version, body)
         .map_err(reason)?;

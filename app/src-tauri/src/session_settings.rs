@@ -919,7 +919,7 @@ fn apply_blocking(
     let store = crate::open_store(db)?;
     let header = store.session_header(session_id).map_err(|e| e.to_string())?;
     if model.is_some() || !modes.is_empty() {
-        crate::delegation::check_session_change(&store, session_id)?;
+        crate::delegation::reject_worker(&store, session_id)?;
     }
     if !modes.is_empty() {
         crate::delegation::coordinator::reject(&store, session_id)?;
@@ -1247,7 +1247,7 @@ pub(crate) async fn record_session_settings(
         }
         let store = crate::open_store(&db)?;
         let header = store.session_header(session_id).map_err(|e| e.to_string())?;
-        if crate::delegation::check_session_change(&store, session_id).is_err()
+        if crate::delegation::reject_worker(&store, session_id).is_err()
             || crate::delegation::coordinator::marked(&crate::delegation::coordinator::selections(&store, session_id)?) {
             return Ok(());
         }

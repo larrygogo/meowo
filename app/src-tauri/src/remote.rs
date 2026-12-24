@@ -212,6 +212,7 @@ pub(crate) const BRIDGED_COMMANDS: &[&str] = &[
     // 对话界面会话（没有终端）：发消息、中断、结束 /「在终端继续」、恢复、/clear。
     "send_acp_prompt",
     "cancel_acp_turn",
+    "stop_chat_task",
     "undo_chat_turn",
     "continue_chat_turn",
     "takeover_chat_session",
@@ -1814,6 +1815,10 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
         "cancel_acp_turn" => {
             let a = args!(SessionArg);
             reply(crate::acp::cancel_acp_turn(a.session_id).await)
+        }
+        "stop_chat_task" => {
+            let a = args!(StopChatTaskArgs);
+            reply(crate::acp::stop_chat_task(a.session_id, a.item_id).await)
         }
         "undo_chat_turn" => {
             let a = args!(UndoChatTurnArgs);
@@ -3849,6 +3854,9 @@ Connection: close
             // api.ts sendAcpPrompt / undoChatTurn / stopAcpSession
             "send_acp_prompt" => {
                 parse::<SendAcpPromptArgs>(br#"{"sessionId":7,"text":"/compact","attachments":["/tmp/a.png"]}"#).map(|_| ())
+            }
+            "stop_chat_task" => {
+                parse::<StopChatTaskArgs>(br#"{"sessionId":7,"itemId":"claude:tool:t1"}"#).map(|_| ())
             }
             "undo_chat_turn" => {
                 parse::<UndoChatTurnArgs>(br#"{"sessionId":7,"turnId":null}"#).map(|_| ())

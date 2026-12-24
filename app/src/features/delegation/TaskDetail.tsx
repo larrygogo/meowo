@@ -10,15 +10,13 @@ import { TaskConversation } from "./TaskConversation";
 import { eventText, TaskEvents, TaskIdentity } from "./TaskEvents";
 import type { Reassign } from "./TaskRows";
 import { TaskAge, TaskField, TaskMark } from "./TaskParts";
-import { canReassign, latestNews, taskName } from "./taskList";
+import { canReassign, canStop, latestNews, taskName } from "./taskList";
 import type { SessionTasks } from "./useSessionTasks";
 import { useTaskActions, type TaskActions } from "./useTaskActions";
 
 const WORKING: ReadonlySet<Delegation["state"]> = new Set(["running", "idle", "waiting"]);
-
-function canStop({ state, canReassign: replaceable }: Delegation) {
-  return WORKING.has(state) || state === "submitted" || state === "paused" || state === "pausing" || (state === "failed" && !replaceable);
-}
+/** 做完了也能接着要求，会回到原来的会话里继续。 */
+const TALKABLE: ReadonlySet<Delegation["state"]> = new Set([...WORKING, "submitted"]);
 
 /** 对话下方只放此刻用得上的那一个操作，其余在「更多操作」里。 */
 function TaskFoot({ task, tasks, actions, asking, onReassign }: {
@@ -28,7 +26,7 @@ function TaskFoot({ task, tasks, actions, asking, onReassign }: {
   onReassign: Reassign;
 }) {
   const { locale, delegation: t } = useT();
-  const { busy, act, body } = actions;
+  const { busy, act } = actions;
   const { state, model } = task;
   const say = state === "waiting" || state === "failed" ? latestNews(task) : null;
   const problem = actions.error || tasks.error;
@@ -39,11 +37,7 @@ function TaskFoot({ task, tasks, actions, asking, onReassign }: {
         <Icon glyph={icRefresh} size={14} /></button></div>}
     {!model && canStop(task) && <p className="delegation-note">{t.legacy}</p>}
     {say && <p className={"task-say" + (state === "failed" ? " is-failed" : "")}>{eventText(say, locale)}</p>}
-    {model && WORKING.has(state) && !asking && <TaskField kind={state === "waiting" ? "answer" : "add"} actions={actions} />}
-    {model && state === "submitted" && <TaskField kind="revise" actions={actions} />}
-    {state === "submitted" && <div className="task-buttons">
-      <button type="button" className="btn-primary" disabled={!!body.trim()} {...busyProps(busy, () => void act("accept"))}>{t.submit}</button>
-    </div>}
+    {model && TALKABLE.has(state) && !asking && <TaskField kind={state === "waiting" ? "answer" : "add"} actions={actions} />}
     {model && state === "paused" && <div className="task-buttons">
       <button type="button" className="btn-primary" {...busyProps(busy, () => void act("resume"))}>{t.resume}</button>
     </div>}
@@ -62,10 +56,6 @@ export function TaskDetail({ task, tasks, onBack, onReassign }: {
   // 执行者自己的会话就在主区域开着，这里只看记录。
   const child = tasks.worker ? null : task.childId;
   const [record, setRecord] = useState(child === null);
-  // 确认只对点下停止时的那一版有效，任务一变就撤下。
-  const scope = `${task.dispatchId}:${task.version}:${task.state}`;
-  const [confirm, setConfirm] = useState<string | null>(null);
-  const confirming = confirm === scope && canStop(task);
   const [asking, setAsking] = useState(false);
   const back = useRef<HTMLButtonElement>(null);
   const onShown = (shown: boolean) => {
@@ -80,7 +70,7 @@ export function TaskDetail({ task, tasks, onBack, onReassign }: {
       { key: "record", label: record ? t.conversation : t.record, onSelect: () => setRecord(!record) },
       { key: "open", label: t.openMain, onSelect: () => tasks.onSelectSession(child) },
     ]),
-    ...(canStop(task) ? [{ key: "stop", label: t.stop, danger: true, onSelect: () => setConfirm(scope) }] : []),
+    ...(canStop(task) ? [{ key: "stop", label: t.stop, danger: true, onSelect: () => { if (!busy) void act("stop"); } }] : []),
   ];
   return <div className="task-detail">
     <header className="task-head">
@@ -103,13 +93,7 @@ export function TaskDetail({ task, tasks, onBack, onReassign }: {
       <TaskEvents task={task} onSelect={tasks.onSelectSession} />
     </div>}
     {!tasks.worker && <footer className="task-foot" aria-busy={busy}>
-      {confirming ? <>
-        <p className="delegation-note">{t.stopHint}</p>
-        <div className="task-buttons">
-          <button type="button" className="btn-ghost" {...busyProps(busy, () => setConfirm(null))}>{t.cancel}</button>
-          <button type="button" className="btn-primary" autoFocus {...busyProps(busy, () => void act("stop"))}>{t.confirmStop}</button>
-        </div>
-      </> : <TaskFoot task={task} tasks={tasks} actions={actions} asking={asking || (task.childId !== null && tasks.awaiting.has(task.childId))} onReassign={onReassign} />}
+      <TaskFoot task={task} tasks={tasks} actions={actions} asking={asking || (task.childId !== null && tasks.awaiting.has(task.childId))} onReassign={onReassign} />
     </footer>}
   </div>;
 }

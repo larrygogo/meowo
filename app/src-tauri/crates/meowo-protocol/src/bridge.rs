@@ -518,6 +518,12 @@ bridged_args!(SendAcpPromptArgs {
     attachments: Option<Vec<String>>
 });
 
+bridged_args!(StopChatTaskArgs {
+    #[cfg_attr(test, ts(type = "number"))]
+    session_id: i64,
+    item_id: String
+});
+
 bridged_args!(UndoChatTurnArgs {
     #[cfg_attr(test, ts(type = "number"))]
     session_id: i64,

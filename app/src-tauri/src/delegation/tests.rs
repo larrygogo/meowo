@@ -15,9 +15,7 @@ fn delegation_native_parent_capability_is_symmetric() {
 }
 
 #[test]
-fn delegation_native_parent_tools_never_name_a_foreign_worker() {
-    let tools = coordinator::tools().to_string();
-    assert!(!tools.contains("Codex") && !tools.contains("Claude"));
+fn delegation_worker_options_cannot_be_chosen_by_hand() {
     assert!(coordinator::reserved("meowo.worker"));
     assert!(coordinator::reserved("meowo.workerWrite"));
 }
@@ -346,11 +344,10 @@ fn delegation_profile_queues_only_original_provider_and_account_and_obeys_user_p
         assert!(targets(provider, Some("someone-else")).is_empty());
         if owner.is_some() {
             assert!(targets(provider, None).is_empty());
-            let blocked = delivery::visible(posted.clone());
-            assert_eq!(
-                serde_json::to_value(&blocked).unwrap()["deliveryBlocked"],
-                "delegation/profile"
-            );
+            // 主会话不受执行者账号影响，结果照样送得到。
+            assert!(delivery::visible(posted.clone()).delivery_blocked.is_none());
+            let blocked = delivery::visible(task.clone()).delivery_blocked;
+            assert_eq!(blocked.as_deref(), Some("delegation/profile"));
         } else {
             assert!(targets(provider, profile).is_empty());
             assert!(serde_json::to_value(delivery::visible(posted))
@@ -923,69 +920,39 @@ fn delegation_revision_launch_option_cannot_replace_a_chat_identity() {
         check_launch_key(&db, child, CHAT_SESSION_MARKER).unwrap_err(),
         "delegation/locked"
     );
+    for option in ["model", "approval"] {
+        assert!(check_launch_key(&db, parent, option).is_ok());
+        assert!(check_launch_key(&db, child, option).is_err());
+    }
     for sid in [parent, child] {
-        assert!(check_launch_key(&db, sid, "model").is_err());
         assert!(check_launch_key(&db, sid, "effort").is_ok());
     }
-    assert!(check_launch_key(&db, parent, "approval").is_err());
-    assert!(check_launch_key(&db, child, "approval").is_err());
 }
 
 #[test]
 fn delegation_native_history_cannot_guess_a_model_or_increase_access() {
     let db = Store::open_in_memory().unwrap();
-    let (parent, _, mut old) = start(&db);
-    let mut header = db.session_header(parent).unwrap();
-    assert!(identity::same(&old, &header, "model-a").is_ok());
-    assert_eq!(
-        identity::same(&old, &header, "model-b").unwrap_err(),
-        "delegation/model"
-    );
+    let (_, _, mut old) = start(&db);
+    assert!(identity::validate(&old).is_ok());
+    old.profile_id = Some("switched".into());
+    assert_eq!(identity::validate(&old).unwrap_err(), "delegation/profile");
     old.model = None;
-    assert_eq!(
-        identity::same(&old, &header, "model-a").unwrap_err(),
-        "delegation/model"
-    );
-    old.model = Some("model-a".into());
-    header.profile = Some("switched".into());
-    assert_eq!(
-        identity::same(&old, &header, "model-a").unwrap_err(),
-        "delegation/profile"
-    );
-    header.provider = "claude".into();
-    assert_eq!(
-        identity::same(&old, &header, "model-a").unwrap_err(),
-        "delegation/provider"
-    );
+    assert_eq!(identity::validate(&old).unwrap_err(), "delegation/model");
     old.can_reassign = true;
     assert!(identity::needs_fresh_grant(&old, &old.goal, true));
     assert!(!identity::needs_fresh_grant(&old, &old.goal, false));
 }
 
+#[cfg(windows)]
 #[test]
-fn delegation_native_complete_requires_the_current_result_and_its_evidence() {
+fn delegation_worker_can_be_another_agent_with_its_own_default_model() {
     let db = Store::open_in_memory().unwrap();
-    let (parent, worker, d) = start(&db);
-    let mut result = action(&d, K::Result, "first");
-    result.evidence = Some("run #1".into());
-    let first = db.delegate_act(worker, &result).unwrap();
-    assert!(!parent_action(K::Complete));
-    assert!(!coordinator::Revision::for_turn(&first, false).can_complete(&first));
-    let seen = coordinator::Revision::from(&first);
-    assert!(seen.can_complete(&first));
-    let revised = db
-        .delegate_act(parent, &action(&first, K::Revise, "more"))
-        .unwrap();
-    assert!(!seen.can_complete(&revised));
-    let mut result = action(&revised, K::Result, "second");
-    result.evidence = Some("run #2".into());
-    let second = db.delegate_act(worker, &result).unwrap();
-    assert!(!seen.can_complete(&second));
-    assert!(coordinator::Revision::from(&second).can_complete(&second));
-    let complete = db
-        .delegate_act(parent, &action(&second, K::Complete, "checked"))
-        .unwrap();
-    assert_eq!(complete.state, S::Accepted);
-    assert_eq!(complete.events.last().unwrap().kind, K::Complete);
-    assert!(!identity::active(&complete));
+    let parent = session(&db, "cross", "claude");
+    let header = db.session_header(parent).unwrap();
+    let place = |agent, model| identity::placement(&db, parent, &header, agent, model);
+    let (provider, _, model) = place(Some("codex"), None).unwrap();
+    assert_eq!((provider.as_str(), model.as_str()), ("codex", DEFAULT_MODEL));
+    assert_eq!(place(None, Some("opus")).unwrap().2, "opus");
+    assert_eq!(place(None, None).unwrap().0, "claude");
+    assert_eq!(place(Some("gemini"), None).unwrap_err(), "delegation/unsupported");
 }

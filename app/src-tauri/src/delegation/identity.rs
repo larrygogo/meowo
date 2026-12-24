@@ -1,30 +1,25 @@
-//! 委派以发起会话为准。旧记录缺失模型时只支持查看和终止，不能照当前账号猜一个执行者。
+//! 执行者的家族、账号和模型在派发时定下，之后不随主会话变化。旧记录缺失模型时只支持查看和终止，
+//! 不能照当前账号猜一个执行者。
 use super::*;
 use meowo_store::store::SessionHeader;
 
+/// 派发时没有指定模型。启动后换成实际用的那个，见 `delegate_resolve_model`。
+pub(crate) const DEFAULT_MODEL: &str = "default";
+
+/// 还没做完。交付了就算完成，之后仍可以补充要求。
 pub(super) fn active(d: &Delegation) -> bool {
     !d.can_reassign
         && !matches!(
             d.state,
-            DelegationState::Accepted | DelegationState::Stopped
+            DelegationState::Submitted | DelegationState::Accepted | DelegationState::Stopped
         )
-}
-
-/// 主会话还有任何一件没结束的任务，就只能协调。
-pub(crate) fn coordinating(sid: i64) -> Result<bool, String> {
-    store()?.delegate_active(sid).map_err(reason)
-}
-
-/// 主会话任意一件没结束的任务。并行的任务派发时已核对过，模型和账号都相同。
-pub(crate) fn active_task(db: &Store, sid: i64) -> Result<Option<Delegation>, String> {
-    let tasks = db.delegate_tasks(sid).map_err(reason)?;
-    Ok(tasks.into_iter().find(active))
 }
 
 pub(super) fn needs_fresh_grant(old: &Delegation, goal: &str, write: bool) -> bool {
     old.can_reassign && old.goal == goal && !old.workspace_write && write
 }
 
+/// 换到别家 Agent、转到终端这类会让主会话收不到消息的操作，要等执行者做完。
 pub(crate) fn check_session_change(db: &Store, sid: i64) -> Result<(), String> {
     if own_task(db, sid)?.is_some() {
         return Err("delegation/locked".into());
@@ -44,50 +39,51 @@ pub(super) fn account(provider: &str, profile: Option<&str>) -> Result<(), Strin
     Ok(())
 }
 
-pub(super) fn parent_model(db: &Store, sid: i64, h: &SessionHeader) -> Result<String, String> {
-    account(&h.provider, h.profile.as_deref())?;
-    let host = crate::acp::delegator::of(sid).ok_or("delegation/provider")?;
-    let choices = coordinator::selections(db, sid)?;
-    let model = host.model(sid, &h.cc_session_id, &choices);
-    model
-        .filter(|id| !id.trim().is_empty() && !id.starts_with('-'))
-        .ok_or_else(|| "delegation/model".into())
+/// 新执行者用哪家、哪个账号和模型。同一家时沿用主会话正在用的模型。主会话的账号已经不是当前账号时，
+/// 它的模型在新账号里未必有，改用这家的默认模型。
+pub(super) fn placement(
+    db: &Store,
+    sid: i64,
+    h: &SessionHeader,
+    agent: Option<&str>,
+    model: Option<&str>,
+) -> Result<(String, Option<String>, String), String> {
+    let provider = agent.unwrap_or(&h.provider);
+    if !delegation_capabilities(provider.into()).delegate {
+        return Err("delegation/unsupported".into());
+    }
+    let profile = crate::profile::active_id(provider);
+    account(provider, profile.as_deref())?;
+    let inherited = || {
+        let host = crate::acp::delegator::of(sid)?;
+        let choices = coordinator::selections(db, sid).ok()?;
+        host.model(sid, &h.cc_session_id, &choices)
+            .filter(|id| !id.trim().is_empty() && !id.starts_with('-'))
+    };
+    let model = match model {
+        Some(model) => model.into(),
+        None if provider == h.provider && profile == h.profile => {
+            inherited().unwrap_or_else(|| DEFAULT_MODEL.into())
+        }
+        None => DEFAULT_MODEL.into(),
+    };
+    Ok((provider.into(), profile, model))
 }
 
-pub(super) fn same(d: &Delegation, h: &SessionHeader, model: &str) -> Result<(), String> {
-    if d.provider != h.provider {
-        return Err("delegation/provider".into());
-    }
-    if d.profile_id != h.profile {
-        return Err("delegation/profile".into());
-    }
-    if d.model.as_deref() != Some(model) || model.is_empty() {
+pub(super) fn validate(d: &Delegation) -> Result<(), String> {
+    if d.model.is_none() {
         return Err("delegation/model".into());
     }
-    if h.cwd.as_deref() != Some(&d.cwd) || h.superseded_by.is_some() {
-        return Err("delegation/conflict".into());
-    }
-    Ok(())
+    account(&d.provider, d.profile_id.as_deref())
 }
 
-pub(super) fn validate(db: &Store, d: &Delegation) -> Result<(), String> {
-    let parent = db.session_header(d.parent_id).map_err(reason)?;
-    let model = d.model.as_deref().unwrap_or_default();
-    same(d, &parent, model)?;
-    account(&d.provider, d.profile_id.as_deref())?;
-    if crate::acp::is_active(d.parent_id) {
-        same(d, &parent, &parent_model(db, d.parent_id, &parent)?)?;
-    }
-    Ok(())
-}
-
+/// 执行者会话重开时必须照原来的账号和模型。普通会话没有这一项。
 pub(crate) fn pinned(db: &Store, sid: i64) -> Result<Option<Delegation>, String> {
     let own = own_task(db, sid)?;
-    let Some(d) = own.map_or_else(|| active_task(db, sid), |d| Ok(Some(d)))? else {
-        return Ok(None);
-    };
-    validate(db, &d)?;
-    Ok(Some(d))
+    if let Some(d) = &own {
+        validate(d)?;
+    }
+    Ok(own)
 }
 
 pub(super) fn matches_worker(sid: i64, d: &Delegation) -> bool {

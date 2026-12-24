@@ -5,11 +5,9 @@ import { useT } from "../../i18n";
 import type { Dict } from "../../i18n/zh";
 import { formatBackendError } from "../../i18n/errors";
 
-// 主会话核对后的任务与用户主动验收共用终态，展示时按操作来源区分。
 // 任务在跑、会话却停在审批或提问上时，说清是在等人。
 export function taskState(task: Delegation, t: Dict, awaiting?: ReadonlySet<number>) {
   const words = t.delegation;
-  if (task.state === "accepted" && task.events.some((e) => e.kind === "complete")) return words.completed;
   if (task.state === "running" && task.childId !== null && awaiting?.has(task.childId)) return t.vocab.request.blocked;
   return words.state[task.state];
 }

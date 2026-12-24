@@ -12,7 +12,6 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
 import { useTablist } from "./useTablist";
 import { ChatSidebar } from "./ChatSidebar";
-import { TasksDockPanel } from "./chat/TasksPanel";
 import { LeadPanel } from "./chat/LeadPanel";
 import type { LeadTaskDto } from "../api";
 
@@ -90,11 +89,6 @@ describe("用到 useTablist 的页签组", () => {
     const list = await screen.findByRole("tablist");
     await waitFor(() => expect(list.querySelectorAll('[role="tab"]').length).toBe(3));
     expectTablistKeys(() => Array.from(list.querySelectorAll<HTMLElement>('[role="tab"]')));
-  });
-
-  it("后台任务筛选", () => {
-    render(<TasksDockPanel title="后台任务" icon={<span />} tasks={[]} onClose={() => {}} />);
-    expectTablistKeys(() => screen.getAllByRole("tab"));
   });
 
   it("Lead 面板页签", () => {

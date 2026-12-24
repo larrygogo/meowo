@@ -124,6 +124,7 @@ import type { SendBackgroundPromptArgs } from "./generated/contracts/bridge/Send
 import type { DelegationActArgs } from "./generated/contracts/bridge/DelegationActArgs";
 import type { SessionArg } from "./generated/contracts/bridge/SessionArg";
 import type { SendAcpPromptArgs } from "./generated/contracts/bridge/SendAcpPromptArgs";
+import type { StopChatTaskArgs } from "./generated/contracts/bridge/StopChatTaskArgs";
 import type { UndoChatTurnArgs } from "./generated/contracts/bridge/UndoChatTurnArgs";
 import type { StopAcpSessionArgs } from "./generated/contracts/bridge/StopAcpSessionArgs";
 import type { SetArchivedArgs } from "./generated/contracts/bridge/SetArchivedArgs";
@@ -685,6 +686,11 @@ export function sendAcpPrompt(sessionId: number, text: string, attachments?: str
 /** 中断对话界面会话的当前回合。 */
 export function cancelAcpTurn(sessionId: number): Promise<void> {
   return invoke("cancel_acp_turn", { sessionId } satisfies SessionArg);
+}
+
+/** 单独停下一个子任务或后台命令，主回合照常进行。 */
+export function stopChatTask(sessionId: number, itemId: string): Promise<void> {
+  return invoke("stop_chat_task", { sessionId, itemId } satisfies StopChatTaskArgs);
 }
 
 /** 撤回对话界面会话的上一轮（Kimi KAP `:undo`、OpenCode `/revert`、Codex `thread/rollback`）。 */

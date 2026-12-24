@@ -12,7 +12,7 @@ pub(crate) fn tools() -> Value {
         {"name":"meowo_progress","description":"报告关键进展并继续任务。","inputSchema":{
             "type":"object","properties":{"summary":{"type":"string"}},"required":["summary"],"additionalProperties":false
         }},
-        {"name":"meowo_submit","description":"提交成果、验证证据和限制，等待核对。","inputSchema":{
+        {"name":"meowo_submit","description":"提交成果、验证证据和限制，然后结束本轮。","inputSchema":{
             "type":"object","properties":{"summary":{"type":"string"},"evidence":{"type":"string"}},
             "required":["summary","evidence"],"additionalProperties":false
         }}
@@ -125,7 +125,7 @@ pub(crate) fn tool_call(app: &AppHandle, sid: i64, native: &str, params: &Value)
     let message = if let Some(d) = &updated {
         changed(app, d);
         wake(app, d.parent_id);
-        "已记录，等待主会话处理。"
+        "已记录，会发给主会话。"
     } else {
         "未记录。请核对参数和当前任务状态。"
     };

@@ -29,7 +29,8 @@
       "failed": "发送失败"
     },
     "concept": {
-      "subagent": "子任务"
+      "subagent": "子任务",
+      "worker": "执行者"
     },
     "notify": {
       "needs_you": "需要你决定",
@@ -73,7 +74,8 @@
       "failed": "Failed to send"
     },
     "concept": {
-      "subagent": "Subtask"
+      "subagent": "Subtask",
+      "worker": "Worker"
     },
     "notify": {
       "needs_you": "Decision needed",

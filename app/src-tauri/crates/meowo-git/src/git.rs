@@ -1117,7 +1117,7 @@ fn parse_name_status_z(bytes: &[u8]) -> Vec<GitChangedFileDto> {
 }
 
 /// 目录所在仓库（或 worktree）的根，正斜杠。
-fn repo_root(dir: &str) -> Option<String> {
+pub fn repo_root(dir: &str) -> Option<String> {
     let output = git_output(dir, &["rev-parse", "--show-toplevel"]).ok()?;
     if !output.status.success() {
         return None;
@@ -1234,7 +1234,7 @@ pub fn same_root(a: &str, b: &str) -> bool {
     }
 }
 
-fn same_path(a: &str, b: &str) -> bool {
+pub fn same_path(a: &str, b: &str) -> bool {
     let (a, b) = (norm_slashes(a), norm_slashes(b));
     if cfg!(target_os = "windows") {
         a.eq_ignore_ascii_case(&b)
@@ -2056,7 +2056,7 @@ pub fn has_tracked_files(dir: &str, path: &str) -> bool {
         .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
 }
 
-fn git_output(dir: &str, args: &[&str]) -> std::io::Result<std::process::Output> {
+pub fn git_output(dir: &str, args: &[&str]) -> std::io::Result<std::process::Output> {
     git_run(dir, args, &[], None)
 }
 

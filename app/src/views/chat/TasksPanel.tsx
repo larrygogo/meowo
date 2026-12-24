@@ -1,11 +1,12 @@
-import { memo, useEffect, useId, useMemo, useState } from "react";
-import { tablistIds, useTablist } from "../useTablist";
+import { memo, useEffect, useMemo, useState } from "react";
+import { busyProps } from "../../busyButton";
 import { useT } from "../../i18n";
+import { formatBackendError } from "../../i18n/errors";
 import { collectSubagentReceipts } from "../../chat/reducer";
 import { durationText, isBackgroundShell, isSubagentDelegation, type ToolUseItem } from "./shared";
 import type { ChatItem } from "../../api";
 import { Icon } from "../../icons/Icon";
-import { icCircleCheck, icClose } from "../../icons/glyphs";
+import { icCircleCheck, icClose, icStopCircle } from "../../icons/glyphs";
 import { TodoBadge } from "./TodoBadge";
 import { ASSUME_LIVE, liveTurnStart, type SessionLive } from "./toolState";
 import { fmtTokens } from "./cliStatus";
@@ -33,8 +34,6 @@ export type BackgroundTask = {
   /** 排序用：结束时刻优先，其次开始时刻（Kimi 的「最近」按完成先后排）。 */
   sortKey: string;
 };
-
-export type TaskFilter = "recent" | "running" | "done" | "all";
 
 /// 后台 Bash 与子代理的任务清单。状态读委派回执上的结局统计（running/failed），
 /// 与对话流里子任务块同一份关联规则（collectSubagentReceipts），两处不会各说各话。
@@ -145,31 +144,15 @@ export function hasTaskItems(items: ChatItem[]): boolean {
   return bash.length + subagents.length > 0;
 }
 
-/// 筛选口径照 Kimi 的 TasksPane：「最近」= 全部运行中 + 最近结束的 5 条；其余按状态过滤。
-export function filterTasks(tasks: BackgroundTask[], filter: TaskFilter): BackgroundTask[] {
-  if (filter === "all") return tasks;
-  if (filter === "running") return tasks.filter((task) => task.state === "run");
-  const finished = tasks.filter((task) => task.state !== "run").sort((a, b) => b.sortKey.localeCompare(a.sortKey));
-  if (filter === "done") return finished;
-  return [...tasks.filter((task) => task.state === "run"), ...finished.slice(0, 5)];
-}
+/** 结束的先列这么多，其余点一下再看。 */
+export const RECENT = 3;
 
-const FILTERS: TaskFilter[] = ["recent", "running", "done", "all"];
-
-/// 面板头右侧的分段筛选（最近/进行中/已完成/全部）。
-/// 页签在面板头、列表在面板体，分属两处：idBase 由 TasksDockPanel 生成后两边共用。
-export function TaskFilterTabs({ value, onChange, idBase }: { value: TaskFilter; onChange: (next: TaskFilter) => void; idBase?: string }) {
-  const t = useT();
-  const tabs = useTablist({ keys: FILTERS, active: value, onSelect: onChange, idBase });
-  return (
-    <div className="chat-task-filter" {...tabs.listProps}>
-      {FILTERS.map((filter) => (
-        <button key={filter} type="button" {...tabs.tabProps(filter)} className={value === filter ? "is-active" : ""} onClick={() => onChange(filter)}>
-          {t.chat.taskFilters[filter]}
-        </button>
-      ))}
-    </div>
-  );
+/** 在跑的按开始次序，结束的按完成时刻倒序。 */
+export function orderTasks(tasks: BackgroundTask[]): { running: BackgroundTask[]; ended: BackgroundTask[] } {
+  return {
+    running: tasks.filter((task) => task.state === "run"),
+    ended: tasks.filter((task) => task.state !== "run").sort((a, b) => b.sortKey.localeCompare(a.sortKey)),
+  };
 }
 
 /// 一行的耗时与用量（对照 Claude Code 终端子代理行「2m 3s · ↓ 387.8k tokens」）：运行中的从本轮
@@ -183,84 +166,69 @@ function taskStats(task: BackgroundTask, now: number, tokens: number | undefined
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
-/// 任务列表（对照 Kimi 的 TasksPane）：状态图标 + 说明 + 「$ 命令」 + 耗时，一行一个任务。
 /** 侧车实测：已用 token 与最初委派的说明（见 probe_subagent_states），拿不到的字段缺省。 */
 export type TaskProbe = { tokens?: number; description?: string | null; activity?: SubagentStepDto };
 
-export const TasksPanel = memo(function TasksPanel({ tasks, filter, now = Date.now(), probes, onOpen }: {
-  tasks: BackgroundTask[];
-  filter: TaskFilter;
-  /** 运行中的行走表用的「此刻」（面板每秒推一次）。 */
-  now?: number;
-  /** 各任务的侧车实测，键是 probeId（缺省为 id）。 */
-  probes?: Record<string, TaskProbe>;
-  /** 给了就整行可点：子任务面板点进对话里那张卡的详情。 */
+function TaskLine({ task, now, probe, onOpen, onStop, stopping }: {
+  task: BackgroundTask;
+  now: number;
+  probe: TaskProbe | undefined;
   onOpen?: (task: BackgroundTask) => void;
+  onStop?: (task: BackgroundTask) => void;
+  stopping: boolean;
 }) {
   const t = useT();
-  const shown = filterTasks(tasks, filter);
-  if (shown.length === 0) return <div className="chat-tasks-empty">{t.chat.taskEmpty[filter]}</div>;
-  return (
-    <ul className="chat-task-list">
-      {shown.map((task) => {
-        const probe = probes?.[task.probeId ?? task.id];
-        const stats = taskStats(task, now, probe?.tokens, t);
-        // 由续上它的调用代表的子代理：有最初委派的说明就用它（与终端子代理行同名），否则用续上时那句话。
-        const name = (task.resumed && probe?.description?.trim()) || task.name;
-        return (
-        <li key={task.id} className={"chat-task-row is-" + task.state + (onOpen ? " is-openable" : "")} data-tip={onOpen ? undefined : task.meta ?? name}
-          {...(onOpen ? {
-            role: "button", tabIndex: 0, "aria-label": name,
-            onClick: () => onOpen(task),
-            onKeyDown: (event: React.KeyboardEvent) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpen(task); } },
-          } : {})}>
-          <span className="chat-task-glyph" role="img" aria-label={t.chat.taskStates[task.state]}>
-            {task.state === "run" ? <span className="chat-task-spin" aria-hidden="true" />
-              : task.state === "done"
-                ? <Icon glyph={icCircleCheck} size={14} />
-                // 已中断用待办同款的空圈：它没有完成，也不是失败。
-                : task.state === "stop" ? <TodoBadge status="pending" small />
-                : <Icon glyph={icClose} size={14} />}
-          </span>
-          <span className="chat-task-name">{name}</span>
-          {task.meta && <span className="chat-task-meta">{task.meta}</span>}
-          {task.backgroundRunning && <span className="chat-task-meta">{t.chat.subagentBackgroundRunning}</span>}
-          {stats && <span className="chat-task-time">{stats}</span>}
-          {onOpen && <span className="chat-task-go" aria-hidden="true">›</span>}
-        </li>
-        );
-      })}
-    </ul>
-  );
-});
+  const stats = taskStats(task, now, probe?.tokens, t);
+  // 由续上它的调用代表的子代理：有最初委派的说明就用它（与终端子代理行同名），否则用续上时那句话。
+  const name = (task.resumed && probe?.description?.trim()) || task.name;
+  const content = <>
+    <span className="chat-task-glyph" role="img" aria-label={t.chat.taskStates[task.state]}>
+      {task.state === "run" ? <span className="chat-task-spin" aria-hidden="true" />
+        : task.state === "done"
+          ? <Icon glyph={icCircleCheck} size={14} />
+          // 已中断用待办同款的空圈：它没有完成，也不是失败。
+          : task.state === "stop" ? <TodoBadge status="pending" small />
+          : <Icon glyph={icClose} size={14} />}
+    </span>
+    <span className="chat-task-name">{name}</span>
+    {task.meta && <span className="chat-task-meta">{task.meta}</span>}
+    {task.backgroundRunning && <span className="chat-task-meta">{t.chat.subagentBackgroundRunning}</span>}
+    {stats && <span className="chat-task-time">{stats}</span>}
+  </>;
+  return <li className={"chat-task-row is-" + task.state} data-tip={onOpen ? undefined : task.meta ?? name}>
+    {onOpen ? <button type="button" className="chat-task-main" aria-label={name} onClick={() => onOpen(task)}>{content}</button>
+      : <div className="chat-task-main">{content}</div>}
+    {onStop && task.state === "run" && <button type="button" className="icon-btn chat-task-stop" aria-label={t.chat.stopTask(name)}
+      data-tip={t.delegation.stop} {...busyProps(stopping, () => onStop(task))}><Icon glyph={icStopCircle} size={16} /></button>}
+  </li>;
+}
 
 /// 用量多久问一次侧车：token 不必逐秒刷新，侧车按文件长度与修改时间缓存，没变化是纯内存读。
 const TOKEN_POLL_MS = 5000;
 
-/// 面板头 + 筛选 + 列表的整块（后台 Bash 与子代理共用；筛选状态各自独立）。
-/// `probe` 只给子代理面板：向侧车查各子代理用掉的 token 与最初委派的说明（拿不到的不出现在结果里）。
-export function TasksDockPanel({ title, icon, tasks, onClose, probe, onProbes, onOpen }: {
+/// 一组子任务或后台命令。在跑的全列，结束的先列几条。
+/// `probe` 只给子任务：向侧车查各子代理用掉的 token 与最初委派的说明（拿不到的不出现在结果里）。
+export const TaskGroup = memo(function TaskGroup({ title, tasks, probe, onProbes, onOpen, onStop }: {
   title: string;
-  icon: JSX.Element;
   tasks: BackgroundTask[];
-  onClose: () => void;
   onOpen?: (task: BackgroundTask) => void;
+  /** 能单独停才给。停不下来时抛出原因。 */
+  onStop?: (task: BackgroundTask) => Promise<void>;
   probe?: (ids: string[]) => Promise<Record<string, TaskProbe>>;
   onProbes?: (probes: Record<string, TaskProbe>) => void;
 }) {
   const t = useT();
-  const [filter, setFilter] = useState<TaskFilter>("recent");
-  const tabsId = useId();
-  const ids = tablistIds(tabsId);
-  const running = tasks.filter((task) => task.state === "run").length;
+  const [all, setAll] = useState(false);
+  const { running, ended } = useMemo(() => orderTasks(tasks), [tasks]);
   // 走表：面板开着（本组件挂着）且有运行中的任务才起定时器，否则一个都不起。
   const [now, setNow] = useState(() => Date.now());
+  const ticking = running.length > 0;
   useEffect(() => {
-    if (running === 0) return;
+    if (!ticking) return;
     setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [running]);
+  }, [ticking]);
   // 用量：打开时查一次；有运行中的任务时每 5 秒再查（结束的数不会再变）。
   // 协议的调用 ID 可以包含任意分隔符。状态也参与依赖，结束时补查最终用量。
   const probeKey = useMemo(() => JSON.stringify(tasks.map((task) => [task.probeId ?? task.id, task.state])), [tasks]);
@@ -273,22 +241,27 @@ export function TasksDockPanel({ title, icon, tasks, onClose, probe, onProbes, o
     return watchSubagentProbes(() => probe(ids), (next) => {
       setProbes(next);
       onProbes?.(next);
-    }, running > 0 ? TOKEN_POLL_MS : undefined);
-  }, [probe, probeKey, running, onProbes]);
-  return (
-    <div className="dock-work-panel panel-tasks">
-      <div className="dock-work-head">
-        <span className="dock-work-title">
-          {icon}
-          {title}
-          <span className="dock-work-meta">{t.chat.tasksRunningCount(running)}</span>
-        </span>
-        <span className="dock-work-actions">
-          <TaskFilterTabs value={filter} onChange={setFilter} idBase={tabsId} />
-          <button type="button" className="dock-work-close" aria-label={t.chat.close} onClick={onClose}>×</button>
-        </span>
-      </div>
-      <div className="dock-work-body" id={ids.panelId} role="tabpanel" aria-labelledby={ids.tabId(filter)}><TasksPanel tasks={tasks} filter={filter} now={now} probes={probes} onOpen={onOpen} /></div>
-    </div>
-  );
-}
+    }, ticking ? TOKEN_POLL_MS : undefined);
+  }, [probe, probeKey, ticking, onProbes]);
+  // 点了停止到结局回来之间，按钮保持忙碌。结局来了这一行不再是运行中，按钮随之消失。
+  const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());
+  const [error, setError] = useState("");
+  const stop = onStop && ((task: BackgroundTask) => {
+    setError("");
+    setStopping((prev) => new Set(prev).add(task.id));
+    onStop(task).catch((e) => {
+      setError(formatBackendError(e, t.locale));
+      setStopping((prev) => { const next = new Set(prev); next.delete(task.id); return next; });
+    });
+  });
+  const shown = [...running, ...(all ? ended : ended.slice(0, RECENT))];
+  return <section className="work-group" aria-label={title}>
+    <h3>{title}</h3>
+    <ul className="chat-task-list" data-stoppable={(stop && ticking) || undefined}>
+      {shown.map((task) => <TaskLine key={task.id} task={task} now={now} probe={probes[task.probeId ?? task.id]}
+        onOpen={onOpen} onStop={stop} stopping={stopping.has(task.id)} />)}
+    </ul>
+    {error && <div role="alert" className="task-problem">{error}</div>}
+    {ended.length > RECENT && !all && <button type="button" className="work-more" onClick={() => setAll(true)}>{t.delegation.earlier(ended.length - RECENT)}</button>}
+  </section>;
+});

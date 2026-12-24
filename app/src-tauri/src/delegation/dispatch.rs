@@ -6,7 +6,22 @@ use meowo_store::delegation::LaunchPermit;
 pub(crate) struct Order {
     pub(crate) goal: String,
     pub(crate) write: bool,
-    pub(crate) retry_of: Option<String>,
+    pub(crate) placement: Placement,
+}
+
+pub(crate) enum Placement {
+    New {
+        agent: Option<String>,
+        model: Option<String>,
+        worktree: Option<Worktree>,
+    },
+    /// 重派停下的那一次。家族、账号、模型和目录都照旧。
+    Retry(String),
+}
+
+pub(crate) struct Worktree {
+    pub(crate) name: Option<String>,
+    pub(crate) repo: Option<String>,
 }
 
 /// 同一次工具调用里各件任务的请求号。交接记录按同样的规则查回整批。
@@ -41,24 +56,12 @@ pub(crate) fn dispatch(
     if own_task(&db, parent)?.is_some() {
         return Err("delegation/locked".into());
     }
-    let _reservation = host.reserve(parent, call)?;
-    let model = identity::parent_model(&db, parent, &header)?;
-    // 并行的任务共用主会话的模型、账号和目录，任何一件对不上都说明主会话已经变了。
-    for old in db.delegate_tasks(parent).map_err(reason)? {
-        let retried = orders
-            .iter()
-            .any(|o| o.retry_of.as_ref() == Some(&old.dispatch_id));
-        if retried || identity::active(&old) {
-            identity::same(&old, &header, &model)?;
-        }
-    }
     let cwd = header
         .cwd
         .as_deref()
         .filter(|s| std::path::Path::new(s).is_dir())
         .ok_or("delegation/unavailable")?;
-    let profile = header.profile.as_deref();
-    coordinator::check_write(&db, parent, orders.iter().any(|o| o.write), profile)?;
+    coordinator::check_write(&db, parent, orders.iter().any(|o| o.write), header.profile.as_deref())?;
     // 申请写入时可能等用户很久，临近占位再核验一次本轮没有被取消。
     if !host.may_dispatch(parent, call) {
         return Err("delegation/locked".into());
@@ -66,30 +69,62 @@ pub(crate) fn dispatch(
     let reserved: Vec<_> = orders
         .iter()
         .enumerate()
-        .map(|(index, order)| {
-            db.delegate_reserve_bound(
-                parent,
-                &request_id(call, index),
-                &order.goal,
-                cwd,
-                profile,
-                order.retry_of.as_deref(),
-                order.write,
-                &header.provider,
-                &model,
-            )
-            .map_err(reason)
-        })
+        .map(|(index, order)| reserve(&db, parent, &header, cwd, &request_id(call, index), order))
         .collect();
-    // 预留已落库，下一条主会话输入现在只能走协调通道，不必再等待执行者的启动握手。
+    // 预留已落库，主会话的下一句不用等执行者启动。
     drop(gate);
     Ok(launch_all(reserved, |task, permit| {
         spawn_reserved(app, &store()?, task, permit)
     }))
 }
 
+type Reserved = Result<(Delegation, Option<LaunchPermit>), String>;
+
+fn reserve(
+    db: &Store,
+    parent: i64,
+    header: &meowo_store::store::SessionHeader,
+    cwd: &str,
+    request: &str,
+    order: &Order,
+) -> Reserved {
+    let (agent, model, worktree) = match &order.placement {
+        Placement::Retry(prior) => {
+            let old = db.delegate_dispatch(prior).map_err(reason)?;
+            identity::validate(&old)?;
+            let model = old.model.as_deref().ok_or("delegation/model")?;
+            let profile = old.profile_id.as_deref();
+            return db
+                .delegate_reserve_bound(
+                    parent, request, &order.goal, &old.cwd, profile, Some(prior), order.write,
+                    &old.provider, model,
+                )
+                .map_err(reason);
+        }
+        Placement::New { agent, model, worktree } => (agent, model, worktree),
+    };
+    let (provider, profile, model) =
+        identity::placement(db, parent, header, agent.as_deref(), model.as_deref())?;
+    let bind = |cwd: &str| {
+        db.delegate_reserve_bound(
+            parent, request, &order.goal, cwd, profile.as_deref(), None, order.write, &provider, &model,
+        )
+        .map_err(reason)
+    };
+    let Some(wanted) = worktree else {
+        return bind(cwd);
+    };
+    // 同一件事已经在做时不必建了再删。登记时还会在事务里再核对一次。
+    let open = db.delegate_tasks(parent).map_err(reason)?;
+    if open.iter().any(|d| d.goal == order.goal && identity::active(d)) {
+        return Err("delegation/duplicate".into());
+    }
+    let made = workspace::create(cwd, wanted)?;
+    bind(&made.cwd).inspect_err(|_| made.discard())
+}
+
 pub(super) fn launch_all(
-    reserved: Vec<Result<(Delegation, Option<LaunchPermit>), String>>,
+    reserved: Vec<Reserved>,
     start: impl Fn(Delegation, LaunchPermit) -> Result<Delegation, String> + Sync,
 ) -> Vec<Result<Delegation, String>> {
     std::thread::scope(|scope| {
@@ -133,9 +168,15 @@ pub(super) fn spawn_reserved(
             return Err(error);
         }
     };
-    let mut started = d.clone();
-    started.child_native_id = db.session_header(sid).ok().map(|h| h.cc_session_id);
-    if !identity::matches_worker(sid, &started) {
+    let started = crate::acp::delegator::for_provider(&d.provider)
+        .and_then(|host| host.worker_model(sid))
+        .ok_or_else(|| "delegation/model".to_string())
+        .and_then(|model| db.delegate_resolve_model(&d.dispatch_id, &model, &permit).map_err(reason))
+        .map(|task| Delegation {
+            child_native_id: db.session_header(sid).ok().map(|h| h.cc_session_id),
+            ..task
+        });
+    if !started.is_ok_and(|task| identity::matches_worker(sid, &task)) {
         let _ = crate::acp::stop(sid);
         return Err("delegation/locked".into());
     }

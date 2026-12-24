@@ -21,10 +21,10 @@ function status(presentation: string): JournalItem {
 }
 
 it.each([
-  ["delegated", "已交给子会话"],
+  ["delegated", "已派出执行者"],
   ["reassigned", "已重新安排"],
-  ["delegationFailed", "未能交给子会话"],
-  ["delegationUnconfirmed", "尚未确认子会话是否已启动"],
+  ["delegationFailed", "未能派出执行者"],
+  ["delegationUnconfirmed", "尚未确认执行者是否已启动"],
   ["interrupted", "已中断"],
 ])("交接状态 %s 在对话和历史中使用同一条提示", (kind, expected) => {
   const items = [turn, status(kind)];
@@ -46,7 +46,7 @@ it("新回合收到交付后，原来的交接行仍可更新，用户中断单�
   ];
   const view = render(<JournalTranscript sessionId={1} items={data("delegationUnconfirmed")} activity="idle" />);
   const rows = () => Array.from(view.container.querySelectorAll(".chat-meta"), row => row.textContent);
-  expect(rows()).toEqual(["尚未确认子会话是否已启动", "已中断"]);
+  expect(rows()).toEqual(["尚未确认执行者是否已启动", "已中断"]);
   view.rerender(<JournalTranscript sessionId={1} items={data("delegated")} activity="idle" />);
-  expect(rows()).toEqual(["已交给子会话", "已中断"]);
+  expect(rows()).toEqual(["已派出执行者", "已中断"]);
 });

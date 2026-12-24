@@ -28,7 +28,7 @@ const repos: RepoChangesDto[] = [
   { root: "C:/repo-feat", name: "repo-feat", isCwdRepo: false, summary, base: null, baseLabel: null, committed: [] },
 ];
 const actions = {
-  activate: vi.fn(), move: vi.fn(), close: vi.fn(), openDiff: vi.fn(), openFiles: vi.fn(), openLead: vi.fn(), openItem: vi.fn(), openTasks: vi.fn(), toggleTasks: vi.fn(), selectTask: vi.fn(), newTerminal: vi.fn(), restartTerminal: vi.fn(), newBrowser: vi.fn(),
+  activate: vi.fn(), move: vi.fn(), close: vi.fn(), openDiff: vi.fn(), openFiles: vi.fn(), openLead: vi.fn(), openItem: vi.fn(), openTasks: vi.fn(), showTask: vi.fn(), toggleTasks: vi.fn(), selectTask: vi.fn(), newTerminal: vi.fn(), restartTerminal: vi.fn(), newBrowser: vi.fn(),
   show: vi.fn(), hide: vi.fn(), toggle: vi.fn(), toggleExpanded: vi.fn(), cycle: vi.fn(), toggleFiles: vi.fn(), toggleTerminal: vi.fn(), openUrl: vi.fn(), revealDiff: vi.fn(), revealFile: vi.fn(), consumeReveal: vi.fn(),
 } satisfies PanelActions;
 

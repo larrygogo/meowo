@@ -11,7 +11,6 @@ const AVAILABLE:&str="
     WHERE e.delivery='pending' AND e.version=d.version AND d.terminated_at IS NULL
       AND r.protocol=1 AND r.accepted_at IS NULL AND r.retired_at IS NULL
       AND c.cc_session_id=d.child_native_id AND c.provider=m.provider AND c.profile IS r.profile_id
-      AND p.provider=m.provider AND p.profile IS r.profile_id AND p.cwd=r.cwd
       AND c.cwd=r.cwd AND c.superseded_by IS NULL AND p.superseded_by IS NULL
       AND ((e.target_id=d.child_id AND d.state='running' AND e.kind IN ('request','answer','resume','revise'))
         OR (e.target_id=r.parent_id AND (

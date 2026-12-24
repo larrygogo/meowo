@@ -45,7 +45,7 @@ describe("对话会话：只剩后台命令在跑", () => {
     const bar = note.closest(".chat-running.is-background");
     expect(bar).not.toBeNull();
     expect(bar?.querySelector(".snake-spinner, [class*=spinner]")).toBeNull();
-    expect(document.querySelector(".chat-dock")?.textContent).toContain("后台命令1");
+    expect(document.querySelector(".chat-dock")?.textContent).toContain("1 条后台命令");
   });
 
   it("后台命令跑完：提示和停靠栏里的后台命令都没有了", async () => {

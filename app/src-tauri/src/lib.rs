@@ -1904,7 +1904,7 @@ pub fn run() {
             managed_terminal_pending_launch,
             write_managed_terminal,
             resize_managed_terminal, fit_remote_terminal, send_background_prompt,
-            acp::send_acp_prompt, acp::cancel_acp_turn, acp::undo_chat_turn, acp::continue_chat_turn, acp::takeover_chat_session, journal::chat_journal_snapshot, journal::chat_journal_since, acp::stop_acp_session, terminal::reopen_chat_session, origin_continue::continue_in_origin, terminal::continue_in_chat, terminal::continue_in_terminal, terminal::clear_chat_context, terminal::fork_chat_session, setup::set_agent_hooks, agent_launch::agent_launch_info, agent_launch::set_agent_command,
+            acp::send_acp_prompt, acp::cancel_acp_turn, acp::stop_chat_task, acp::undo_chat_turn, acp::continue_chat_turn, acp::takeover_chat_session, journal::chat_journal_snapshot, journal::chat_journal_since, acp::stop_acp_session, terminal::reopen_chat_session, origin_continue::continue_in_origin, terminal::continue_in_chat, terminal::continue_in_terminal, terminal::clear_chat_context, terminal::fork_chat_session, setup::set_agent_hooks, agent_launch::agent_launch_info, agent_launch::set_agent_command,
             agent_launch::set_agent_launch_args, agent_launch::set_agent_env,
             screen_detect_explain,
             screen_detect_explain_text,

@@ -23,7 +23,6 @@ import { chatHostCommand, chatSlashRows, matchEffort, type ChatHostCommand, type
 import { cardLockHint, composerCardLock } from "../chat/composerCardLock";
 import { DockWork, type LeadTabLink } from "../chat/DockWork";
 import { DelegationDock, type TasksLink } from "../../features/delegation/DelegationDock";
-import { TasksPhone } from "../../features/delegation/TasksPhone";
 import type { SessionTasks } from "../../features/delegation/useSessionTasks";
 import type { LeadTaskState } from "../chat/LeadPanel";
 import { QueuedPrompts, queueAttachments } from "../chat/QueuedPrompts";
@@ -609,12 +608,10 @@ export function ChatSessionPage(props: Props) {
         />
       </div>
       <div className="chat-dock">
-        {active && (remoteUi()
-          ? <TasksPhone key={sessionId} tasks={props.tasks} onInsertPrompt={props.onInsertPrompt} />
-          : <DelegationDock tasks={props.tasks} link={props.tasksLink} coordinator={!!history?.coordinator} />)}
+        {active && <DelegationDock tasks={props.tasks} link={props.tasksLink} coordinator={!!history?.coordinator} />}
         <DockWork sessionId={sessionId} cwd={cwd} ccSessionId={history ? history.ccSessionId ?? null : undefined} lead={props.lead} leadTab={props.leadTab}
           facts={dockFacts} history={history} loading={!ready} returnFocusTo={draft.inputRef}
-          live={dockLive} />
+          live={dockLive} workers={active ? props.tasks : null} onOpenWorker={props.tasksLink.onOpen} onInsertPrompt={props.onInsertPrompt} />
         {/* 排队面板贴在输入框正上方（照 Orca）：排着的是还没发出的草稿，不放进对话流。 */}
         <QueuedPrompts
           sessionId={sessionId}

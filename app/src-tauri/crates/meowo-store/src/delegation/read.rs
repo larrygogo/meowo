@@ -137,7 +137,8 @@ impl Store {
             "SELECT EXISTS(SELECT 1 FROM delegation_runs r
              JOIN delegation_dispatches d USING(task_id)
              WHERE r.parent_id=?1 AND (
-               (r.accepted_at IS NULL AND r.retired_at IS NULL AND d.terminated_at IS NULL)
+               (r.accepted_at IS NULL AND r.retired_at IS NULL AND d.terminated_at IS NULL
+                AND d.state<>'submitted')
                OR EXISTS(SELECT 1 FROM delegation_events e WHERE e.dispatch_id=d.dispatch_id
                          AND e.delivery IN ('pending', 'claimed'))))",
             [sid],
@@ -290,7 +291,7 @@ impl Store {
         Ok(tasks)
     }
 
-    /// 主会话是否还有未结束的任务。每次工具调用都要问，所以不展开事件。
+    /// 主会话是否还有没做完的任务。交付了就算做完，执行者的会话留着供补充要求。
     pub fn delegate_active(&self, parent: i64) -> Result<bool, StoreError> {
         if !self.has_delegations()? {
             return Ok(false);
@@ -298,7 +299,7 @@ impl Store {
         Ok(self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM delegation_runs r JOIN delegation_dispatches d USING(task_id)
              WHERE r.parent_id=?1 AND r.accepted_at IS NULL AND r.retired_at IS NULL
-               AND d.terminated_at IS NULL)",
+               AND d.terminated_at IS NULL AND d.state<>'submitted')",
             [parent],
             |row| row.get(0),
         )?)

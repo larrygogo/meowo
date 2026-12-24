@@ -4,18 +4,17 @@ import type { Delegation } from "../../generated/contracts/Delegation";
 import { useVisibleInterval } from "../../hooks/useVisibleInterval";
 import { useT } from "../../i18n";
 import { Icon, type Glyph } from "../../icons/Icon";
-import { icAlert, icCheck, icHand, icStopCircle } from "../../icons/glyphs";
+import { icAlert, icCircleCheck, icHand, icStopCircle } from "../../icons/glyphs";
 import { icArrowUp, icClock, icMessage, icPause } from "../../icons/glyphs.chat";
 import { imeComposing } from "../../ime";
-import { SnakeSpinner } from "../../views/chat/RunningBar";
-import { fmtShortAgo } from "../../views/sticker/helpers";
+import { durationText } from "../../views/chat/shared";
 import { enterIntent, enterKeyHint } from "../composer/promptKeys";
 import { taskState } from "./TaskEvents";
-import { taskNeedsYou } from "./taskList";
+import { taskEnded, taskNeedsYou } from "./taskList";
 import type { TaskActions } from "./useTaskActions";
 
 const MARKS: Partial<Record<Delegation["state"], Glyph>> = {
-  waiting: icMessage, idle: icClock, submitted: icCheck, accepted: icCheck, failed: icAlert, paused: icPause, stopped: icStopCircle,
+  waiting: icMessage, idle: icClock, submitted: icCircleCheck, accepted: icCircleCheck, failed: icAlert, paused: icPause, stopped: icStopCircle,
 };
 
 /** 状态只用一个图标说一次，全称在悬停提示里，也读给读屏。没有图标的状态都是还在动的。 */
@@ -28,19 +27,22 @@ export function TaskMark({ task, awaiting, live = false }: {
   const needs = taskNeedsYou(task, awaiting);
   const glyph = MARKS[task.state] ?? (needs ? icHand : null);
   return <span className="task-mark" role={live ? "status" : undefined} data-tip={label}
-    data-tone={task.state === "failed" ? "failed" : needs ? "pending" : undefined}>
-    {glyph ? <Icon glyph={glyph} size={16} /> : <SnakeSpinner />}
+    data-tone={task.state === "failed" ? "failed" : needs ? "pending" : taskEnded(task) && task.state !== "stopped" ? "done" : undefined}>
+    {glyph ? <Icon glyph={glyph} size={16} /> : <span className="chat-task-spin" aria-hidden="true" />}
     <span className="chat-subagent-sr">{label}</span>
   </span>;
 }
 
-/** 距上一次有动静多久。 */
+/** 这一次派出后做了多久，和子任务那几行同一种算法。 */
 export function TaskAge({ task }: { task: Delegation }) {
   const t = useT();
-  const [, tick] = useState(0);
-  useVisibleInterval(() => tick((n) => n + 1), 30_000);
-  const last = task.events[task.events.length - 1];
-  return last ? <span className="task-age">{fmtShortAgo(last.createdAt, t)}</span> : null;
+  const [now, setNow] = useState(() => Date.now());
+  const live = !taskEnded(task) && task.state !== "failed" && task.state !== "paused";
+  useVisibleInterval(() => { if (live) setNow(Date.now()); }, 1000);
+  const own = task.events.filter((event) => event.dispatchId === task.dispatchId);
+  if (own.length === 0) return null;
+  const end = live ? now : own[own.length - 1].createdAt;
+  return <span className="task-age">{durationText(end - own[0].createdAt, t)}</span>;
 }
 
 // 原生 maxLength 会静默截断粘贴内容，还会把一个增补字符算两次。按宿主的字符数校验。
@@ -50,14 +52,14 @@ function tooLong(text: string) {
   return trimmed.length > 32768 || Array.from(trimmed).length > 16384;
 }
 
-/** 答复、补充、退回修改共用的输入框。列表和详情写的是同一份草稿。 */
-export function TaskField({ kind, actions }: { kind: "answer" | "add" | "revise"; actions: TaskActions }) {
+/** 答复和补充共用的输入框。列表和详情写的是同一份草稿。 */
+export function TaskField({ kind, actions }: { kind: "answer" | "add"; actions: TaskActions }) {
   const { delegation: t } = useT();
   const { body, setBody, busy, act } = actions;
-  const label = kind === "answer" ? t.answer : kind === "add" ? t.add : t.reason;
-  const action = kind === "answer" ? t.send : kind === "add" ? t.supplement : t.revise;
+  const label = kind === "answer" ? t.answer : t.add;
+  const action = kind === "answer" ? t.send : t.supplement;
   const invalid = tooLong(body);
-  const send = () => { if (!busy && !invalid && body.trim()) void act(kind === "revise" ? "revise" : "answer"); };
+  const send = () => { if (!busy && !invalid && body.trim()) void act("answer"); };
   return <>
     <div className="task-field">
       <textarea rows={1} enterKeyHint={enterKeyHint()} aria-label={label} placeholder={label} aria-invalid={invalid || undefined}

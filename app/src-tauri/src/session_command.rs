@@ -173,7 +173,7 @@ pub(crate) fn check_launch_key(store: &meowo_store::Store, sid: i64, option: &st
         return Err("settings/unsupported".into());
     }
     if option != "effort" {
-        crate::delegation::check_session_change(store, sid)?;
+        crate::delegation::reject_worker(store, sid)?;
     }
     Ok(())
 }

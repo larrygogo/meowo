@@ -190,6 +190,7 @@ setExtraMock((cmd, args) => {
   if (scene === "mobile-tasks") {
     // 模型按钮带档位（「Fable 5.2 · Medium」）：要 effort 能力 + 历史里有模型与档位。
     if (cmd === "agent_chat_ui") return patchChatUi(demoChatUi());
+    if (cmd === "probe_subagent_states") return {};
     if (cmd === "pending_interaction") return { approval: null, question: null };
     if (cmd === "get_chat_history") return { ...(chat(cmd) as object), items: taskItems(lang === "zh"), todos: [], pendingReview: null, status: "running", model: "Fable 5.2", effort: "medium" };
   }

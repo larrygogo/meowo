@@ -8,13 +8,13 @@ export function taskName(goal: string): string {
   return chars.length <= 60 ? line : chars.slice(0, 59).join("") + "…";
 }
 
-/** 验收过或停下的收进历史。失败的还要人看，留在外面。 */
-export const taskEnded = (task: Delegation) => task.state === "accepted" || task.state === "stopped";
+/** 交付即完成。失败的还要人看，不算结束。 */
+export const taskEnded = ({ state }: Delegation) => state === "submitted" || state === "accepted" || state === "stopped";
 
-/** 等用户处理：任务在提问、出错，或它的会话停在审批和提问上。 */
+/** 等用户处理：任务在提问、出错、账号不符，或它的会话停在审批和提问上。 */
 export function taskNeedsYou(task: Delegation, awaiting: ReadonlySet<number>): boolean {
   if (taskEnded(task)) return false;
-  return task.state === "waiting" || task.state === "failed" || (task.childId !== null && awaiting.has(task.childId));
+  return task.state === "waiting" || task.state === "failed" || !!task.deliveryBlocked || (task.childId !== null && awaiting.has(task.childId));
 }
 
 const WORKING: ReadonlySet<Delegation["state"]> = new Set(["reserved", "running", "pausing", "stopping"]);
@@ -37,6 +37,11 @@ export function groupTasks(tasks: readonly Delegation[], awaiting: ReadonlySet<n
 /** 列表里那一行「最近进展」。委派原文就是任务名，不重复。 */
 export function latestNews(task: Delegation): DelegationEvent | null {
   return [...task.events].reverse().find((event) => event.kind !== "request" && !!event.body) ?? null;
+}
+
+/** 还在进行、可以叫停的。 */
+export function canStop({ state, canReassign: replaceable }: Delegation) {
+  return state === "running" || state === "idle" || state === "waiting" || state === "paused" || state === "pausing" || (state === "failed" && !replaceable);
 }
 
 /** 可以换一个执行者重来。旧任务没有记录模型，无从重派。 */
