@@ -41,7 +41,7 @@ function instrument(lib) {
     'get_settings set_settings host_os list_agents list_all_agents agent_chat_ui profile::list_profiles profile::set_active_profile',
     'lead_provider_installations workspace::shared_rules_load lead_workflow_installed team_workflow_state get_effective_proxy',
     'agent_models agent_model_catalog session_settings::agent_launch_defaults',
-    'session_settings::session_live_settings session_settings::queued_session_settings',
+    'session_settings::session_live_settings session_settings::queued_session_settings session_settings::queue_session_settings session_settings::take_queued_session_settings session_settings::cancel_queued_session_settings',
     'session_settings::agent_dynamic_mode_choices new_session recent_cwds workspace::workspace_list',
     'prompt_queue::prompt_queue_list prompt_queue::prompt_queue_enqueue prompt_queue::prompt_queue_claim_batch',
     'prompt_queue::prompt_queue_dispatch_chat prompt_queue::prompt_queue_finish prompt_queue::prompt_queue_orphans',

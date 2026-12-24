@@ -1457,6 +1457,14 @@ fn wait_for(request: &serde_json::Value) -> Option<&str> {
     request["waitFor"].as_str()
 }
 
+/// 排着还没生效的各栏选择。
+pub(crate) fn queued_modes(session_id: i64) -> HashMap<String, String> {
+    let queue = queue();
+    let modes = queue.get(&session_id).and_then(|q| q.request["modes"].as_object());
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+    modes.into_iter().flatten().map(|(k, v)| (k.clone(), text(v))).collect()
+}
+
 #[tauri::command]
 pub(crate) fn queue_session_settings(
     app: tauri::AppHandle,
@@ -2849,6 +2857,18 @@ mod tests {
         assert_eq!(store.session_header(sid).unwrap().status, "ended");
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 执行者代批前要看排着的权限（见 `coordinator::lowering`）。
+    #[test]
+    fn delegation_reads_queued_modes() {
+        let _queue = queue_test_lock();
+        let sid = 914_201_351;
+        enqueue(sid, &serde_json::json!({"modes": {"approval": "ask"}}));
+        let lowering = crate::delegation::coordinator::lowering;
+        let (own, other) = (lowering(sid, "approval", "yolo"), lowering(sid + 1, "approval", "yolo"));
+        queue().remove(&sid);
+        assert!(own && !other);
     }
 
     /// 最终做空 P5：只含终端项的条目，会话归档 / 删除时出队并带提醒文案；队列空了执行线程退出。

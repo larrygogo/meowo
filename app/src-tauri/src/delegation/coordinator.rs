@@ -528,7 +528,7 @@ fn blocked(selected: &Choices) -> bool {
     marked(selected) || planning(selected)
 }
 
-fn planning(selected: &Choices) -> bool {
+pub(crate) fn planning(selected: &Choices) -> bool {
     ["collaboration", "work", "permission"]
             .into_iter()
             .any(|key| {
@@ -537,6 +537,16 @@ fn planning(selected: &Choices) -> bool {
                     .is_some_and(|v| matches!(v.as_str(), "plan" | "dontAsk"))
             })
         || selected.get("approval").is_some_and(|v| v == "readOnly")
+}
+
+/// 主会话忙的时候，用户调低的权限要排到这一轮结束。执行者不等，从下一条命令起就要询问。
+/// 调高的不提前算数，所以只用来收紧。
+pub(crate) fn lowering(sid: i64, key: &str, full: &str) -> bool {
+    lowers(&crate::session_settings::queued_modes(sid), key, full)
+}
+
+fn lowers(queued: &Choices, key: &str, full: &str) -> bool {
+    planning(queued) || queued.get(key).is_some_and(|v| v != full)
 }
 
 fn inherit_write(provider: &str, reported: &[(String, String)], selected: &Choices) -> bool {
@@ -896,6 +906,17 @@ mod tests {
             assert!(text.contains(rule), "{rule}");
         }
         assert!(!tools().to_string().contains("complete"));
+    }
+
+    #[test]
+    fn delegation_queued_choice_only_tightens() {
+        let queued = |k: &str, v: &str| Choices::from([(k.to_string(), v.to_string())]);
+        assert!(lowers(&queued("approval", "ask"), "approval", "yolo"));
+        assert!(lowers(&queued("collaboration", "plan"), "approval", "yolo"));
+        assert!(lowers(&queued("work", "plan"), "permission", "bypassPermissions"));
+        assert!(!lowers(&queued("approval", "yolo"), "approval", "yolo"));
+        assert!(!lowers(&queued("collaboration", "default"), "approval", "yolo"));
+        assert!(!lowers(&Choices::new(), "approval", "yolo"));
     }
 
     #[test]

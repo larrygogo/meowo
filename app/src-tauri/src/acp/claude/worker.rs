@@ -109,6 +109,7 @@ pub(crate) fn full_access(sid: i64) -> bool {
             .permission_mode
             .lock()
             .is_ok_and(|mode| mode.as_deref() == Some("bypassPermissions"))
+        && !delegation::coordinator::lowering(sid, "permission", "bypassPermissions")
         && selected.is_ok_and(|s| s.get("permission").is_none_or(|v| v == "bypassPermissions"))
 }
 

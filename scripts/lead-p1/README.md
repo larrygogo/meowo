@@ -49,12 +49,14 @@ node scripts/lead-p1/acp-refuse.mjs $probe $env:TEMP missing
 node scripts/lead-p1/workers.mjs $probe $env:TEMP claude
 node scripts/lead-p1/workers.mjs $probe $env:TEMP codex
 node scripts/lead-p1/workers.mjs $probe $env:TEMP approve
+node scripts/lead-p1/workers.mjs $probe $env:TEMP lower
 node scripts/lead-p1/workers.mjs $probe $env:TEMP routing
 node scripts/lead-p1/workers.mjs $probe $env:TEMP stop
 ~~~
 
 - claude、codex 从这一家的主会话派两件给另一家，各用自己的 worktree。执行者没做完时主会话照常写文件、跑命令、换模型。结果叫醒主会话，两分钟后进程关闭，再补要求时接着原来的会话做。各需三分钟左右。
 - approve 在窗口藏着时让两个执行者同时要批准，等过 10 秒，两张卡都还能处理。
+- lower 在 Codex 主会话完全访问时派出，再切到计划模式，执行者的下一条命令要改为询问。
 - routing 把 Codex 存档改回旧说明后恢复，核对只补一次新说明，压缩之后会再补上。
 - stop 派出一个 Codex 自带的子任务，用面板上的按钮单独停下，主对话继续。
 

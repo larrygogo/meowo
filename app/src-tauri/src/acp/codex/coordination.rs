@@ -36,10 +36,12 @@ pub(super) fn supported(init: &Value) -> bool {
 }
 
 /// 权限档每一轮按存档带上，所以以存档为准。没在这里选过的（跟着 Codex 自己的配置）按不是处理。
+/// 计划模式单独一栏，开着时权限档仍写着完全访问，也不能替用户放行。
 pub(crate) fn full_access(sid: i64) -> bool {
     let selected = || crate::open_store(&crate::db_path()).and_then(|db| coordinator::selections(&db, sid));
     get(sid).is_some_and(|session| session.worker_policy.is_none())
-        && selected().is_ok_and(|s| s.get("approval").is_some_and(|v| v == "yolo"))
+        && !coordinator::lowering(sid, "approval", "yolo")
+        && selected().is_ok_and(|s| !coordinator::planning(&s) && s.get("approval").is_some_and(|v| v == "yolo"))
 }
 
 /// 每一轮开始时记下看到的任务版本。答复只对看过的版本有效，不能套到后来的提问上。

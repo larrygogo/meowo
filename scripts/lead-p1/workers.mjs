@@ -1,5 +1,6 @@
 // 执行者的真实流程：互派、各用各的 worktree、主会话不受限制、做完关闭再叫起来。
 // approve：窗口藏着时两个执行者同时要批准，都要等得到人。
+// lower：Codex 主会话切到计划模式后，执行者的命令要改为询问。
 // 另有两项只对 Codex：旧对话补说明，单独停下一个自带的子任务。
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -12,7 +13,7 @@ import { claude, codex } from './model.mjs'
 import { desktop, poll } from './runtime.mjs'
 
 const [root,output,scenario] = process.argv.slice(2)
-assert.ok(['claude','codex','approve','routing','stop'].includes(scenario),'场景：claude codex approve routing stop')
+assert.ok(['claude','codex','approve','lower','routing','stop'].includes(scenario),'场景：claude codex approve lower routing stop')
 const provider = scenario==='claude'?'claude':'codex'
 const other = provider==='claude'?'codex':'claude'
 const BOX = 'textarea[aria-label="发送消息给 Agent"]'
@@ -28,7 +29,7 @@ const CHILD = '自带子任务的活 SUB-1'
 // PowerShell 的重定向会写成 UTF-16。
 const ascii = file=>readFileSync(file,'latin1').replace(/[^\x20-\x7e\n]/g,'')
 
-let dir, db, release
+let dir, db, release, dropped
 const gate = new Promise(done=>{ release = done })
 const rows = []
 const log = e=>{ console.log(JSON.stringify(e).slice(0,360)); if (dir) appendFileSync(join(dir,'events.jsonl'),JSON.stringify(e)+'\n') }
@@ -92,7 +93,7 @@ const onModel = async (path,body,res)=>{
   if (kind!=='worker' && !all.includes('QS-') && JSON.stringify(input).includes('SUB-1')) {
     row.kind = 'child'
     log({step:'child waiting'})
-    res.on('close',()=>log({step:'child request closed'}))
+    res.on('close',()=>{ dropped ??= !res.writableEnded; log({step:'child request closed',dropped}) })
     rows.push(row); log({step:'request',...row})
     await gate
     if (res.destroyed) return
@@ -140,7 +141,7 @@ await desktop(root,output,onModel,async ({ipc,page,shot,home,out,cwd,reboot})=>{
 
   if (scenario==='stop') return stop()
   if (scenario==='routing') return routing()
-  if (scenario==='approve') return approve()
+  if (['approve','lower'].includes(scenario)) return approve()
 
   // 两件都要改文件，指定另一家，各自一个 worktree。
   await say(SPLIT,'QS-1')
@@ -207,6 +208,11 @@ await desktop(root,output,onModel,async ({ipc,page,shot,home,out,cwd,reboot})=>{
   async function approve() {
     await say(SPLIT,'QS-1')
     const list = await poll(async()=>{ const t = await tasks(); return t.length===2 && t.every(d=>d.childId && d.state==='running') && t },'两个执行者',40000)
+    if (scenario==='lower') {
+      await ipc('apply_session_settings',{sessionId:parent().id,model:null,effort:null,modes:{collaboration:'plan'},current:{},
+        tui:{idle:true,composerEmpty:true,approvalPending:false}})
+      assert.equal(JSON.parse(parent().launch_args).collaboration,'plan')
+    }
     release()
     const asking = ()=>ipc('awaiting_interaction_sessions')
     await poll(async()=>(await asking()).length===2,'两张审批卡',30000)
@@ -238,6 +244,7 @@ await desktop(root,output,onModel,async ({ipc,page,shot,home,out,cwd,reboot})=>{
     await sleep(1200); await shot('02-stopped')
     log({step:'after stop',row:await page.eval(()=>document.querySelector('.chat-task-row')?.className),status:parent().status})
     assert.ok(await seen('.chat-task-row.is-stop'),'没有标成已中断')
+    assert.equal(dropped,true,'子任务的模型请求没有断开')
     const later = await say('子任务停了，继续聊 QS-6','QS-6')
     assert.equal(later.length,1)
     release()
