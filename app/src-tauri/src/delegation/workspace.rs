@@ -47,7 +47,8 @@ fn slug(name: Option<&str>) -> Result<String, String> {
     let mut short = words.join("-");
     short.truncate(40);
     let short = short.trim_end_matches('-');
-    if !short.is_empty() {
+    // 分支叫 head 会让仓库的 HEAD 有歧义。
+    if !short.is_empty() && short != "head" {
         return Ok(short.into());
     }
     let id = getrandom::u32().map_err(|_| FAILED)?;
@@ -88,11 +89,12 @@ fn repository(cwd: &str, wanted: Option<&str>) -> Result<String, String> {
     }
 }
 
-/// 登记过的全部 worktree，第一个是主检出。目录被移走的也在内。
-fn worktrees(repo: &str) -> Vec<String> {
+/// 登记过的 worktree 的某一项。`worktree ` 是目录，第一个是主检出，被移走的也在内。
+/// `branch refs/heads/` 是检出的分支，还没有提交的也在内。
+fn listed(repo: &str, field: &str) -> Vec<String> {
     lines(repo, &["worktree", "list", "--porcelain"])
         .iter()
-        .filter_map(|l| l.strip_prefix("worktree "))
+        .filter_map(|l| l.strip_prefix(field))
         .map(String::from)
         .collect()
 }
@@ -116,7 +118,7 @@ fn failure(output: &std::process::Output) -> String {
 
 pub(super) fn create(cwd: &str, wanted: &Worktree) -> Result<Made, String> {
     let repo = repository(cwd, wanted.repo.as_deref())?;
-    let known = worktrees(&repo);
+    let known = listed(&repo, "worktree ");
     let main = known.first().map(PathBuf::from).ok_or(FAILED)?;
     let (home, project) = (
         main.parent().ok_or(FAILED)?,
@@ -124,7 +126,8 @@ pub(super) fn create(cwd: &str, wanted: &Worktree) -> Result<Made, String> {
     );
     let base = slug(wanted.name.as_deref())?;
     let _creating = CREATING.lock().map_err(|_| FAILED)?;
-    let branches = lines(&repo, &["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"]);
+    let mut branches = lines(&repo, &["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"]);
+    branches.extend(listed(&repo, "branch refs/heads/"));
     for n in 1..=20 {
         let branch = if n == 1 { base.clone() } else { format!("{base}-{n}") };
         let path = home.join(format!("{project}-{branch}"));
@@ -242,7 +245,12 @@ mod tests {
         std::fs::rename(&gone.path, &moved).unwrap();
         run(&["branch", "-m", "gone", "kept"]);
         assert_eq!(create(&root, &ask("gone")).unwrap().branch, "gone-2");
-        assert!(worktrees(&root).iter().any(|w| git::same_path(w, &gone.path)));
+        assert!(listed(&root, "worktree ").iter().any(|w| git::same_path(w, &gone.path)));
+        // 别的 worktree 里还没有提交的分支，不能替用户填上内容。
+        let blank = create(&root, &ask("blank")).unwrap();
+        assert!(git::git_output(&blank.cwd, &["checkout", "-q", "--orphan", "draft"]).unwrap().status.success());
+        assert_eq!(create(&root, &ask("draft")).unwrap().branch, "draft-2");
+        assert!(run(&["for-each-ref", "refs/heads/draft"]).is_empty());
         // 别人抢先在同一位置建了目录，撤销自己那份时不能动它。
         let other = create(&root, &ask("other")).unwrap();
         run(&["branch", "mine"]);
@@ -275,5 +283,6 @@ mod tests {
         assert!(create(&root, &outside).err().unwrap().starts_with("delegation/worktree_repo"));
         assert!(slug(None).unwrap().starts_with("worker-"));
         assert!(slug(Some("格式")).unwrap().starts_with("worker-"));
+        assert!(slug(Some("HEAD")).unwrap().starts_with("worker-"));
     }
 }
