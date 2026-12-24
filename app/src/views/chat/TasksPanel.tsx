@@ -245,6 +245,11 @@ export const TaskGroup = memo(function TaskGroup({ title, tasks, probe, onProbes
   }, [probe, probeKey, ticking, onProbes]);
   // 点了停止到结局回来之间，按钮保持忙碌。结局来了这一行不再是运行中，按钮随之消失。
   const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());
+  // 停下的子任务可能被 Agent 续上，那时按钮要能再用。
+  useEffect(() => {
+    const live = new Set(running.map((task) => task.id));
+    setStopping((prev) => ([...prev].every((id) => live.has(id)) ? prev : new Set([...prev].filter((id) => live.has(id)))));
+  }, [running]);
   const [error, setError] = useState("");
   const stop = onStop && ((task: BackgroundTask) => {
     setError("");

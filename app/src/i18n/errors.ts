@@ -24,6 +24,7 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "delegation/busy", zh: "主会话仍在处理消息。请等本轮结束后重试", en: "The main session is busy. Wait for this turn to finish and try again." },
   { m: "delegation/active", zh: "还有执行者在运行。请等它们结束或停止后再试", en: "Workers are still running. Wait for them to finish or stop them, then try again." },
   { m: "delegation/duplicate", zh: "这件事已经派出，没有重复启动。请在执行者列表中查看", en: "This task already has a worker, so it was not started again. Check the worker list." },
+  { m: "delegation/shared_directory", zh: "另一个执行者正在改同一个目录。请等它完成或停止后再发", en: "Another worker is editing the same folder. Wait for it to finish or stop it, then try again." },
   { m: "delegation/ambiguous", zh: "有多个执行者在运行。请指定编号", en: "Several workers are running. Specify a number." },
   { m: "delegation/unknown_task", zh: "没有找到这个编号的执行者。请核对编号后重试", en: "No worker has that number. Check the number and try again." },
   { m: "delegation/readonly", zh: "当前会话只读，执行者无法修改文件", en: "This session is read-only. Workers cannot edit files." },

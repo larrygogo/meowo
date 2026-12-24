@@ -14,6 +14,16 @@ pub(super) struct Made {
     branch: String,
 }
 
+/// worktree 当前所在的分支，报给主会话好合并。
+pub(super) fn branch(cwd: &str) -> Option<String> {
+    let out = git::git_output(cwd, &["branch", "--show-current"]).ok()?;
+    let name = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (!name.is_empty()).then_some(name)
+}
+
+/// 几个会话同时新建时，查重和创建不能交错，否则会撤掉别人刚建的。
+static CREATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 impl Made {
     /// 刚建好、还没人用过，登记不成就撤掉。
     pub(super) fn discard(&self) {
@@ -42,26 +52,35 @@ fn slug(name: Option<&str>) -> Result<String, String> {
 
 /// 在哪个仓库里建。工作区挂了多个仓库时必须写明，不替模型挑。
 fn repository(cwd: &str, wanted: Option<&str>) -> Result<String, String> {
+    let unclear = |known: &[String]| {
+        format!("delegation/worktree_repo 请用 repo 写明在哪个仓库建：{}", known.join("，"))
+    };
     if let Some(wanted) = wanted {
-        let root = git::repo_root(wanted).ok_or("delegation/worktree_repo")?;
         // 只认这个会话本来就能用的仓库，不能借这个参数在别处写东西。
         let known = git::related_roots(cwd);
-        return known
-            .iter()
-            .any(|r| git::same_path(r, &root))
-            .then_some(root)
-            .ok_or_else(|| "delegation/worktree_repo".into());
+        let root = git::repo_root(wanted).or_else(|| git::repo_root(&Path::new(cwd).join(wanted).to_string_lossy()));
+        if let Some(root) = root.filter(|root| known.iter().any(|r| git::same_path(r, root))) {
+            return Ok(root);
+        }
+        // 模型常只写仓库名。
+        let named = |r: &&String| Path::new(r).file_name().is_some_and(|n| n.eq_ignore_ascii_case(wanted));
+        return match known.iter().filter(named).collect::<Vec<_>>().as_slice() {
+            [only] => Ok((*only).clone()),
+            _ if known.is_empty() => Err("delegation/worktree_repo".into()),
+            _ => Err(unclear(&known)),
+        };
     }
     if let Some(root) = git::repo_root(cwd) {
         return Ok(root);
     }
-    match git::workspace_repo_roots(cwd).as_slice() {
+    let mut known = git::workspace_repo_roots(cwd);
+    if known.is_empty() {
+        known = git::related_roots(cwd);
+    }
+    match known.as_slice() {
         [only] => Ok(only.clone()),
         [] => Err("delegation/worktree_repo".into()),
-        many => Err(format!(
-            "delegation/worktree_repo 工作区里有多个仓库，请用 repo 写明在哪个仓库建：{}",
-            many.join("，")
-        )),
+        many => Err(unclear(many)),
     }
 }
 
@@ -79,11 +98,13 @@ pub(super) fn create(cwd: &str, wanted: &Worktree) -> Result<Made, String> {
         main.file_name().ok_or(FAILED)?.to_string_lossy().into_owned(),
     );
     let base = slug(wanted.name.as_deref())?;
+    let _creating = CREATING.lock().map_err(|_| FAILED)?;
     for n in 1..=20 {
         let branch = if n == 1 { base.clone() } else { format!("{base}-{n}") };
         let path = home.join(format!("{project}-{branch}"));
-        let taken = git::git_output(&repo, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")])
-            .is_ok_and(|o| o.status.success());
+        // 已有 fix/abc 时也建不了 fix，一并算占用。
+        let taken = git::git_output(&repo, &["for-each-ref", "--count=1", &format!("refs/heads/{branch}")])
+            .is_ok_and(|o| !o.stdout.is_empty());
         if taken || path.exists() {
             continue;
         }
@@ -91,8 +112,11 @@ pub(super) fn create(cwd: &str, wanted: &Worktree) -> Result<Made, String> {
         let made = git::git_output(&repo, &["worktree", "add", "-q", "-b", &branch, &path, "HEAD"])
             .map_err(|_| FAILED)?;
         if !made.status.success() {
+            // 仓库的 post-checkout 钩子失败时，目录和分支已经建好了，要一起撤掉。
+            Made { cwd: path.clone(), repo, path, branch }.discard();
             let why = String::from_utf8_lossy(&made.stderr);
-            return Err(format!("{FAILED} {}", why.lines().last().unwrap_or_default().trim()));
+            let why = why.lines().last().map(str::trim).filter(|l| !l.is_empty());
+            return Err(format!("{FAILED} {}", why.unwrap_or("git worktree add 没有成功，请检查仓库的 post-checkout 钩子")));
         }
         // 主会话在仓库的子目录里时，执行者也从同一个子目录开始。
         let inner = Path::new(cwd)
@@ -148,6 +172,40 @@ mod tests {
     }
 
     #[test]
+    fn delegation_worktree_failure_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path());
+        assert!(git::git_output(&root, &["branch", "fix/abc"]).unwrap().status.success());
+        let made = create(&root, &ask("fix")).unwrap();
+        assert_eq!(made.branch, "fix-2");
+        assert_eq!(branch(&made.cwd).as_deref(), Some("fix-2"));
+        std::fs::create_dir_all(Path::new(&root).join(".git/hooks")).unwrap();
+        let hook = Path::new(&root).join(".git/hooks/post-checkout");
+        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let error = create(&root, &ask("next")).err().unwrap();
+        assert!(error.starts_with(FAILED) && error.len() > FAILED.len() + 1, "{error}");
+        assert!(!dir.path().join("shop-next").exists());
+        let left = git::git_output(&root, &["branch", "--list", "next"]).unwrap();
+        assert!(left.stdout.is_empty());
+    }
+
+    #[test]
+    fn delegation_worktree_accepts_a_repo_name_and_lists_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        repo(dir.path());
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let by_name = Worktree { name: Some("one".into()), repo: Some("shop".into()) };
+        assert!(create(&cwd, &by_name).is_ok());
+        let wrong = Worktree { name: None, repo: Some("missing".into()) };
+        assert!(create(&cwd, &wrong).err().unwrap().contains("shop"));
+    }
+
+    #[test]
     fn delegation_worktree_starts_in_the_same_folder_and_rejects_other_repos() {
         let dir = tempfile::tempdir().unwrap();
         let root = repo(dir.path());
@@ -156,7 +214,7 @@ mod tests {
         assert!(Path::new(&made.cwd).join("a.txt").is_file(), "{}", made.cwd);
         let other = tempfile::tempdir().unwrap();
         let outside = Worktree { name: None, repo: Some(repo(other.path())) };
-        assert_eq!(create(&root, &outside).err().as_deref(), Some("delegation/worktree_repo"));
+        assert!(create(&root, &outside).err().unwrap().starts_with("delegation/worktree_repo"));
         assert!(slug(None).unwrap().starts_with("worker-"));
         assert!(slug(Some("格式")).unwrap().starts_with("worker-"));
     }

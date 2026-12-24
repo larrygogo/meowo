@@ -64,6 +64,7 @@ fn reason(e: StoreError) -> String {
                 "delegation/context_limit"
                     | "delegation/active"
                     | "delegation/duplicate"
+                    | "delegation/shared_directory"
                     | "delegation/model"
                     | "delegation/provider"
                     | "delegation/profile"
@@ -147,6 +148,11 @@ pub(crate) fn reply(
         )
     {
         return Err("delegation/wrong_session".into());
+    }
+    if d.child_id.is_none() && action.kind == DelegationKind::Stop {
+        let stopped = db.delegate_act(parent, action).map_err(reason)?;
+        changed(app, &stopped);
+        return Ok(stopped);
     }
     let child = d.child_id.ok_or("delegation/unavailable")?;
     let lane = delivery::track(child);

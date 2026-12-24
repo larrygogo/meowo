@@ -140,7 +140,7 @@ pub(crate) fn approve_write(sid: i64, id: &str, goal: &str) -> Result<bool, Stri
         request_id: format!("{}{sid}-{}", super::super::REQUEST_PREFIX, id),
         provider: meowo_agent::id::CODEX.as_str().into(),
         tool_name: "WorkspaceWrite".into(),
-        description: Some("允许执行者修改工作目录的文件".into()),
+        description: Some("允许执行者修改文件、在它的工作目录里执行命令".into()),
         input: json!({"goal":goal,"directory":session.cwd}).to_string(),
         permission_suggestions: Vec::new(),
         pre_tool_use: false,

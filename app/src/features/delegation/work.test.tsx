@@ -79,6 +79,26 @@ it("执行者自己的会话里只列它的子任务", () => {
   expect(screen.getByRole("button").textContent).toBe("1 个子任务");
 });
 
+it("停过的子任务被续上后，还能再停", async () => {
+  const live = { ...history, chatTaskStop: "all" as const };
+  const { rerender } = render(<Dock facts={facts([row("查资料")])} history={live} />);
+  fireEvent.click(screen.getByRole("button", { name: /个子任务/ }));
+  const stop = () => screen.getByRole("button", { name: "停止「查资料」" });
+  fireEvent.click(stop());
+  await act(async () => {});
+  rerender(<Dock facts={facts([row("查资料", "stop")])} history={live} />);
+  rerender(<Dock facts={facts([row("查资料")])} history={live} />);
+  fireEvent.click(stop());
+  await waitFor(() => expect(invoke.mock.calls.filter(([cmd]) => cmd === "stop_chat_task")).toHaveLength(2));
+});
+
+it("出错但会话还在的执行者，就地发消息接着做", () => {
+  render(<Dock workers={sampleTasks([sampleTask(1, { state: "failed" })])} />);
+  fireEvent.click(screen.getByRole("button", { name: /1 个执行者/ }));
+  expect(screen.getByRole("textbox", { name: "补充要求" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "重新安排" })).toBeNull();
+});
+
 const page = () => screen.queryByRole("dialog", { name: "任务" });
 
 it("手机点开整页，提问就地回答，执行者的详情逐层退回", async () => {

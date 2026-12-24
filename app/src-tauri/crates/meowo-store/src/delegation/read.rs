@@ -291,6 +291,23 @@ impl Store {
         Ok(tasks)
     }
 
+    /// 可写的执行者开始或重新开始干活前，同一目录里不能有别的正在改文件的执行者。
+    /// 放在各自的写事务里核对，两边同时开工也只有一边能成。
+    pub(super) fn check_directory(&self, task: &Delegation) -> Result<(), StoreError> {
+        let same = |cwd: &str| {
+            let plain = |s: &str| s.replace('\\', "/").trim_end_matches('/').to_lowercase();
+            plain(cwd) == plain(&task.cwd)
+        };
+        let busy = self.open_tasks(task.parent_id)?.iter().any(|d| {
+            d.task_id != task.task_id
+                && d.workspace_write
+                && !d.can_reassign
+                && !matches!(d.state, State::Submitted | State::Accepted | State::Stopped)
+                && same(&d.cwd)
+        });
+        require(!busy, "shared_directory")
+    }
+
     /// 主会话是否还有没做完的任务。交付了就算做完，执行者的会话留着供补充要求。
     pub fn delegate_active(&self, parent: i64) -> Result<bool, StoreError> {
         if !self.has_delegations()? {

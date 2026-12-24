@@ -175,3 +175,66 @@ fn a_single_task_database_gains_parallel_tasks_without_losing_anything() {
         .unwrap();
     assert_eq!(db.delegate_tasks(parent).unwrap().len(), 2);
 }
+
+/// 派一件可写的，绑到自己的会话上。
+fn writer(db: &Store, parent: i64, name: &str, cwd: &str) -> Delegation {
+    let child = session(db, name, "codex");
+    db.set_session_cwd(child, cwd, 4).unwrap();
+    let (d, permit) = db
+        .delegate_reserve_bound(parent, name, name, cwd, None, None, true, "codex", "m")
+        .unwrap();
+    db.delegate_bind(parent, &d.dispatch_id, child, &permit.unwrap()).unwrap()
+}
+
+#[test]
+fn finished_writer_waits_while_another_edits_the_same_directory() {
+    let db = Store::open_in_memory().unwrap();
+    let p = session(&db, "parent", "codex");
+    let a = writer(&db, p, "a", "/same");
+    let done = db.delegate_act(a.child_id.unwrap(), &action(&a, "done", Kind::Result)).unwrap();
+    let b = writer(&db, p, "b", "/same/");
+    for kind in [Kind::Answer, Kind::Revise] {
+        let error = db.delegate_act(p, &action(&done, "more", kind)).unwrap_err();
+        assert!(error.to_string().contains("shared_directory"), "{error}");
+    }
+    db.delegate_act(b.child_id.unwrap(), &action(&b, "b-done", Kind::Result)).unwrap();
+    let again = db.delegate_act(p, &action(&done, "more", Kind::Answer)).unwrap();
+    assert_eq!(again.state, State::Running);
+}
+
+#[test]
+fn finished_writer_in_its_own_directory_can_go_on() {
+    let db = Store::open_in_memory().unwrap();
+    let p = session(&db, "parent", "codex");
+    let a = writer(&db, p, "a", "/same-a");
+    let done = db.delegate_act(a.child_id.unwrap(), &action(&a, "done", Kind::Result)).unwrap();
+    writer(&db, p, "b", "/same");
+    assert_eq!(db.delegate_act(p, &action(&done, "more", Kind::Answer)).unwrap().state, State::Running);
+}
+
+#[test]
+fn failed_worker_continues_when_messaged() {
+    let db = Store::open_in_memory().unwrap();
+    let (p, c, d) = start(&db);
+    let failed = db.delegate_act(c, &action(&d, "broke", Kind::Failure)).unwrap();
+    assert!(failed.state == State::Failed && !failed.can_reassign);
+    assert_eq!(db.delegate_act(p, &action(&failed, "go", Kind::Answer)).unwrap().state, State::Running);
+}
+
+#[test]
+fn interrupted_launch_can_be_stopped_and_started_again() {
+    let db = Store::open_in_memory().unwrap();
+    let p = session(&db, "parent", "codex");
+    let reserve = |id: &str, prior: Option<&str>| {
+        db.delegate_reserve_bound(p, id, "goal", "/same", None, prior, false, "codex", "m").unwrap()
+    };
+    let (d, permit) = reserve("one", None);
+    let stopped = db.delegate_act(p, &action(&d, "stop", Kind::Stop)).unwrap();
+    assert!(stopped.state == State::Stopped && stopped.can_reassign);
+    assert!(!db.delegate_active(p).unwrap());
+    // 迟到的启动不能再绑上来。
+    let late = session(&db, "late", "codex");
+    assert!(db.delegate_bind(p, &d.dispatch_id, late, &permit.unwrap()).is_err());
+    let (next, permit) = reserve("two", Some(&d.dispatch_id));
+    assert!(next.generation == 2 && permit.is_some());
+}

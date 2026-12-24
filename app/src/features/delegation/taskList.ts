@@ -41,8 +41,12 @@ export function latestNews(task: Delegation): DelegationEvent | null {
 
 /** 还在进行、可以叫停的。 */
 export function canStop({ state, canReassign: replaceable }: Delegation) {
-  return state === "running" || state === "idle" || state === "waiting" || state === "paused" || state === "pausing" || (state === "failed" && !replaceable);
+  return state === "reserved" || state === "running" || state === "idle" || state === "waiting" || state === "paused" || state === "pausing" || (state === "failed" && !replaceable);
 }
+
+/** 会话还在，发消息就能接着做。做完的和出错的也算。 */
+export const canTalk = ({ state, canReassign: replaceable, model }: Delegation) => !!model &&
+  (state === "running" || state === "idle" || state === "waiting" || state === "submitted" || (state === "failed" && !replaceable));
 
 /** 可以换一个执行者重来。旧任务没有记录模型，无从重派。 */
 export const canReassign = (task: Delegation) => task.canReassign && !!task.model;

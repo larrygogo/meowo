@@ -16,6 +16,7 @@ impl Store {
         self.verify_parent(&task)?;
         self.verify_child(&task)?;
         check_context(&task.goal, Some(&task), Some(body))?;
+        self.check_directory(&task)?;
         Ok(task)
     }
 

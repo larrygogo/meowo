@@ -162,6 +162,9 @@ impl Store {
                 self.verify_child(&old)?;
             }
             check_context(goal, Some(&old), None)?;
+            if workspace_write {
+                self.check_directory(&old)?;
+            }
             self.invalidate(&old.dispatch_id)?;
             // 只有新代次才作废上一次的回执。同一派发的请求重试已在上面返回。
             self.clear_late_claims(&old.dispatch_id)?;

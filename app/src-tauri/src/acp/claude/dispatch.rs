@@ -48,7 +48,7 @@ fn approval_card(sid: i64, id: &str, goal: &str, directory: &str) -> ApprovalReq
         sid,
         &json!({
             "tool_name":"WorkspaceWrite", "tool_use_id":id,
-            "description":"允许执行者修改工作区的文件，执行命令仍会另外询问",
+            "description":"允许执行者修改文件、在它的工作目录里执行命令",
             "input":{"goal":goal,"directory":directory}
         }),
     )

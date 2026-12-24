@@ -7,9 +7,12 @@ use std::path::{Path, PathBuf};
 
 const TOOL: &str = "meowo_dispatch";
 
+/// 补进去的说明都以这句开头，好和建线程时自带的说明分开。
+const REPLACES: &str = "以下说明取代这段对话里之前所有关于派子任务的说明";
+
 fn note() -> String {
     format!(
-        "以下说明取代这段对话里之前所有关于派子任务的说明，包括 {TOOL}、meowo_reply 工具自带的说明。{ROUTING}{TOOL} 的参数是 {{\"tasks\":[{{\"goal\":\"…\",\"needsWrite\":true}}]}}，一次最多 4 件。goal 要写全目标、约束、可以改的范围和完成证据。用户点名另一家 Agent 时传 agent（claude 或 codex），同时有几件要改同一个仓库时传 worktree=true。补充要求和返工都用 meowo_reply 的 answer。派出后不影响你继续工作，交付即完成，不用结项。"
+        "{REPLACES}，包括 {TOOL}、meowo_reply 工具自带的说明。{ROUTING}{TOOL} 的参数是 {{\"tasks\":[{{\"goal\":\"…\",\"needsWrite\":true}}]}}，一次最多 4 件。goal 要写全目标、约束、可以改的范围和完成证据。用户点名另一家 Agent 时传 agent（claude 或 codex），同时有几件要改同一个仓库时传 worktree=true。补充要求和返工都用 meowo_reply 的 answer。派出后不影响你继续工作，交付即完成，不用结项。"
     )
 }
 
@@ -39,8 +42,12 @@ fn outdated(lines: impl Iterator<Item = String>, advice: &str) -> bool {
                 noted = item["replacement_history"].as_array().is_some_and(|h| h.iter().any(holds));
             }
             Some("response_item") if item["role"] == "developer" => {
-                // 第一条是建线程时的说明，压缩后 Codex 会照原样补回。
-                own.get_or_insert(holds(item));
+                // 建线程时的说明在压缩后 Codex 会照原样补回，后来补的那条不会。
+                let added = item["content"].as_array().into_iter().flatten()
+                    .any(|c| c["text"].as_str().is_some_and(|t| t.starts_with(REPLACES)));
+                if !added {
+                    own.get_or_insert(holds(item));
+                }
                 noted |= holds(item);
             }
             _ => {}
@@ -122,5 +129,10 @@ mod tests {
         assert!(note().contains(ROUTING));
         let current = json!({"type":"session_meta","payload":{"dynamic_tools":[{"name":TOOL,"description":"派出执行者。meowo_dispatch 新说明"}]}});
         assert!(!check(&[current.to_string(), message("developer", "用户自己的要求")]));
+        // 建线程时没有说明的，补过之后再压缩，仍要再补一次。
+        let compacted = json!({"type":"compacted","payload":{"replacement_history":[]}}).to_string();
+        let added = message("developer", &format!("{REPLACES}。meowo_dispatch 新说明"));
+        assert!(!check(&[meta(TOOL), added.clone()]));
+        assert!(check(&[meta(TOOL), added, compacted]));
     }
 }

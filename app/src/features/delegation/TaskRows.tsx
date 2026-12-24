@@ -8,7 +8,7 @@ import { eventText } from "./TaskEvents";
 import { TaskAge, TaskField, TaskMark } from "./TaskParts";
 import { TaskRequests } from "./TaskRequests";
 import { RECENT } from "../../views/chat/TasksPanel";
-import { canReassign, canStop, latestNews, taskName, taskNeedsYou } from "./taskList";
+import { canReassign, canStop, canTalk, latestNews, taskName, taskNeedsYou } from "./taskList";
 import type { SessionTasks } from "./useSessionTasks";
 import { useTaskActions, type TaskActions } from "./useTaskActions";
 
@@ -27,9 +27,9 @@ function TaskAct({ task, tasks, actions, onReassign }: { task: Delegation; tasks
     {news && <p className={"task-say" + (task.state === "failed" ? " is-failed" : "")}>{eventText(news, locale)}</p>}
     {task.deliveryBlocked === "delegation/profile" && <p className="delegation-blocked">{t.profileBlocked}</p>}
     {actions.error && <div role="alert" className="task-problem">{actions.error}</div>}
-    {task.state === "waiting" && (task.model
-      ? <TaskField kind="answer" actions={actions} />
-      : <p className="delegation-note">{t.legacy}</p>)}
+    {canTalk(task) && (task.state === "waiting" || task.state === "failed")
+      && <TaskField kind={task.state === "waiting" ? "answer" : "add"} actions={actions} />}
+    {!task.model && task.state === "waiting" && <p className="delegation-note">{t.legacy}</p>}
     {onReassign && canReassign(task) && <div className="task-buttons">
       <button type="button" className="btn-secondary" data-tip={t.reassignTip} onClick={() => onReassign(task)}>{t.reassign}</button>
     </div>}

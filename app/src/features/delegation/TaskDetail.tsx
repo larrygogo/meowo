@@ -10,13 +10,11 @@ import { TaskConversation } from "./TaskConversation";
 import { eventText, TaskEvents, TaskIdentity } from "./TaskEvents";
 import type { Reassign } from "./TaskRows";
 import { TaskAge, TaskField, TaskMark } from "./TaskParts";
-import { canReassign, canStop, latestNews, taskName } from "./taskList";
+import { canReassign, canStop, canTalk, latestNews, taskName } from "./taskList";
 import type { SessionTasks } from "./useSessionTasks";
 import { useTaskActions, type TaskActions } from "./useTaskActions";
 
 const WORKING: ReadonlySet<Delegation["state"]> = new Set(["running", "idle", "waiting"]);
-/** 做完了也能接着要求，会回到原来的会话里继续。 */
-const TALKABLE: ReadonlySet<Delegation["state"]> = new Set([...WORKING, "submitted"]);
 
 /** 对话下方只放此刻用得上的那一个操作，其余在「更多操作」里。 */
 function TaskFoot({ task, tasks, actions, asking, onReassign }: {
@@ -37,7 +35,7 @@ function TaskFoot({ task, tasks, actions, asking, onReassign }: {
         <Icon glyph={icRefresh} size={14} /></button></div>}
     {!model && canStop(task) && <p className="delegation-note">{t.legacy}</p>}
     {say && <p className={"task-say" + (state === "failed" ? " is-failed" : "")}>{eventText(say, locale)}</p>}
-    {model && TALKABLE.has(state) && !asking && <TaskField kind={state === "waiting" ? "answer" : "add"} actions={actions} />}
+    {canTalk(task) && !asking && <TaskField kind={state === "waiting" ? "answer" : "add"} actions={actions} />}
     {model && state === "paused" && <div className="task-buttons">
       <button type="button" className="btn-primary" {...busyProps(busy, () => void act("resume"))}>{t.resume}</button>
     </div>}

@@ -16,7 +16,7 @@ const INVALID: &str = "delegation/invalid";
 const CONFLICT: &str = "delegation/conflict";
 const AMBIGUOUS: &str = "delegation/ambiguous";
 const UNKNOWN: &str = "delegation/unknown_task";
-const SHARED: &str = "delegation/worktree 同时进行的几件都要改同一个目录，会互相覆盖，这次没有派出。请给要改文件的任务传 worktree=true，由 Meowo 为每件新建独立的 worktree 和分支。只运行命令、不改文件的，或用户要求在当前目录改的，在 goal 里写明不用 worktree 和原因。";
+const SHARED: &str = "delegation/worktree 同时进行的几件都要改同一个目录，会互相覆盖，这次没有派出。请给要改文件的任务传 worktree=true，由 Meowo 为每件新建独立的 worktree 和分支。只运行命令、不改文件的，或用户要求在当前目录改的，明确传 worktree=false。";
 
 /// 什么时候派执行者。两家的主会话看到同一份，写在工具说明里，不占系统提示。
 /// 自带的子任务和执行者都能并行，不写清分工，模型会两套混着用（2026-12-24 用户反馈）。
@@ -191,7 +191,7 @@ pub(crate) fn tools() -> Value {
                 "agent":{"enum":agents().collect::<Vec<_>>(),"description":"用哪家 Agent。用户点名时才填，不填和你相同。"},
                 "model":{"type":"string","description":"用户点名模型时才填。"},
                 "needsWrite":{"type":"boolean","description":"要改文件、执行命令或运行测试时传 true，不传则只能查看。"},
-                "worktree":{"type":"boolean","description":"传 true 时，Meowo 新建独立的 worktree 和分支给它用。用户要求，或同时有几件要改同一个仓库时使用。"},
+                "worktree":{"type":"boolean","description":"传 true 时，Meowo 从当前提交新建独立的 worktree 和分支给它用，没提交的改动不会带过去。用户要求，或同时有几件要改同一个仓库时使用。"},
                 "name":{"type":"string","description":"worktree 和分支的短名，只用小写字母、数字和连字符。"},
                 "repo":{"type":"string","description":"工作区里有多个仓库时，写明在哪个仓库建 worktree。"}},
                 "required":["goal"],"additionalProperties":false}}},"required":["tasks"],"additionalProperties":false}},
@@ -216,7 +216,8 @@ struct Task<'a> {
     write: bool,
     agent: Option<&'a str>,
     model: Option<&'a str>,
-    worktree: bool,
+    /// 没写和明确写了不用要分开。后者是主会话决定留在当前目录。
+    worktree: Option<bool>,
     name: Option<&'a str>,
     repo: Option<&'a str>,
 }
@@ -282,7 +283,10 @@ fn task(item: &Value) -> Option<Task<'_>> {
         write: flag(item, "needsWrite")?,
         agent,
         model: word(item, "model")?,
-        worktree: flag(item, "worktree")?,
+        worktree: match item.get("worktree") {
+            Some(v) => Some(v.as_bool()?),
+            None => None,
+        },
         name: word(item, "name")?,
         repo: word(item, "repo")?,
     })
@@ -453,21 +457,26 @@ pub(crate) fn check_dispatch(sid: i64, args: &Value) -> Result<(), String> {
 
 /// 有两件以上能改文件的任务会落在同一个目录里。只核对有没有交代，不替它决定：不改文件的说明不用即可。
 fn shares_directory(tasks: &[Task], open: &[Delegation], cwd: &str) -> bool {
-    let writing = tasks.iter().filter(|t| t.write && !t.worktree).count()
+    let here = |t: &&Task| t.write && t.worktree != Some(true);
+    let writing = tasks.iter().filter(here).count()
         + open
             .iter()
-            .filter(|d| d.workspace_write && d.cwd == cwd && super::identity::active(d))
+            .filter(|d| d.workspace_write && meowo_git::git::same_path(&d.cwd, cwd) && super::identity::active(d))
             .count();
-    writing > 1
-        && tasks
-            .iter()
-            .any(|t| t.write && !t.worktree && !t.goal.to_lowercase().contains("worktree"))
+    writing > 1 && tasks.iter().any(|t| t.write && t.worktree.is_none())
 }
 
 /// 一批任务合用一张审批卡，逐件写明能不能改文件。用户只看到需要写入的那几件会误以为只派了这些。
 fn card_text(tasks: &[Task]) -> String {
+    // 换了 Agent 或另建目录时要写出来，用户批准的是这一件怎么做。
+    let place = |t: &Task| {
+        let agent = t.agent.and_then(meowo_agent::registry::by_id).map(|a| format!("由 {} 执行", a.display_name()));
+        let tree = (t.worktree == Some(true)).then(|| "在新建的 worktree 里".to_string());
+        agent.into_iter().chain(tree).collect::<Vec<_>>().join("，")
+    };
     if let [only] = tasks {
-        return only.goal.into();
+        let place = place(only);
+        return if place.is_empty() { only.goal.into() } else { format!("（{place}）{}", only.goal) };
     }
     let total = tasks.len();
     let rows: Vec<_> = tasks
@@ -475,6 +484,8 @@ fn card_text(tasks: &[Task]) -> String {
         .enumerate()
         .map(|(i, t)| {
             let access = if t.write { "可以修改文件" } else { "只能查看" };
+            let place = place(t);
+            let access = if place.is_empty() { access.into() } else { format!("{access}，{place}") };
             format!("{}/{total}（{access}）{}", i + 1, t.goal)
         })
         .collect();
@@ -542,6 +553,21 @@ fn inherit_write(provider: &str, reported: &[(String, String)], selected: &Choic
             .is_none_or(|v| v == inherited || allowed.contains(&v.as_str()))
 }
 
+/// 主会话此刻只读或在计划模式。
+fn read_only(reported: &[(String, String)], selected: &Choices) -> bool {
+    blocked(selected)
+        || reported.iter().any(|(k, v)| {
+            matches!(
+                (k.as_str(), v.as_str()),
+                ("approval", "readOnly") | ("permission", "plan" | "dontAsk")
+            )
+        })
+}
+
+fn reported(sid: i64) -> Vec<(String, String)> {
+    crate::acp::adapter::of(sid).map(|a| a.reported_modes(sid)).unwrap_or_default()
+}
+
 pub(crate) struct Call<'a> {
     pub(crate) sid: i64,
     pub(crate) native: &'a str,
@@ -562,21 +588,12 @@ fn write_grant(
         return Ok(false);
     }
     let host = crate::acp::delegator::for_provider(&scope.provider).ok_or("delegation/unsupported")?;
-    let reported = crate::acp::adapter::of(call.sid)
-        .map(|a| a.reported_modes(call.sid))
-        .unwrap_or_default();
+    let reported = reported(call.sid);
     let selected = selections(&store()?, call.sid)?;
     if !fresh && inherit_write(&scope.provider, &reported, &selected) {
         return Ok(true);
     }
-    let hard_limit = blocked(&selected)
-        || reported.iter().any(|(k, v)| {
-            matches!(
-                (k.as_str(), v.as_str()),
-                ("approval", "readOnly") | ("permission", "plan" | "dontAsk")
-            )
-        });
-    if hard_limit || reported.is_empty() {
+    if read_only(&reported, &selected) || reported.is_empty() {
         return Err("delegation/readonly".into());
     }
     if !host.approve_write(call.sid, call.id, goal)? {
@@ -623,6 +640,8 @@ pub(crate) fn execute(
             });
             let write = orders.iter().any(|o| o.write);
             let granted = write_grant(scope, &call, &card_text(&orders), write, fresh)?;
+            // 等批准时，别的执行者可能已经在这个目录里开工。
+            check_dispatch(call.sid, call.args)?;
             let goals: Vec<_> = orders.iter().map(|o| o.goal).collect();
             let batch: Vec<_> = orders
                 .iter()
@@ -632,7 +651,7 @@ pub(crate) fn execute(
                     placement: Placement::New {
                         agent: o.agent.map(Into::into),
                         model: o.model.map(Into::into),
-                        worktree: o.worktree.then(|| Worktree {
+                        worktree: (o.worktree == Some(true)).then(|| Worktree {
                             name: o.name.map(Into::into),
                             repo: o.repo.map(Into::into),
                         }),
@@ -641,7 +660,13 @@ pub(crate) fn execute(
                 .collect();
             let results = super::dispatch::dispatch(app, call.sid, call.id, &batch)?;
             let open = db.delegate_tasks(call.sid).map_err(reason)?;
-            let value = outcome(&goals, &results, &open)?;
+            let mut value = outcome(&goals, &results, &open)?;
+            for (row, order) in value["tasks"].as_array_mut().into_iter().flatten().zip(&orders) {
+                if let Some(cwd) = row["directory"].as_str().filter(|_| order.worktree == Some(true)) {
+                    row["branch"] = super::workspace::branch(cwd).into();
+                    row["note"] = "从当前提交新建，没提交的改动不在里面".into();
+                }
+            }
             return Ok((value, results.iter().flatten().collect()));
         }
         Operation::Reassign(number) => {
@@ -669,6 +694,11 @@ pub(crate) fn execute(
                 super::upgrade::after_approval(app, task, call.id, body)?
             } else {
                 let kind = control.kind(task.state);
+                // 用户把主会话切到只读，就不该再由它推动别人改文件。暂停和停止不受限。
+                let pushes = !matches!(kind, DelegationKind::Pause | DelegationKind::Stop);
+                if pushes && task.workspace_write && read_only(&reported(call.sid), &selections(&db, call.sid)?) {
+                    return Err("delegation/readonly".into());
+                }
                 let action = DelegationAction {
                     id: call.id.into(),
                     dispatch_id: rev.dispatch.clone(),
@@ -807,6 +837,11 @@ mod tests {
         let card = card_text(&orders);
         assert!(card.contains("1/2（可以修改文件）改日期") && card.contains("2/2（只能查看）查资料"));
         assert_eq!(card_text(&orders[..1]), "改日期");
+        let args = json!({"tasks":[{"goal":"改日期","needsWrite":true,"agent":"codex","worktree":true}]});
+        let Some(Operation::Dispatch(orders)) = parse("dispatch", &args) else {
+            panic!("没有识别出任务");
+        };
+        assert_eq!(card_text(&orders), "（由 Codex 执行，在新建的 worktree 里）改日期");
 
         let db = Store::open_in_memory().unwrap();
         let open = tasks(&db, &["改日期"]);
@@ -822,14 +857,17 @@ mod tests {
     #[test]
     fn delegation_parallel_writers_must_say_where_they_work() {
         let db = Store::open_in_memory().unwrap();
-        let task = |goal, write, worktree| Task {
-            goal, write, worktree, agent: None, model: None, name: None, repo: None,
+        let task = |goal, write, worktree: bool| Task {
+            goal, write, worktree: worktree.then_some(true), agent: None, model: None, name: None, repo: None,
         };
         let shared = |tasks: &[Task], open: &[Delegation]| shares_directory(tasks, open, "/t");
         let plain = [task("改 a", true, false), task("改 b", true, false)];
         assert!(shared(&plain, &[]));
         assert!(!shared(&[task("改 a", true, true), task("改 b", true, false)], &[]));
-        assert!(!shared(&[task("不用 Worktree，只跑测试", true, false), task("改 b", true, true)], &[]));
+        // 目标里提到 worktree 不算交代，要明确传 false。
+        assert!(shared(&[task("修 worktree 清理", true, false), task("改 b", true, false)], &[]));
+        let stay = || Task { worktree: Some(false), ..task("只跑测试", true, false) };
+        assert!(!shared(&[stay(), stay()], &[]));
         // 单独一件，或其余只能查看，在当前目录改即可。
         assert!(!shared(&plain[..1], &[]));
         assert!(!shared(&[task("改 a", true, false), task("查看 b", false, false)], &[]));
@@ -851,6 +889,16 @@ mod tests {
             assert!(text.contains(rule), "{rule}");
         }
         assert!(!tools().to_string().contains("complete"));
+    }
+
+    #[test]
+    fn delegation_read_only_session_cannot_push_a_writer() {
+        let of = |k: &str, v: &str| vec![(k.to_string(), v.to_string())];
+        let none = Choices::new();
+        assert!(read_only(&of("permission", "plan"), &none));
+        assert!(read_only(&of("approval", "readOnly"), &none));
+        assert!(!read_only(&of("permission", "default"), &none) && !read_only(&[], &none));
+        assert!(read_only(&[], &of("approval", "readOnly").into_iter().collect()));
     }
 
     #[test]

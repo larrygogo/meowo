@@ -44,16 +44,54 @@ pub(crate) fn dispatch(
         return Err("delegation/unsupported".into());
     }
     let host = crate::acp::delegator::of(parent).ok_or("delegation/unsupported")?;
-    let lane = delivery::track(parent);
-    let gate = lane.gate.lock().map_err(|_| "delegation/locked")?;
     let db = store()?;
+    let made = prepare(&db, parent, orders)?;
+    let discard = || made.iter().flatten().flatten().for_each(workspace::Made::discard);
+    let lane = delivery::track(parent);
+    let reserved = lane
+        .gate
+        .lock()
+        .map_err(|_| "delegation/locked".to_string())
+        .and_then(|_gate| reserve_all(&db, host, parent, call, orders, &made))
+        .inspect_err(|_| discard())?;
+    // 预留已落库，主会话的下一句不用等执行者启动。
+    Ok(launch_all(reserved, |task, permit| {
+        spawn_reserved(app, &store()?, task, permit)
+    }))
+}
+
+type Prepared = Option<Result<workspace::Made, String>>;
+
+/// 建 worktree 要跑几秒 git，放在占住主会话之前，用户这时仍能发消息。
+fn prepare(db: &Store, parent: i64, orders: &[Order]) -> Result<Vec<Prepared>, String> {
+    let cwd = db.session_header(parent).map_err(reason)?.cwd.unwrap_or_default();
+    let open = db.delegate_tasks(parent).map_err(reason)?;
+    let create = |order: &Order| {
+        let Placement::New { worktree: Some(wanted), .. } = &order.placement else { return None };
+        // 同一件事已经在做时不必建了再删。登记时还会在事务里再核对一次。
+        if open.iter().any(|d| d.goal == order.goal && identity::active(d)) {
+            return Some(Err("delegation/duplicate".into()));
+        }
+        Some(workspace::create(&cwd, wanted))
+    };
+    Ok(orders.iter().map(create).collect())
+}
+
+fn reserve_all(
+    db: &Store,
+    host: &dyn crate::acp::delegator::Delegator,
+    parent: i64,
+    call: &str,
+    orders: &[Order],
+    made: &[Prepared],
+) -> Result<Vec<Reserved>, String> {
     let header = db.session_header(parent).map_err(reason)?;
     if header.cc_session_id.trim().is_empty()
         || !delegation_capabilities(header.provider.clone()).delegate
     {
         return Err("delegation/unsupported".into());
     }
-    if own_task(&db, parent)?.is_some() {
+    if own_task(db, parent)?.is_some() {
         return Err("delegation/locked".into());
     }
     let cwd = header
@@ -61,21 +99,19 @@ pub(crate) fn dispatch(
         .as_deref()
         .filter(|s| std::path::Path::new(s).is_dir())
         .ok_or("delegation/unavailable")?;
-    coordinator::check_write(&db, parent, orders.iter().any(|o| o.write), header.profile.as_deref())?;
+    coordinator::check_write(db, parent, orders.iter().any(|o| o.write), header.profile.as_deref())?;
     // 申请写入时可能等用户很久，临近占位再核验一次本轮没有被取消。
     if !host.may_dispatch(parent, call) {
         return Err("delegation/locked".into());
     }
-    let reserved: Vec<_> = orders
+    Ok(orders
         .iter()
+        .zip(made)
         .enumerate()
-        .map(|(index, order)| reserve(&db, parent, &header, cwd, &request_id(call, index), order))
-        .collect();
-    // 预留已落库，主会话的下一句不用等执行者启动。
-    drop(gate);
-    Ok(launch_all(reserved, |task, permit| {
-        spawn_reserved(app, &store()?, task, permit)
-    }))
+        .map(|(index, (order, made))| {
+            reserve(db, parent, &header, cwd, &request_id(call, index), order, made)
+        })
+        .collect())
 }
 
 type Reserved = Result<(Delegation, Option<LaunchPermit>), String>;
@@ -87,8 +123,9 @@ fn reserve(
     cwd: &str,
     request: &str,
     order: &Order,
+    made: &Prepared,
 ) -> Reserved {
-    let (agent, model, worktree) = match &order.placement {
+    let (agent, model) = match &order.placement {
         Placement::Retry(prior) => {
             let old = db.delegate_dispatch(prior).map_err(reason)?;
             identity::validate(&old)?;
@@ -101,26 +138,26 @@ fn reserve(
                 )
                 .map_err(reason);
         }
-        Placement::New { agent, model, worktree } => (agent, model, worktree),
+        Placement::New { agent, model, .. } => (agent, model),
     };
-    let (provider, profile, model) =
-        identity::placement(db, parent, header, agent.as_deref(), model.as_deref())?;
-    let bind = |cwd: &str| {
-        db.delegate_reserve_bound(
-            parent, request, &order.goal, cwd, profile.as_deref(), None, order.write, &provider, &model,
-        )
-        .map_err(reason)
+    let made = match made {
+        Some(Err(error)) => return Err(error.clone()),
+        Some(Ok(made)) => Some(made),
+        None => None,
     };
-    let Some(wanted) = worktree else {
-        return bind(cwd);
-    };
-    // 同一件事已经在做时不必建了再删。登记时还会在事务里再核对一次。
-    let open = db.delegate_tasks(parent).map_err(reason)?;
-    if open.iter().any(|d| d.goal == order.goal && identity::active(d)) {
-        return Err("delegation/duplicate".into());
-    }
-    let made = workspace::create(cwd, wanted)?;
-    bind(&made.cwd).inspect_err(|_| made.discard())
+    let cwd = made.map_or(cwd, |made| made.cwd.as_str());
+    identity::placement(db, parent, header, agent.as_deref(), model.as_deref())
+        .and_then(|(provider, profile, model)| {
+            db.delegate_reserve_bound(
+                parent, request, &order.goal, cwd, profile.as_deref(), None, order.write, &provider, &model,
+            )
+            .map_err(reason)
+        })
+        .inspect_err(|_| {
+            if let Some(made) = made {
+                made.discard();
+            }
+        })
 }
 
 pub(super) fn launch_all(

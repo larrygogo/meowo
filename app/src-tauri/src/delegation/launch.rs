@@ -166,7 +166,7 @@ pub(crate) fn before_reopen(
     if !(matches!(
         d.state,
         State::Running | State::Waiting | State::Idle | State::Submitted
-    ) || (intent.is_some() && d.state == State::Paused))
+    ) || (intent.is_some() && matches!(d.state, State::Paused | State::Failed)))
     {
         return Err("delegation/locked".into());
     }
