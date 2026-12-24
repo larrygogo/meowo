@@ -11,13 +11,12 @@ import { SessionAliveContext, turnActivityOf } from "../../views/chat/toolState"
 import { useStickToBottom } from "../../views/chat/useStickToBottom";
 import { JournalTranscript } from "../../views/chatsession/JournalTranscript";
 import { journalHasOutput, journalLiveTool, journalTurnStartedAt, journalUnseenKind } from "../../views/chatsession/journalFacts";
-import { RequestDock, type RequestDockState } from "../../views/chatsession/RequestDock";
 import { useJournal } from "../../views/chatsession/useJournal";
 import { useEarlierSentinel } from "../timeline/useEarlierSentinel";
+import { TaskRequests } from "./TaskRequests";
 
 const NO_ITEMS: JournalItem[] = [];
 const rowId = (item: JournalItem) => item.id;
-const NO_INPUT = { current: null };
 
 /** 子会话的状态。内容走日志推送，这里只补连接状态和漏掉的游标。 */
 function useChildHistory(sessionId: number) {
@@ -57,7 +56,7 @@ function useChildHistory(sessionId: number) {
  */
 export function TaskConversation({ sessionId, owner, visible, onRequest }: {
   sessionId: number;
-  /** 审批卡上写明属于哪个子任务。 */
+  /** 读屏念审批卡时说明属于哪件子任务。 */
   owner: string;
   /** 看记录时只藏时间线，审批卡照常露出。 */
   visible: boolean;
@@ -71,12 +70,6 @@ export function TaskConversation({ sessionId, owner, visible, onRequest }: {
   const ready = history !== null && (journal.ready || !history.journal);
   const tone = historyTurnTone(history);
   const running = tone === "running" || journal.turnRunning;
-  const [error, setError] = useState("");
-  const [card, setCard] = useState<RequestDockState>({ approval: false, question: false });
-  const shown = card.approval || card.question;
-  const onRequestRef = useRef(onRequest);
-  onRequestRef.current = onRequest;
-  useEffect(() => { onRequestRef.current(shown); }, [shown]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const view = useMemo(() => ({ items: entries, idOf: rowId, kind: journalUnseenKind }), [entries]);
@@ -132,11 +125,7 @@ export function TaskConversation({ sessionId, owner, visible, onRequest }: {
         {ready && running && <RunningBar store={status} turnStartedAt={journalTurnStartedAt(entries)} override={null}
           fallbackVerb={journalHasOutput(entries) ? t.chat.working : t.chat.requesting} activity={activity} />}
       </div>
-      <div className="task-requests">
-        <RequestDock sessionId={sessionId} owner={owner} journal={journal.list} returnFocusTo={NO_INPUT} active dirs={dirs}
-          onError={setError} onState={(next) => { setCard(next); if (next.approval || next.question) setError(""); }} />
-        {error && <div className="chat-send-error" role="alert">{error}</div>}
-      </div>
+      <TaskRequests sessionId={sessionId} owner={owner} journal={journal.list} dirs={dirs} onShown={onRequest} />
     </ChatCwdContext.Provider>
     </ChatSessionContext.Provider>
   );

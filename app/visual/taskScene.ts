@@ -1,5 +1,5 @@
 // 子任务场景（tasks）：主会话同时派出几件任务，右侧面板看列表、对话、审批和记录。
-// ?tasks=busy（默认，含提问和审批）| calm（都在跑）| none（没有子任务）；?open=0 不展开面板。
+// ?tasks=busy（默认，含提问和审批）| calm（都在跑）| states（出错、待验收、暂停、停止）| none（没有子任务）；?open=0 不展开面板。
 import type { ChatHistory } from "../src/api";
 import type { Delegation } from "../src/generated/contracts/Delegation";
 import type { DelegationEvent } from "../src/generated/contracts/DelegationEvent";
@@ -55,6 +55,10 @@ export function taskSceneMock(lang: Lang, q: URLSearchParams, chat: (cmd: string
   });
   const all = mode === "none" ? [] : mode === "calm"
     ? [task(1, "running", "progress"), task(2, "running", "progress"), task(3, "running", "progress")]
+    : mode === "states" ? [
+      { ...task(1, "failed", "failure"), canReassign: true, events: [event(1, "failure", "delegation/resume_failed")] },
+      task(2, "submitted", "result"), task(3, "paused", "progress"), task(4, "stopped", "progress"),
+    ]
     : [task(1, "running", "progress"), task(2, "waiting", "question"), task(3, "running", "progress"), task(4, "accepted", "result")];
   const waiting = mode === "busy" ? [103] : [];
   const command = "bun install --frozen-lockfile=false";
@@ -80,8 +84,8 @@ export function taskSceneMock(lang: Lang, q: URLSearchParams, chat: (cmd: string
       case "agent_chat_ui": return chatUi("claude");
       case "list_agents":
       case "list_all_agents": return descriptors(["claude"]);
-      case "delegation_get": return [...all].reverse().find((item) => item.state !== "accepted") ?? null;
-      case "delegation_tasks": return all.filter((item) => item.state !== "accepted");
+      case "delegation_get": return [...all].reverse().find((item) => item.state !== "accepted" && item.state !== "stopped") ?? null;
+      case "delegation_tasks": return all.filter((item) => item.state !== "accepted" && item.state !== "stopped");
       case "delegation_history": return [...all].reverse();
       case "awaiting_interaction_sessions": return waiting;
       case "pending_interaction": return waiting.includes(sid) ? { question: null, approval: {

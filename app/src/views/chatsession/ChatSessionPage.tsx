@@ -23,6 +23,7 @@ import { chatHostCommand, chatSlashRows, matchEffort, type ChatHostCommand, type
 import { cardLockHint, composerCardLock } from "../chat/composerCardLock";
 import { DockWork, type LeadTabLink } from "../chat/DockWork";
 import { DelegationDock, type TasksLink } from "../../features/delegation/DelegationDock";
+import { TasksPhone } from "../../features/delegation/TasksPhone";
 import type { SessionTasks } from "../../features/delegation/useSessionTasks";
 import type { LeadTaskState } from "../chat/LeadPanel";
 import { QueuedPrompts, queueAttachments } from "../chat/QueuedPrompts";
@@ -95,6 +96,8 @@ type Props = {
   leadTab: LeadTabLink | null;
   tasks: SessionTasks | null;
   tasksLink: TasksLink;
+  /** 把一句话写进输入框，由用户自己发。 */
+  onInsertPrompt: (text: string) => void;
   /** 目录已删：只读回看，输入区换成说明。 */
   dirGone: ReactNode | null;
   /** 已被接替：只读，给去链尾的出口。 */
@@ -606,7 +609,9 @@ export function ChatSessionPage(props: Props) {
         />
       </div>
       <div className="chat-dock">
-        {active && !remoteUi() && <DelegationDock tasks={props.tasks} link={props.tasksLink} coordinator={!!history?.coordinator} />}
+        {active && (remoteUi()
+          ? <TasksPhone key={sessionId} tasks={props.tasks} onInsertPrompt={props.onInsertPrompt} />
+          : <DelegationDock tasks={props.tasks} link={props.tasksLink} coordinator={!!history?.coordinator} />)}
         <DockWork sessionId={sessionId} cwd={cwd} ccSessionId={history ? history.ccSessionId ?? null : undefined} lead={props.lead} leadTab={props.leadTab}
           facts={dockFacts} history={history} loading={!ready} returnFocusTo={draft.inputRef}
           live={dockLive} />

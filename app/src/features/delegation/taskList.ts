@@ -38,3 +38,6 @@ export function groupTasks(tasks: readonly Delegation[], awaiting: ReadonlySet<n
 export function latestNews(task: Delegation): DelegationEvent | null {
   return [...task.events].reverse().find((event) => event.kind !== "request" && !!event.body) ?? null;
 }
+
+/** 可以换一个执行者重来。旧任务没有记录模型，无从重派。 */
+export const canReassign = (task: Delegation) => task.canReassign && !!task.model;

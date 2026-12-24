@@ -525,6 +525,12 @@ bridged_args!(UndoChatTurnArgs {
     turn_id: Option<String>
 });
 
+bridged_args!(DelegationActArgs {
+    #[cfg_attr(test, ts(type = "number"))]
+    session_id: i64,
+    action: crate::delegation::DelegationAction
+});
+
 bridged_args!(StopAcpSessionArgs {
     #[cfg_attr(test, ts(type = "number"))]
     session_id: i64,

@@ -6,6 +6,8 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 vi.mock("../platform", () => ({ isMac: () => false }));
+const remote = vi.hoisted(() => ({ on: false }));
+vi.mock("../remoteMode", async (orig) => ({ ...(await orig<typeof import("../remoteMode")>()), remoteUi: () => remote.on }));
 
 import { ChatSidebar } from "./ChatSidebar";
 import type { LiveSession } from "../api";
@@ -24,6 +26,7 @@ function session(id: number, title: string): LiveSession {
 
 afterEach(cleanup);
 beforeEach(() => {
+  remote.on = false;
   invoke.mockReset();
   localStorage.clear();
   invoke.mockImplementation((command: string) => {
@@ -50,6 +53,12 @@ describe("ChatSidebar parent-child hierarchy", () => {
     expect(invoke.mock.calls.filter(([command]) => command === "delegation_session_links")).toHaveLength(1);
     expect(invoke.mock.calls.some(([command]) => command === "delegation_get")).toBe(false);
     fireEvent.click(child!);
+  });
+
+  it("手机的会话列表同样把子会话收在主会话下", async () => {
+    remote.on = true;
+    render(<ChatSidebar activeId={11} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
+    await waitFor(() => expect(document.querySelector(".chat-sidebar-child-list")?.textContent).toContain("子会话"));
   });
 
   it("keeps an orphan child as a directly reachable session row", async () => {

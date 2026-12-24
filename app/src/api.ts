@@ -121,6 +121,7 @@ import type { PrMonitorSetArgs } from "./generated/contracts/bridge/PrMonitorSet
 import type { PrMonitorWakeArgs } from "./generated/contracts/bridge/PrMonitorWakeArgs";
 import type { SearchChatTranscriptsArgs } from "./generated/contracts/bridge/SearchChatTranscriptsArgs";
 import type { SendBackgroundPromptArgs } from "./generated/contracts/bridge/SendBackgroundPromptArgs";
+import type { DelegationActArgs } from "./generated/contracts/bridge/DelegationActArgs";
 import type { SessionArg } from "./generated/contracts/bridge/SessionArg";
 import type { SendAcpPromptArgs } from "./generated/contracts/bridge/SendAcpPromptArgs";
 import type { UndoChatTurnArgs } from "./generated/contracts/bridge/UndoChatTurnArgs";
@@ -339,20 +340,20 @@ export type { LiveSessionCounts };
 export type ChatItem = GeneratedChatItem;
 export type ChatHistory = ChatHistoryDto;
 
-// 仅桌面可调用：宿主按真实会话检查目录、账号和操作权限。手机桥不暴露委派命令。
+// 桌面和手机都能调用：宿主按真实会话检查目录、账号和操作权限。
 /** 主会话还没验收的全部子任务，按编号排列。执行者的会话只返回它自己那件。 */
 export function delegationTasks(sessionId: number): Promise<Delegation[]> {
-  return invoke("delegation_tasks", { sessionId });
+  return invoke("delegation_tasks", { sessionId } satisfies SessionArg);
 }
 export function delegationHistory(sessionId: number): Promise<Delegation[]> {
-  return invoke("delegation_history", { sessionId });
+  return invoke("delegation_history", { sessionId } satisfies SessionArg);
 }
 /** 侧栏层级索引。归属由 store 的 child marker 判定，孤立子会话也会返回。 */
 export function delegationSessionLinks(): Promise<DelegationSessionLink[]> {
   return invoke("delegation_session_links");
 }
 export function actOnDelegation(sessionId: number, action: DelegationAction): Promise<Delegation> {
-  return invoke("delegation_act", { sessionId, action });
+  return invoke("delegation_act", { sessionId, action } satisfies DelegationActArgs);
 }
 /** 一次委派可能派出多个子任务（kimi 的 AgentSwarm），故按分支返回。 */
 export type SubagentRun = GeneratedSubagentRun;

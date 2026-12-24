@@ -99,8 +99,10 @@ function useKeyContentInView(copyRef: RefObject<HTMLDivElement | null>) {
 /// 已有「仅收起」（卸卡留折叠条）的屏幕识别卡不用它，免得一张卡上两个意思相近的收起。
 export type ApprovalFold = { folded: boolean; onFold: () => void; onUnfold: () => void };
 
-export function ApprovalCard({ title, badge, className, children, sideActions, actions, returnFocusTo, fold }: {
+export function ApprovalCard({ title, label = title, badge, className, children, sideActions, actions, returnFocusTo, fold }: {
   title: string;
+  /** 读屏念的名字，要比标题多说一句时才给。 */
+  label?: string;
   badge?: string;
   className?: string;
   /// 卡片正文(工具名/描述/命令原文/选项列表…),渲染进 .chat-approval-copy。
@@ -148,7 +150,7 @@ export function ApprovalCard({ title, badge, className, children, sideActions, a
   };
   // 出现即播报标题（polite，不动焦点）：卡片不获焦时 alertdialog 读屏不会主动念，见 cardAnnouncer。
   // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在出现那一刻播一次，标题后续变化（倒计时等）不重播
-  useEffect(() => { announceCard(title); }, []);
+  useEffect(() => { announceCard(label); }, []);
   // 焦点归还用 layout cleanup:被动 effect 的 cleanup 在 DOM 移除后才跑,那时
   // contains(activeElement) 已失效(焦点先掉回 body);layout cleanup 在移除前执行,
   // 还能认出「焦点在卡内」。归还本身推迟到宏任务:同一帧挂载的新卡会先接管焦点
@@ -174,7 +176,7 @@ export function ApprovalCard({ title, badge, className, children, sideActions, a
     fold?.onFold();
   };
   return (
-    <section ref={ref} className={"chat-approval" + (className ? ` ${className}` : "") + (folded ? " is-folded" : "")} role="alertdialog" aria-modal="false" aria-label={title} onFocus={onFocus}>
+    <section ref={ref} className={"chat-approval" + (className ? ` ${className}` : "") + (folded ? " is-folded" : "")} role="alertdialog" aria-modal="false" aria-label={label} onFocus={onFocus}>
       {folded && (
         <button type="button" className="chat-approval-unfold" aria-expanded={false} onClick={fold?.onUnfold}>
           <strong>{title}</strong>
