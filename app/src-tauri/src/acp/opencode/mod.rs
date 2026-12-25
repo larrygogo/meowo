@@ -336,7 +336,7 @@ pub(crate) fn start(
         launched.kill();
         return Err("OpenCode 建会话没有返回会话 id".into());
     };
-    let sid = match crate::acp::session::claim_row("opencode", cwd, &oc_id, launched.pid, env, adopt) {
+    let sid = match crate::acp::session::claim_row("opencode", cwd, &oc_id, launched.pid, env, adopt, None) {
         Ok(sid) => sid,
         Err(e) => {
             launched.kill();

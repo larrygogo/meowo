@@ -353,7 +353,7 @@ pub(crate) fn start(
         launched.kill();
         return Err("Kimi 建会话没有返回会话 id".into());
     };
-    let sid = match crate::acp::session::claim_row("kimi", cwd, &kap_id, launched.pid, env, adopt) {
+    let sid = match crate::acp::session::claim_row("kimi", cwd, &kap_id, launched.pid, env, adopt, None) {
         Ok(sid) => sid,
         Err(e) => {
             launched.kill();

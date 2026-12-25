@@ -821,7 +821,7 @@ pub(crate) async fn list_relay_models(
     };
     cap.validate(config, installation.variant_tag)?;
     let request = cap.model_request(config);
-    let url = profile_models_url(&base_url, request.base_omits_v1)?;
+    let url = profile_models_url(&base_url, request.base_omits_v1, config.protocol)?;
     let key = secret(id).ok_or_else(|| "请先保存中转密钥".to_string())?;
     fetch_models(id, request, url, key).await.map(model_ids)
 }
@@ -867,17 +867,30 @@ pub(crate) async fn list_profile_api_model_catalog(
     let rule = ProfileApi { base_url: sanitize_relay_field(&base_url), auth, protocol: protocol.unwrap_or_default(), ..Default::default() }.as_rule();
     let config = relay_config_for(&rule, cap);
     let request = cap.model_request(config);
-    let url = profile_models_url(&rule.base_url, request.base_omits_v1)?;
+    let url = profile_models_url(&rule.base_url, request.base_omits_v1, config.protocol)?;
     fetch_models(agent, request, url, key).await
 }
 
 /// Anthropic 系的地址不带 `/v1`（Claude Code 自己会拼 `/v1/messages`），模型列表在 `/v1/models`。
-fn profile_models_url(base_url: &str, omits_v1: bool) -> Result<String, String> {
+fn profile_models_url(base_url: &str, omits_v1: bool, protocol: &str) -> Result<String, String> {
     let base = base_url.trim().trim_end_matches('/');
-    if omits_v1 && !base.ends_with("/v1") && !base.ends_with("/models") {
-        return models_url(&format!("{base}/v1"));
+    if !omits_v1 || base.ends_with("/models") {
+        return models_url(base);
     }
-    models_url(base)
+    if protocol != "genai" {
+        return if base.ends_with("/v1") {
+            models_url(base)
+        } else {
+            models_url(&format!("{base}/v1"))
+        };
+    }
+    // 尊重地址里已有的版本段。根地址沿用旧行为补 `/v1`，需要 Gemini 原生
+    // `/v1beta/models` 的中转应在 profile 地址中填写 `/v1beta`，避免把某个中转的
+    // 版本约定强加给所有 GenAI 中转。
+    if ["/v1beta", "/v1internal", "/v1"].iter().any(|suffix| base.ends_with(suffix)) {
+        return models_url(base);
+    }
+    models_url(&format!("{base}/v1"))
 }
 
 async fn fetch_models(
@@ -968,12 +981,14 @@ fn profile_relay_models(agent: &str, profile: &str, api: &ProfileApi) -> Option<
         }
     }
     let rule = api.as_rule();
-    let request = cap.model_request(relay_config_for(&rule, cap));
-    // 这里决定的是地址是否需要补 `/v1`，与是否附带 Anthropic 请求头是两件事。
-    // Antigravity 的 OpenAI 网关不带 `anthropic_version`，但同样约定中转地址省略 `/v1`。
-    // 误用前者会把模型清单请求发到 `/models`，拿不到 `gemini-…-high` 等档位变体，
+    // 这里决定的是地址是否需要补协议版本段，与是否附带 Anthropic 请求头是两件事。
+    // Antigravity 的 Gemini 原生接口常用 `/v1beta/models`，但其他 GenAI 中转可能约定
+    // `/v1/models`，因此由 profile 地址中的版本段决定。
+    // 路径错时拿不到 `gemini-…-high` 等档位变体，
     // 后续本机网关也就无法把 `reasoning_effort` 还原回中转实际模型名。
-    let result = profile_models_url(&rule.base_url, request.base_omits_v1)
+    let config = relay_config_for(&rule, cap);
+    let request = cap.model_request(config);
+    let result = profile_models_url(&rule.base_url, request.base_omits_v1, config.protocol)
         .and_then(|url| fetch_models_blocking(id, request, &url, &key));
     if let Ok(mut cache) = CACHE.lock() {
         cache.get_or_insert_with(Default::default).insert(cache_key, (now, result.clone()));
@@ -1016,10 +1031,13 @@ mod tests {
     #[test]
     fn api_profile_models_url_adds_v1_only_for_anthropic() {
         // Claude 的地址不带 /v1（Claude Code 自己拼 /v1/messages），模型列表在 /v1/models。
-        assert_eq!(profile_models_url("https://api.anthropic.com", true).unwrap(), "https://api.anthropic.com/v1/models");
-        assert_eq!(profile_models_url("https://relay.example.com/v1/", true).unwrap(), "https://relay.example.com/v1/models");
-        assert_eq!(profile_models_url("https://relay.example.com/v1", false).unwrap(), "https://relay.example.com/v1/models");
-        assert!(profile_models_url("http://remote.example.com", true).is_err());
+        assert_eq!(profile_models_url("https://api.anthropic.com", true, "").unwrap(), "https://api.anthropic.com/v1/models");
+        assert_eq!(profile_models_url("https://relay.example.com/v1/", true, "").unwrap(), "https://relay.example.com/v1/models");
+        assert_eq!(profile_models_url("https://relay.example.com/v1", false, "").unwrap(), "https://relay.example.com/v1/models");
+        assert_eq!(profile_models_url("https://relay.example.com", true, "genai").unwrap(), "https://relay.example.com/v1/models");
+        assert_eq!(profile_models_url("https://relay.example.com/v1", true, "genai").unwrap(), "https://relay.example.com/v1/models");
+        assert_eq!(profile_models_url("https://relay.example.com/v1beta", true, "genai").unwrap(), "https://relay.example.com/v1beta/models");
+        assert!(profile_models_url("http://remote.example.com", true, "").is_err());
     }
 
     #[test]
@@ -1037,7 +1055,7 @@ mod tests {
         assert!(!request.anthropic_version);
         assert!(request.base_omits_v1);
         assert_eq!(
-            profile_models_url(config.base_url, request.base_omits_v1).unwrap(),
+            profile_models_url(config.base_url, request.base_omits_v1, config.protocol).unwrap(),
             "https://relay.example.com/v1/models"
         );
     }

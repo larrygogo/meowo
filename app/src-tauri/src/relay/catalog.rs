@@ -62,6 +62,10 @@ fn text(value: &Value) -> Option<&str> {
         .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
 }
 
+fn model_id(value: &str) -> &str {
+    value.strip_prefix("models/").unwrap_or(value)
+}
+
 fn field<'a>(row: &'a Value, keys: &[&str]) -> Option<&'a str> {
     keys.iter().find_map(|key| text(&row[key]))
 }
@@ -77,7 +81,7 @@ fn level(raw: &str) -> Option<&str> {
 }
 
 fn parse_model(row: &Value) -> Option<RelayModel> {
-    let id = text(row).or_else(|| field(row, &["id", "model", "slug", "value", "name"]))?;
+    let id = model_id(text(row).or_else(|| field(row, &["id", "model", "slug", "value", "name"]))?);
     let label = field(row, &["label", "display_name", "displayName", "name"]).unwrap_or(id);
     let mut model = RelayModel::new(id, label);
     model.always_thinking = row["always_thinking"] == true
@@ -274,4 +278,19 @@ pub(crate) fn entries(
             entry
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_model_catalog;
+
+    #[test]
+    fn parses_native_gemini_model_names_without_resource_prefix() {
+        let models = parse_model_catalog(
+            r#"{"models":[{"name":"models/gemini-4-neon-xhigh","displayName":"Gemini 4 Neon (XHigh)"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(models[0].id, "gemini-4-neon-xhigh");
+        assert_eq!(models[0].label, "Gemini 4 Neon (XHigh)");
+    }
 }

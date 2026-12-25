@@ -605,8 +605,9 @@ pub(crate) fn start(
     env: &[(String, String)],
     tier: Option<AcpTier>,
     adopt: Option<&super::adapter::Adopt>,
+    selections: &std::collections::HashMap<String, String>,
 ) -> Result<i64, String> {
-    open_new(app, broker, provider, exe, cwd, env, tier, None, adopt)
+    open_new(app, broker, provider, exe, cwd, env, tier, None, adopt, Some(selections))
 }
 
 /// 对话里 `/fork`：拉起新进程，`session/fork` 从 `from_acp_id` 分出一个新会话，建新会话行。
@@ -621,8 +622,9 @@ pub(crate) fn fork(
     env: &[(String, String)],
     tier: Option<AcpTier>,
     from_acp_id: &str,
+    selections: &std::collections::HashMap<String, String>,
 ) -> Result<i64, String> {
-    open_new(app, broker, provider, exe, cwd, env, tier, Some(from_acp_id), None)
+    open_new(app, broker, provider, exe, cwd, env, tier, Some(from_acp_id), None, Some(selections))
 }
 
 /// 这条对话会话能不能 `/fork`（进程在跑且这家声明了分叉能力）。
@@ -662,6 +664,7 @@ fn open_new(
     tier: Option<AcpTier>,
     fork_from: Option<&str>,
     adopt: Option<&super::adapter::Adopt>,
+    selections: Option<&std::collections::HashMap<String, String>>,
 ) -> Result<i64, String> {
     let agent = meowo_agent::registry::by_id(provider).ok_or("未知 agent")?;
     let spec = agent.acp().ok_or("这个 agent 没有对话界面")?;
@@ -691,7 +694,7 @@ fn open_new(
         launched.kill();
         return Err(e);
     }
-    let sid = match claim_row(provider, cwd, &acp_id, launched.pid, env, adopt) {
+    let sid = match claim_row(provider, cwd, &acp_id, launched.pid, env, adopt, selections) {
         Ok(sid) => sid,
         Err(e) => {
             launched.kill();
@@ -986,8 +989,11 @@ pub(crate) fn claim_row(
     pid: u32,
     env: &[(String, String)],
     adopt: Option<&super::adapter::Adopt>,
+    selections: Option<&std::collections::HashMap<String, String>>,
 ) -> Result<i64, String> {
-    let Some(adopt) = adopt else { return create_row(provider, cwd, native_id, pid, env) };
+    let Some(adopt) = adopt else {
+        return create_row_with_selections(provider, cwd, native_id, pid, env, selections);
+    };
     let next = meowo_store::bindings::Binding {
         native_id: native_id.into(),
         provider: provider.into(),
@@ -1009,6 +1015,20 @@ pub(crate) fn create_row(
     pid: u32,
     env: &[(String, String)],
 ) -> Result<i64, String> {
+    create_row_with_selections(provider, cwd, acp_id, pid, env, None)
+}
+
+/// 会话行在 `register` 广播前就要带上启动选择。否则用户切换会话的那一瞬间会读到空 map，
+/// Antigravity 会把空权限档解释成 `auto`，随后把原来选的完全访问显示成编辑档。这里和建行
+/// 使用同一个 Store 连接，避免先广播再补写造成半初始化状态。
+fn create_row_with_selections(
+    provider: &str,
+    cwd: &str,
+    acp_id: &str,
+    pid: u32,
+    env: &[(String, String)],
+    selections: Option<&std::collections::HashMap<String, String>>,
+) -> Result<i64, String> {
     let store = crate::open_store(&crate::db_path())?;
     let now = crate::now_ms();
     let (root, name) = meowo_reporter::dispatch::project_root_and_name_pub(cwd);
@@ -1018,6 +1038,10 @@ pub(crate) fn create_row(
     let (sid, _) = store
         .start_session(project, acp_id, now)
         .map_err(|e| e.to_string())?;
+    if let Some(selections) = selections {
+        let json = serde_json::to_string(selections).map_err(|e| e.to_string())?;
+        store.set_session_launch_args(sid, &json).map_err(|e| e.to_string())?;
+    }
     // 对话界面新建（含 /clear、/fork 出来的新段）：算 Meowo 建的，「显示外部会话」关着时照常显示。
     store.mark_created_in_meowo(sid).map_err(|e| e.to_string())?;
     store.set_session_provider(sid, provider).map_err(|e| e.to_string())?;
@@ -1542,7 +1566,11 @@ fn selection_state(session: &AcpSession) -> (Vec<Value>, Value, bool) {
 fn apply_selections(session: &AcpSession, sid: i64) -> Result<(), (Setting, Option<AcpError>)> {
     let selections = crate::session_settings::stored_selections_of(sid);
     let (config, models, gateway) = selection_state(session);
-    let pending = pending_writes(&config, &models, &selections, session.plan_option, gateway).ok_or((Setting::Model, None))?;
+    // Antigravity 官方清单也可能只返回 `gemini-*-{low,high,...}`，而旧存档或中转配置存的是
+    // 基础型号。与网关一样在发 set_model 前还原成 ACP 实际列出的完整 id，避免两条账号路径都报
+    // model_not_applied。
+    let variant_models = gateway || session.provider == meowo_agent::id::ANTIGRAVITY.as_str();
+    let pending = pending_writes(&config, &models, &selections, session.plan_option, variant_models).ok_or((Setting::Model, None))?;
     if pending.is_empty() {
         return Ok(());
     }
@@ -1568,9 +1596,16 @@ fn apply_selections(session: &AcpSession, sid: i64) -> Result<(), (Setting, Opti
                     json!({"sessionId": session.acp_session_id, "modelId": model}),
                     Some(SETUP_TIMEOUT),
                 )
-                .map(|_| {
+                .map(|reply| {
+                    // ACP 的 set_model 回包通常带 currentModelId。不要无条件把请求值当成事实，
+                    // Antigravity 某些版本会 RPC 成功却保留旧型号，下一步应按真实值拒绝发消息。
+                    let confirmed = reply["currentModelId"]
+                        .as_str()
+                        .or_else(|| reply["modelId"].as_str())
+                        .or_else(|| reply["models"]["currentModelId"].as_str())
+                        .unwrap_or(model);
                     if let Ok(mut current) = session.current_model.lock() {
-                        *current = Some(model.clone());
+                        *current = Some(confirmed.to_string());
                     }
                 }),
         };
@@ -1583,8 +1618,8 @@ fn apply_selections(session: &AcpSession, sid: i64) -> Result<(), (Setting, Opti
     refresh_options(session, sid);
     written.map_err(|(setting, error)| (setting, Some(error)))?;
     // RPC 成功也可能仍返回旧值。使用合并后的配置确认，不能把旧模型当作切换成功。
-    let (config, models, gateway) = selection_state(session);
-    let remaining = pending_writes(&config, &models, &selections, session.plan_option, gateway)
+    let (config, models, _) = selection_state(session);
+    let remaining = pending_writes(&config, &models, &selections, session.plan_option, variant_models)
         .ok_or((Setting::Model, None))?;
     if let Some((_, setting)) = remaining.into_iter().find(|(_, setting)| setting.holds_message()) {
         return Err((setting, None));
@@ -2360,6 +2395,19 @@ mod tests {
         assert_eq!(pending_writes(&[], &state, &picked, None, true).unwrap()[0].0, Write::Model("gemini-4-neon-low".into()));
         picked.insert("effort".into(), "ultra".into());
         assert!(pending_writes(&[], &state, &picked, None, true).unwrap().is_empty());
+    }
+
+    #[test]
+    fn antigravity_variant_resolution_is_not_limited_to_gateway_accounts() {
+        let state = json!({"currentModelId":"gemini-4-neon-high","availableModels":[
+            {"modelId":"gemini-4-neon-high"},{"modelId":"gemini-4-neon-low"}
+        ]});
+        let picked = HashMap::from([
+            ("model".to_string(), "gemini-4-neon".to_string()),
+            ("effort".to_string(), "low".to_string()),
+        ]);
+        let writes = pending_writes(&[], &state, &picked, None, true).unwrap();
+        assert_eq!(writes, [(Write::Model("gemini-4-neon-low".into()), Setting::Model)]);
     }
 
     #[test]
