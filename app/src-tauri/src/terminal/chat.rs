@@ -487,7 +487,9 @@ fn clear_chat_context_blocking(
     sid: i64,
 ) -> Result<i64, String> {
     let r = chat_relaunch(sid, "/clear")?;
-    let new_sid = crate::acp::start(app.clone(), broker, &r.header.provider, &r.argv, &r.dir, &r.env, &r.selections)?;
+    let mut selections = r.selections.clone();
+    selections.insert(CHAT_SESSION_MARKER.into(), "chat".into());
+    let new_sid = crate::acp::start(app.clone(), broker, &r.header.provider, &r.argv, &r.dir, &r.env, &selections)?;
     if let Err(error) = r.finish_clear(sid, new_sid) {
         // 打开新进程期间另一窗口可能刚完成委派。接续未生效时保留原进程。
         let _ = crate::acp::stop(new_sid);
@@ -540,7 +542,7 @@ fn fork_chat_session_blocking(
             &r.header.cc_session_id,
             &r.dir,
             &r.env,
-            &r.selections,
+            &r.stored,
         )
     };
     // ACP 家可能不许别的进程分叉一个还开着的会话（Kimi 2.8.1：「session is in use by another

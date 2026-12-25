@@ -449,7 +449,7 @@ fn launch(
         return Err(fail(&mut child, "delegation/conflict".into()));
     }
     let sid = match &resume {
-        None => match super::session::claim_row("codex", cwd, &opened.thread_id, pid, env, adopt) {
+        None => match super::session::claim_row("codex", cwd, &opened.thread_id, pid, env, adopt, None) {
             Ok(sid) => sid,
             Err(e) => return Err(fail(&mut child, e)),
         },

@@ -449,7 +449,10 @@ pub(crate) async fn new_session_inner(
         // 预信任工作目录（与上面的 env 同一个账号），否则 kimi 会停在信任屏、hook 不来、会话不落库。
         prepare_launch_profile(&provider, profile.as_deref(), &dir);
         if chat {
-            let sid = crate::acp::start(app, broker, &provider, &argv, &dir, &env, &selections)?;
+            // ACP 在注册会话前就要拿到这份 map，避免首个 board_changed 到来时权限栏先回退到默认档。
+            let mut chat_selections = selections.clone();
+            chat_selections.insert(CHAT_SESSION_MARKER.into(), "chat".into());
+            let sid = crate::acp::start(app, broker, &provider, &argv, &dir, &env, &chat_selections)?;
             if coordinator::marked(&selections) {
                 // 协调者必须在协议进程接收首句之前完成存档。
                 return Ok(sid);

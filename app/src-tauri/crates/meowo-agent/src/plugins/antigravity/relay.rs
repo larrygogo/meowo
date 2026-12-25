@@ -56,6 +56,69 @@ pub fn split_variant(id: &str) -> Option<(&str, &str)> {
         .then_some((base, level))
 }
 
+/// ACP 只会把网关环境里的每个条目当成一个可选模型。中转 `/models` 若用
+/// `efforts` 字段表达档位，就要在这里展开成 `base-level`，否则会话里的基础型号
+/// 虽然能显示，`session/set_model` 却找不到对应的完整 id。
+fn gateway_model_list(config: crate::RelayConfig<'_>) -> Vec<String> {
+    let requested = config.model.trim();
+    let row = config.models.iter().find(|model| model.id.trim() == requested);
+    let levels = |model: &crate::RelayModel| {
+        let levels: Vec<String> = model
+            .efforts
+            .iter()
+            .filter(|level| LEVELS.contains(&level.as_str()))
+            .cloned()
+            .collect();
+        (model.id.starts_with("gemini-") || model.id.starts_with("claude-"))
+            .then_some(levels)
+            .filter(|levels| levels.len() >= 2)
+            .unwrap_or_default()
+    };
+    let preferred = |model: &crate::RelayModel, levels: &[String]| {
+        model
+            .default_effort
+            .as_deref()
+            .filter(|level| levels.iter().any(|known| known == level))
+            .map(str::to_owned)
+            .or_else(|| levels.iter().find(|level| level == &"high").cloned())
+            .or_else(|| levels.first().cloned())
+    };
+    let expanded = |model: &crate::RelayModel| {
+        let levels = levels(model);
+        if levels.is_empty() {
+            vec![model.id.trim().to_string()]
+        } else {
+            levels.into_iter().map(|level| format!("{}-{level}", model.id.trim())).collect()
+        }
+    };
+    let mut out = Vec::new();
+    let mut push = |id: String| {
+        if !id.is_empty() && !out.iter().any(|known| known == &id) {
+            out.push(id);
+        }
+    };
+    if let Some(model) = row {
+        let levels = levels(model);
+        if let Some(level) = preferred(model, &levels) {
+            push(format!("{requested}-{level}"));
+        } else {
+            push(requested.to_string());
+        }
+    } else if !requested.is_empty() {
+        // 兼容旧中转只返回完整变体、配置仍保存基础型号的情况。
+        let high = format!("{requested}-high");
+        let has_base = config.models.iter().any(|model| model.id.trim() == requested);
+        let has_high = config.models.iter().any(|model| model.id.trim() == high);
+        push(if requested.starts_with("gemini-") && !has_base && has_high { high } else { requested.to_string() });
+    }
+    for model in config.models {
+        for id in expanded(model) {
+            push(id);
+        }
+    }
+    out
+}
+
 impl crate::RelayCap for AntigravityRelay {
     fn profile_variant<'a>(&self, model: &str, effort: Option<&str>, offered: &[&'a str]) -> Option<&'a str> {
         // 与 ACP 的折叠条件一致，单档和有独立基础型号的清单仍按原始 id 启动。
@@ -104,7 +167,7 @@ impl crate::RelayCap for AntigravityRelay {
         } else {
             default
         };
-        let models = crate::profile_model_list(crate::RelayConfig { model, ..config });
+        let models = gateway_model_list(crate::RelayConfig { model, ..config });
         if !models.is_empty() {
             env.push(("AGY_LLM_GATEWAY_MODELS".to_string(), models.join(",")));
         }
@@ -154,6 +217,17 @@ mod tests {
             crate::RelayModel::new("gemini-4-neon-low", "gemini-4-neon-low"),
             crate::RelayModel::new("gemini-4-neon-high", "gemini-4-neon-high"),
         ];
+        let cfg = crate::RelayConfig { models: &models, ..config("https://r", "gemini-4-neon", "openai") };
+        let env = RELAY.profile_env(cfg, "k");
+        assert_eq!(get(&env, "AGY_LLM_GATEWAY_MODELS"), Some("gemini-4-neon-high,gemini-4-neon-low"));
+    }
+
+    #[test]
+    fn gateway_expands_effort_metadata_into_acp_variants() {
+        let mut model = crate::RelayModel::new("gemini-4-neon", "Gemini 4 Neon");
+        model.efforts = vec!["low".into(), "high".into()];
+        model.default_effort = Some("high".into());
+        let models = vec![model];
         let cfg = crate::RelayConfig { models: &models, ..config("https://r", "gemini-4-neon", "openai") };
         let env = RELAY.profile_env(cfg, "k");
         assert_eq!(get(&env, "AGY_LLM_GATEWAY_MODELS"), Some("gemini-4-neon-high,gemini-4-neon-low"));

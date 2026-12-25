@@ -567,13 +567,33 @@ impl ChatAdapter for AcpAdapter {
         &[Optional::Fork]
     }
     fn start(&self, l: &Launch) -> Result<i64, String> {
-        super::session::start(l.app.clone(), l.broker.clone(), l.provider, l.exe()?, l.cwd, l.env, l.tier(), l.adopt)
+        super::session::start(
+            l.app.clone(),
+            l.broker.clone(),
+            l.provider,
+            l.exe()?,
+            l.cwd,
+            l.env,
+            l.tier(),
+            l.adopt,
+            l.selections,
+        )
     }
     fn reopen(&self, l: &Launch, sid: i64, prior_id: &str) -> Result<(), String> {
         super::session::reopen(l.app.clone(), l.broker.clone(), sid, l.provider, l.exe()?, prior_id, l.cwd, l.env, l.tier())
     }
     fn fork(&self, l: &Launch, native_id: &str) -> Result<i64, String> {
-        super::session::fork(l.app.clone(), l.broker.clone(), l.provider, l.exe()?, l.cwd, l.env, l.tier(), native_id)
+        super::session::fork(
+            l.app.clone(),
+            l.broker.clone(),
+            l.provider,
+            l.exe()?,
+            l.cwd,
+            l.env,
+            l.tier(),
+            native_id,
+            l.selections,
+        )
     }
     fn forkable(&self, sid: i64) -> bool {
         super::session::forkable(sid)
