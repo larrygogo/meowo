@@ -6531,12 +6531,12 @@ button.chat-user-file:hover { background: var(--fill-hover); }
 .chat-approval-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-6) var(--sp-8); min-width: 0; }
 .chat-approval-meta:empty { display: none; }
 .chat-approval-desc { flex: 1 1 100%; min-width: 0; }
-/* 矮窗（.chat-main[data-short]，ChatWindow 按主列高度挂）：「请求工具」字样收掉、说明并到标签后面，高度留给命令。 */
-.chat-main[data-short] .chat-approval-tool > span { display: none; }
-.chat-main[data-short] .chat-approval-tool, .chat-main[data-short] .chat-approval-scope { flex: 0 0 auto; flex-wrap: nowrap; }
+/* 矮窗（.chat-main[data-short] / .task-chat[data-short]，由 useOverlayMetrics 按容器高度挂）：「请求工具」字样收掉、说明并到标签后面，高度留给命令。 */
+:is(.chat-main, .task-chat)[data-short] .chat-approval-tool > span { display: none; }
+:is(.chat-main, .task-chat)[data-short] .chat-approval-tool, :is(.chat-main, .task-chat)[data-short] .chat-approval-scope { flex: 0 0 auto; flex-wrap: nowrap; }
 /* 说明接在标签后面，剩余宽度不到 10em 才折到下一行（独占一行时仍单行省略）：硬塞在同一行，
    窄列里只剩两三个字加省略号。 */
-.chat-main[data-short] .chat-approval-desc { flex: 1 1 10em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+:is(.chat-main, .task-chat)[data-short] .chat-approval-desc { flex: 1 1 10em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
 .chat-approval-tool { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-4) var(--sp-7); min-width: 0; color: var(--cc-text-faint); font-size: var(--text-xs); }
 .chat-approval-tool > span { flex: none; white-space: nowrap; }
 /* 影响范围标签（approvalScope.ts）：工作区外/删除/高风险用警示色，其余中性。 */
@@ -8705,10 +8705,10 @@ button.lead-entry-head:hover { background: var(--fill-hover); }
    与可点选项同一版式，但无按钮态、无 hover、无光标暗示——不承诺点了会发生什么。 */
 .chat-approval-option-static { min-height: calc(36px * var(--cc-ui)); padding: var(--sp-8) var(--copy-bleed, var(--sp-8)); display: flex; align-items: flex-start; gap: var(--sp-10); border: 0; border-radius: var(--radius-md); }
 /* 矮窗：说明并到选项名同一行（放不下 8em 才折到下一行），行高收到 30，三个选项能同屏。 */
-.chat-main[data-short] .chat-approval-options button, .chat-main[data-short] .chat-approval-option-static { min-height: calc(30px * var(--cc-ui)); padding-block: var(--sp-5); }
-.chat-main[data-short] .chat-approval-options span { flex: 1 1 auto; flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 0 var(--sp-8); }
-.chat-main[data-short] .chat-approval-options small { flex: 1 1 8em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chat-main[data-short] .chat-question-panel { gap: var(--sp-6); }
+:is(.chat-main, .task-chat)[data-short] .chat-approval-options button, :is(.chat-main, .task-chat)[data-short] .chat-approval-option-static { min-height: calc(30px * var(--cc-ui)); padding-block: var(--sp-5); }
+:is(.chat-main, .task-chat)[data-short] .chat-approval-options span { flex: 1 1 auto; flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 0 var(--sp-8); }
+:is(.chat-main, .task-chat)[data-short] .chat-approval-options small { flex: 1 1 8em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:is(.chat-main, .task-chat)[data-short] .chat-question-panel { gap: var(--sp-6); }
 .chat-approval-custom { display: flex; gap: var(--sp-7); }
 .chat-approval-custom input { min-width: 0; flex: 1; height: calc(32px * var(--cc-ui)); padding: 0 var(--sp-11); border: var(--hairline) solid var(--cc-border); border-radius: var(--radius-md); color: var(--cc-text); background: var(--cc-panel-raised); font: inherit; font-size: var(--text-sm); }
 .chat-approval-custom input::placeholder { color: var(--cc-text-faint); }

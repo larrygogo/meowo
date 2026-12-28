@@ -254,7 +254,7 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
   const anchorRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const anchor = anchorRef.current;
-    const main = anchor?.closest<HTMLElement>(".chat-main");
+    const main = anchor?.closest<HTMLElement>(".chat-main, .task-chat");
     if (!panel || !anchor || !main) return;
     const apply = () => {
       const bar = main.querySelector(":scope > .chat-bar");

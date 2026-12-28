@@ -39,26 +39,26 @@ beforeEach(() => {
   });
 });
 
-describe("ChatSidebar parent-child hierarchy", () => {
-  it("renders the child beneath its parent instead of as a peer session row", async () => {
+describe("ChatSidebar delegated executors hidden from list", () => {
+  it("hides delegated executors from the desktop session list instead of nesting them", async () => {
     render(<ChatSidebar activeId={11} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
 
     await screen.findByRole("button", { name: /主会话/ });
-    await waitFor(() => expect(document.querySelector(".chat-sidebar-child-item")).toBeTruthy());
-    const parent = screen.getByRole("button", { name: /主会话/ });
-    const child = document.querySelector(".chat-sidebar-child-item");
-    expect(child?.textContent).toContain("子会话");
-    expect(parent.closest(".chat-sidebar-hierarchy")?.querySelectorAll(":scope > .chat-sidebar-item")).toHaveLength(1);
-    expect(child?.closest(".chat-sidebar-child-list")).toBeTruthy();
+    await waitFor(() => expect(document.querySelector(".chat-sidebar-item[data-session-id='12']")).toBeNull());
+    expect(document.querySelector(".chat-sidebar-item[data-session-id='11']")).toBeTruthy();
+    expect(document.querySelector(".chat-sidebar-child-item")).toBeNull();
+    expect(document.querySelector(".chat-sidebar-child-list")).toBeNull();
+    expect(document.querySelector(".chat-sidebar-hierarchy")).toBeNull();
     expect(invoke.mock.calls.filter(([command]) => command === "delegation_session_links")).toHaveLength(1);
     expect(invoke.mock.calls.some(([command]) => command === "delegation_get")).toBe(false);
-    fireEvent.click(child!);
   });
 
-  it("手机的会话列表同样把子会话收在主会话下", async () => {
+  it("手机的会话列表同样不显示委派执行者", async () => {
     remote.on = true;
     render(<ChatSidebar activeId={11} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
-    await waitFor(() => expect(document.querySelector(".chat-sidebar-child-list")?.textContent).toContain("子会话"));
+    await screen.findByRole("button", { name: /主会话/ });
+    await waitFor(() => expect(document.querySelector(".chat-sidebar-item[data-session-id='12']")).toBeNull());
+    expect(document.querySelector(".chat-sidebar-child-list")).toBeNull();
   });
 
   it("keeps an orphan child as a directly reachable session row", async () => {
@@ -90,41 +90,65 @@ describe("ChatSidebar parent-child hierarchy", () => {
     expect(document.querySelector(".chat-sidebar-child-item")).toBeNull();
   });
 
-  // links 与后端一致：按创建时间倒序，最新派发的在前。
-  const showChildren = async (states: [id: number, state: string, task?: string][], options: { activeId?: number; approvals?: number[]; archived?: number[] } = {}) => {
+  it("无论状态、归档、当前打开或等审批，都不在列表渲染委派执行者", async () => {
+    const states: [id: number, state: string][] = [
+      [12, "running"],
+      [13, "waiting"],
+      [14, "failed"],
+      [15, "stopped"],
+      [16, "accepted"],
+      [17, "running"],
+    ];
     invoke.mockImplementation((command: string) => {
       if (command === "get_live_sessions_page") return Promise.resolve([
         session(11, "主会话"),
-        ...states.map(([id]) => ({ ...session(id, `子会话${id}`), archived: options.archived?.includes(id) ?? false })),
+        ...states.map(([id]) => ({ ...session(id, `子会话${id}`), archived: id === 17 })),
       ]);
-      if (command === "delegation_session_links") return Promise.resolve(states.map(([sessionId, state, task]) => (
-        { sessionId, kind: "delegatedChild", parentId: 11, dispatchId: `d${sessionId}`, taskId: task ?? `t${sessionId}`, state, orphanReason: null })));
+      if (command === "delegation_session_links") return Promise.resolve(states.map(([sessionId, state]) => (
+        { sessionId, kind: "delegatedChild", parentId: 11, dispatchId: `d${sessionId}`, taskId: `t${sessionId}`, state, orphanReason: null }
+      )));
       return Promise.resolve();
     });
-    render(<ChatSidebar activeId={options.activeId ?? 11} approvalAwaitingIds={new Set(options.approvals)} onSelect={() => {}} onCollapse={() => {}} />);
+
+    render(<ChatSidebar activeId={13} approvalAwaitingIds={new Set([12])} onSelect={() => {}} onCollapse={() => {}} />);
     await screen.findByRole("button", { name: /主会话/ });
-    // 归属索引到达前子会话还在顶层，等它们离开顶层再读结果。
-    await waitFor(() => expect(document.querySelectorAll(".chat-sidebar-group-card > .chat-sidebar-item, .chat-sidebar-hierarchy > .chat-sidebar-item")).toHaveLength(1));
-    return [...document.querySelectorAll(".chat-sidebar-child-item")].map((el) => Number(el.getAttribute("data-session-id")));
-  };
-
-  it("已停止和已完成的子会话不占位，进行中的保留", async () => {
-    expect(await showChildren([[15, "running"], [14, "stopped"], [13, "accepted"]])).toEqual([15]);
+    await waitFor(() => {
+      expect([...document.querySelectorAll(".chat-sidebar-item")].map((el) => Number(el.getAttribute("data-session-id")))).toEqual([11]);
+    });
+    expect(document.querySelector(".chat-sidebar-child-list")).toBeNull();
   });
 
-  it("失败的子会话留到同一件任务重派为止", async () => {
-    expect(await showChildren([[14, "running", "a"], [13, "failed", "b"], [12, "failed", "a"]])).toEqual([14, 13]);
+  it("bubbles a hidden executor's approval state up to the parent row", async () => {
+    render(<ChatSidebar activeId={11} approvalAwaitingIds={new Set([12])} onSelect={() => {}} onCollapse={() => {}} />);
+
+    await screen.findByRole("button", { name: /主会话/ });
+    await waitFor(() => expect(document.querySelector(".chat-sidebar-item[data-session-id='12']")).toBeNull());
+    const parent = document.querySelector(".chat-sidebar-item[data-session-id='11']");
+    expect(parent?.querySelector(".chat-sidebar-dot.is-approval")).toBeTruthy();
   });
 
-  it("同一件任务连续失败只留最近一次", async () => {
-    expect(await showChildren([[13, "failed", "a"], [12, "failed", "a"]])).toEqual([13]);
-  });
+  it("excludes delegated executors from search results and transcript hits even when parent is absent", async () => {
+    invoke.mockImplementation((command: string) => {
+      if (command === "get_live_sessions_page") return Promise.resolve([session(12, "子会话")]);
+      if (command === "delegation_session_links") return Promise.resolve([
+        { sessionId: 12, kind: "delegatedChild", parentId: 11, dispatchId: "dispatch", taskId: "task", state: "running", orphanReason: null },
+      ]);
+      if (command === "search_chat_transcripts") return Promise.resolve([
+        { sessionId: 12, title: "子会话", projectName: "meowo", excerpt: "子会话命中" },
+        { sessionId: 13, title: "普通会话", projectName: "meowo", excerpt: "普通命中" },
+      ]);
+      return Promise.resolve();
+    });
 
-  it("手动标为已完成后不再出现", async () => {
-    expect(await showChildren([[13, "running"], [12, "waiting"]], { archived: [12] })).toEqual([13]);
-  });
+    render(<ChatSidebar activeId={11} approvalAwaitingIds={new Set()} onSelect={() => {}} onCollapse={() => {}} />);
+    const input = await screen.findByRole("textbox", { name: "搜索" });
+    fireEvent.change(input, { target: { value: "子会话" } });
+    await waitFor(() => expect(document.querySelector(".chat-sidebar-deep button")).toBeTruthy());
+    expect(document.querySelector(".chat-sidebar-item[data-session-id='12']")).toBeNull();
 
-  it("正打开或等审批的子会话即使已结束也保留", async () => {
-    expect(await showChildren([[14, "stopped"], [13, "stopped"], [12, "stopped"]], { activeId: 13, approvals: [12] })).toEqual([13, 12]);
+    fireEvent.click(document.querySelector(".chat-sidebar-deep button")!);
+    await waitFor(() => expect(document.querySelectorAll(".chat-sidebar-deep-hit")).toHaveLength(1));
+    expect(document.querySelector(".chat-sidebar-deep")?.textContent).toContain("普通会话");
+    expect(document.querySelector(".chat-sidebar-deep")?.textContent).not.toContain("子会话");
   });
 });
