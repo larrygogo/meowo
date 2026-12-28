@@ -14,12 +14,18 @@
 //
 // 显示切换一律走 style.display 而不是 hidden 属性：.row 等类的 display:flex 会盖掉
 // [hidden] 的 UA 样式；且 .main-sec 的 hidden 归 React 管（分区切换），不能抢。
-const FILTER_ROW = ".row, .usage-sticker-row";
+const FILTER_ROW = ".row, .usage-sticker-row, .agent-launch-field, .acct-setting-row, .relay-field";
 
-/** 行的可搜文本：可见文字 + 标签旁 ⓘ 的悬停提示（说明挪进提示后仍要能搜到）。 */
+/** 行的可搜文本：可见文字 + 标签旁 ⓘ 的悬停提示 + 输入框占位符与控件语义标签。 */
 function rowText(row: HTMLElement): string {
   const tips = Array.from(row.querySelectorAll(".info-tip"), (el) => el.getAttribute("data-tip") ?? "");
-  return [row.textContent ?? "", ...tips].join(" ").toLowerCase();
+  const placeholders = Array.from(row.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input[placeholder], textarea[placeholder]"), (el) => el.placeholder);
+  const semantics = Array.from(row.querySelectorAll("[aria-label], [data-tip], [title]"), (el) => [
+    el.getAttribute("aria-label") ?? "",
+    el.getAttribute("data-tip") ?? "",
+    el.getAttribute("title") ?? "",
+  ].join(" "));
+  return [row.textContent ?? "", ...tips, ...placeholders, ...semantics].join(" ").toLowerCase();
 }
 
 /**

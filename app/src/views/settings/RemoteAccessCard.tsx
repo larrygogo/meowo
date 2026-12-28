@@ -70,6 +70,8 @@ export function RemoteAccessCard() {
   const [settings, patch, patchError, clearPatchError] = useSettingsState();
   const [info, setInfo] = useState<RemoteAccessInfo | null>(null);
   const [choice, setSelectedIp] = useState<string | null>(null);
+  const [directOnline, setDirectOnline] = useState(false);
+  const [copyErr, setCopyErr] = useState(false);
   const { shown: copied, flash: flashCopied, fx: copiedFx } = useFlash();
 
   const refresh = useCallback(() => {
@@ -153,10 +155,13 @@ export function RemoteAccessCard() {
 
   const copy = () => {
     if (!url) return;
-    void navigator.clipboard
-      ?.writeText(url)
+    setCopyErr(false);
+    const clip = navigator.clipboard;
+    if (!clip?.writeText) { setCopyErr(true); return; }
+    void clip
+      .writeText(url)
       .then(flashCopied)
-      .catch(() => {});
+      .catch(() => setCopyErr(true));
   };
 
   // 桌面端猜不出手机在哪个网,只能把每个候选「是什么、什么情况下能通」标清楚让用户选。
@@ -165,6 +170,14 @@ export function RemoteAccessCard() {
   const candidates = info?.ips ?? [];
   const ipOptions = candidates.map((c) => ({ value: c.ip, label: `${kindLabel(c.kind)} · ${c.ip}` }));
   if (direct) ipOptions.unshift({ value: "direct", label: t.remote.directTitle });
+  const selectedCandidate = selectedIp && selectedIp !== "direct" ? candidates.find((c) => c.ip === selectedIp) ?? null : null;
+  const lanFallback = candidates.find((c) => c.kind === "lan") ?? candidates[0] ?? null;
+  const channelBadge = selectedIp === "direct"
+    ? `${t.remote.directTitle} · ${directOnline ? t.remote.directOnline : t.remote.directWaiting}`
+    : selectedCandidate
+      ? kindLabel(selectedCandidate.kind)
+      : null;
+  const switchBackLanLabel = t.remote.switchBackLan;
   // 启动失败是端口被占：贴在端口行说（换个端口就是解法），不另起一块报错。
   const portConflict = info?.lastError === "remote/port_in_use" ? formatBackendError(info.lastError, t.locale) : null;
 
@@ -184,11 +197,27 @@ export function RemoteAccessCard() {
           // 配对行与其余设置行同构:文字列居左,二维码当作行右侧的「控件」。
           <div className="row remote-pair-row">
             <div className="row-text">
-              <div className="row-label">{t.remote.scan}</div>
+              <div className="remote-scan-head">
+                <div className="row-label">{t.remote.scan}</div>
+                {channelBadge && <span className="provider-badge remote-channel-badge" role="status">{channelBadge}</span>}
+              </div>
               {/* 不配文字标签:选项本身是「Tailscale · IP」已自解释,窄列里标签只会被挤成竖排。 */}
               {ipOptions.length > 1 && (
                 <div className="remote-ip-pick">
                   <Dropdown value={selectedIp ?? ""} options={ipOptions} onChange={setSelectedIp} />
+                </div>
+              )}
+              {selectedIp === "direct" && !directOnline && (
+                <div className="row-desc" role="status">
+                  {t.remote.directWaiting}
+                  {lanFallback && (
+                    <>
+                      {" "}
+                      <button type="button" className="provider-card-action" onClick={() => setSelectedIp(lanFallback.ip)}>
+                        {switchBackLanLabel}
+                      </button>
+                    </>
+                  )}
                 </div>
               )}
               {/* 地址不明文上屏(那串 token 又长又吵还含凭据),只给复制按钮;二维码即是地址本体。 */}
@@ -197,6 +226,10 @@ export function RemoteAccessCard() {
                   {copied ? t.remote.copied : t.remote.copy}
                 </button>
               </div>
+              {selectedCandidate?.kind === "lan" && bind === "all" && (
+                <div className="row-desc is-full remote-qr-warn">{t.remote.bindWarnAll}</div>
+              )}
+              {copyErr && <div className="proxy-err" role="alert">{t.remote.relayCopyFailed}</div>}
             </div>
             {/* renderSVG 产出完整 <svg> 字符串，本地生成、不含用户可注入内容。 */}
             <div className="remote-qr" dangerouslySetInnerHTML={{ __html: svg }} />
@@ -226,10 +259,16 @@ export function RemoteAccessCard() {
         <div className="sec-caption">{t.remote.advanced}</div>
         <div className="row-card remote-access-card">
           {/* 只在服务地址切换时重置草稿和在线状态。挂载后再回填会覆盖刚输入的地址。 */}
-          <DirectAccess key={origin} origin={origin} onChange={next => {
-            setSelectedIp(null);
-            void patch({ remote_direct_origin: next }).then(refreshSettled);
-          }} />
+          <DirectAccess
+            key={origin}
+            origin={origin}
+            onOnlineChange={setDirectOnline}
+            onChange={next => {
+              setSelectedIp(null);
+              if (!next) setDirectOnline(false);
+              void patch({ remote_direct_origin: next }).then(refreshSettled);
+            }}
+          />
           {origin && <RelayAccess />}
           <div className="row remote-port-row">
             <div className="row-text">

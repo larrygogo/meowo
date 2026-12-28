@@ -14,7 +14,7 @@ import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
 import { icClock } from "../../icons/glyphs.chat";
 import { remoteUi } from "../../remoteMode";
-import { openAgentSettings } from "../../settingsNav";
+import { openAgentUsage } from "../../settingsNav";
 import { CardAnnouncer } from "../chat/cardAnnouncer";
 import { chatFailureText } from "../chat/chatFailure";
 import { WelcomePanel, type WelcomeInfo } from "../chat/WelcomePanel";
@@ -27,6 +27,8 @@ import type { SessionTasks } from "../../features/delegation/useSessionTasks";
 import type { LeadTaskState } from "../chat/LeadPanel";
 import { QueuedPrompts, queueAttachments } from "../chat/QueuedPrompts";
 import { QuoteSelection } from "../chat/QuoteSelection";
+import { ReviewBar } from "../chat/ReviewBar";
+import type { ReviewComment } from "../chat/diffComments";
 import { runningActivityView, RunningBar, SnakeSpinner, TurnAnnouncer, useCliStatusStore } from "../chat/RunningBar";
 import { SendErrorExits, type SendErrorExit } from "../chat/SendErrorExits";
 import { appConfirm } from "../../confirm";
@@ -118,6 +120,13 @@ type Props = {
   onPickOther?: (id: string) => void;
   /** 外壳的模型市场选中了这家的模型：交给这里的设置。 */
   pickModelRef: MutableRefObject<((id: string) => void) | null>;
+  /** Diff 行评论条（可选：接入后在输入框上方展示清空/撤销/插入，补齐有写无发闭环）。 */
+  review?: {
+    comments: readonly ReviewComment[];
+    onClear: () => void;
+    onRestore: (list: readonly ReviewComment[]) => void;
+    onInsert: () => void;
+  };
 };
 
 /** 还没有日志时的空列表：引用固定，滚动跟随不至于每次渲染都当成换了内容。 */
@@ -176,14 +185,18 @@ export function ChatSessionPage(props: Props) {
     shownFailureRef.current = { session: sessionId, seq: failure.seq };
     const actions: { label: string; run: () => void }[] = [];
     if (failure.kind === "auth" && !remoteUi()) {
-      actions.push({ label: t.chat.acpFailureLogin, run: () => { if (provider) openAgentSettings(provider); } });
+      // 登录与多账号都在 accounts 页；openAgentSettings 落到无登录钮的 account 页。
+      actions.push({ label: t.chat.acpFailureLogin, run: () => { if (provider) openAgentUsage(provider); } });
     }
     if (history?.chatTakeover && /40931|占用|occupied/i.test(failure.message)) {
       actions.push({
         label: t.chat.acpFailureTakeover,
         run: () => {
           void takeoverChatSession(sessionId)
-            .then(() => setSendError(""))
+            .then(() => {
+              setSendError("");
+              if (history?.chatContinue) return continueChatTurn(sessionId);
+            })
             .catch((error) => setSendError(formatBackendError(error, t.locale)));
         },
       });
@@ -213,7 +226,7 @@ export function ChatSessionPage(props: Props) {
       effort: !!settings.effortMenu,
       compact: chatUi?.compact_command === "/compact",
       undo: history.chatUndo,
-      usage: chatUi?.chat_host_commands.usage ?? false,
+      usage: !remoteUi() && (chatUi?.chat_host_commands.usage ?? false),
       fallback: chatUi?.slash_commands,
       text: {
         model: t.chat.chatSlashModel,
@@ -286,6 +299,7 @@ export function ChatSessionPage(props: Props) {
           setSendError("");
           props.onResume();
         } else {
+          if (remoteUi()) return "none";
           setSendError("");
           props.onUsage();
         }
@@ -647,6 +661,16 @@ export function ChatSessionPage(props: Props) {
           onEscEmpty={() => dockRef.current?.escFromComposer() ?? false}
           onTyping={() => { if (sendError) setSendError(""); }}
           above={<>
+            {props.review && (
+              <ReviewBar
+                key={sessionId}
+                comments={props.review.comments}
+                onClear={props.review.onClear}
+                onRestore={props.review.onRestore}
+                onInsert={props.review.onInsert}
+                onDismissFocus={() => draft.inputRef.current?.focus()}
+              />
+            )}
             {props.superseded}
             {notice && (settings.settings.deferredRequest ? (
               <div className="chat-deferred" role="status" data-tip={t.chat.settingsDeferredTip}>
@@ -678,7 +702,8 @@ export function ChatSessionPage(props: Props) {
             <span role="alert">{sendError}</span>
             <SendErrorExits
               key={sendError}
-              exit={sendErrorExit ?? {}}
+              // 对话会话没有终端视图：剥掉 terminal 标记，避免渲染注定无效的「去终端」按钮。
+              exit={sendErrorExit?.terminal ? { ...sendErrorExit, terminal: false } : (sendErrorExit ?? {})}
               sessionId={sessionId}
               onGoTerminal={() => {}}
               onDismiss={() => setSendError("")}

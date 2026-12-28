@@ -7,11 +7,12 @@ import { MenuButtonsMock } from "@/components/screenshots";
 import DemoFrame from "@/components/DemoFrame";
 import AgentMatrix from "@/components/AgentMatrix";
 import { type Lang } from "@/lib/i18n";
+import { getLatestRelease } from "@/lib/release";
 
 type Sec = { eyebrow: string; title: string; body: string; checks: string[] };
 
 type Content = {
-  head: { eyebrow: string; title: string; lead: string };
+  head: { eyebrow: string; title: string; lead: (tag?: string) => string };
   overview: { eyebrow: string; title: string };
   matrixHead: { eyebrow: string; title: string; lead: string };
   s4: Sec;
@@ -32,9 +33,17 @@ type Content = {
 
 const CONTENT: Record<Lang, Content> = {
   zh: {
-    head: { eyebrow: "功能", title: "功能", lead: "这一页按用途列出 Meowo 0.8.1 的功能，以及五家 Agent 各自支持哪些。" },
+    head: {
+      eyebrow: "功能",
+      title: "功能",
+      lead: (tag) => `这一页按用途列出当前版本${tag ? `（${tag}）` : ""}的主要功能，以及各家 Agent 各自支持哪些。`,
+    },
     overview: { eyebrow: "概览", title: "主要功能" },
-    matrixHead: { eyebrow: "五家 Agent", title: "各家 Agent 的支持情况", lead: "五家 CLI 能用的功能不完全一样，比如能不能在对话窗里回答提问、能不能读额度、能不能保存多个账号。下表逐项列出。" },
+    matrixHead: {
+      eyebrow: "Agent 能力",
+      title: "各家 Agent 的支持情况",
+      lead: "各家 CLI 支持的能力不完全一样，例如对话界面下能不能在卡片回答提问、能不能读额度、能不能保存多个账号或配 API 中转。下表与说明按源码声明逐项列出。",
+    },
     s5: {
       eyebrow: "终端菜单",
       title: "终端菜单显示成按钮",
@@ -43,34 +52,52 @@ const CONTENT: Record<Lang, Content> = {
     },
     moreHead: { eyebrow: "其他", title: "其他功能" },
     more: [
-      { title: "运行时防止休眠", body: "有会话在运行时电脑不会睡眠，屏幕照常熄灭。没有会话在运行时，交还系统的设置。" },
-      { title: "通知", body: "会话需要回复或出错时弹出系统通知，任务栏图标也会高亮。灵动岛弹出哪几类提醒、停留几秒，都可以设置。" },
-      { title: "外观", body: "可以选深色、浅色或跟随系统，界面缩放和对话内容宽度可调。开启「消息自动折叠」后，回合结束只显示最终回答。" },
-      { title: "代码托管", body: "在设置的「代码托管」里登录 GitHub，或添加 GitLab、Gitea、Bitbucket、Gitee 的令牌，可以在 Meowo 里看 PR、评审和合并，不依赖本机的 gh。" },
-      { title: "会话管理", body: "按工作区、状态和更新时间筛选会话，可以批量标记完成或恢复。" },
-      { title: "诊断日志", body: "设置里可以导出诊断日志，反馈问题时附上。" },
+      { title: "多目录工作区", body: "可以把多个项目文件夹归入同一个工作区，在「更改」和「文件」里统一查看，也支持在手机端新建工作区。" },
+      { title: "协作与子任务", body: "主会话可以拆分并调度多个子任务并行推进，在侧栏和右侧面板查看每个子任务的进度、对话和结果。" },
+      { title: "公共记忆", body: "在「设置 → 记忆」里按项目或工作区检索、批量确认、归档或遗忘记忆，对话里会标注当前引用了哪几条。" },
+      { title: "外观与灵动岛", body: "支持深色、浅色或跟随系统，界面缩放和对话内容宽度可调；回合结束后会自动折叠过程消息，只留最终回答。也可在「设置 → 外观」隐藏灵动岛。" },
+      { title: "集成与 Git 分支", body: "在「设置 → 集成」里登录 GitHub，或添加 GitLab、Gitea、Bitbucket、Gitee 令牌，不依赖本机 gh 即可评审和合并 PR；「更改」支持历史提交、file blame 与分支管理。" },
+      { title: "外部会话与试用版通道", body: "自己在终端里开的外部会话默认隐藏，可在「设置 → 会话 → 显示外部会话」打开；想提前试用新功能可在「设置 → 关于 → 接收试用版」切换。另有防止休眠、通知（含 Bark）与诊断日志导出。" },
     ],
     s4: {
       eyebrow: "对话窗口",
       title: "对话窗口",
-      body: "在对话窗里选 Agent 和目录，输入第一句话就新建会话。对话按消息、工具调用、子任务分开显示，待批准的命令和 Agent 的提问显示成卡片。",
-      checks: ["工具调用折叠成一行，展开可以看完整输入和输出；子任务有自己的时间线", "审批卡上写明这次操作会动到什么，比如工作区外的路径、删除文件、联网", "Agent 的选择题可以在卡片上回答", "可以粘贴图片，也可以截图后标出位置、加上说明再发送", "斜杠命令有补全，模型和权限模式在输入框旁切换", "长对话的右侧有消息导航，可以跳回自己之前发的某条消息", "会话运行在托管终端里，可以切到终端视图自己操作"],
+      body: "默认以对话界面新建会话，选 Agent、工作区和模型即可开始；也支持在已有对话里原地切换 Agent、账号和模型（桌面与手机均支持）。",
+      checks: ["工具调用折叠成一行，展开看完整输入输出；子任务有自己的时间线与进度", "审批卡写明会动到什么，如工作区外路径、删除文件、联网", "7 家深度档均支持在对话界面回答提问卡（Claude Code、Kimi 也支持终端会话）", "可粘贴图片、截图批注；新会话草稿与附件自动保存", "斜杠命令自动补全，长对话右侧有消息导航", "会话运行在托管终端里，可随时切到终端视图操作"],
     },
     panel: {
       eyebrow: "右侧面板",
       title: "右侧面板",
       body: "对话窗右侧是一排页签：更改、文件、终端、浏览器。页签可以拖动排序，右键可以批量关闭。每个会话记得自己开过哪些页签，会话结束或标记完成后，它打开的终端和浏览器会一起关闭。",
-      checks: ["「更改」页签显示 diff，左侧是新旧两列行号；可以对某一行写评论，再放进输入框发给 Agent", "「文件」页签浏览和预览项目文件；文件在后台被改动时会提示刷新；菜单里可以把路径添加到对话", "可以在会话目录里开多个终端；关闭仍有程序在运行的终端时会先确认", "浏览器有地址栏、前进后退和缩放；对话里的 localhost 链接会在面板里打开", "Claude Code、Codex 和 Kimi 的会话可以操作这个浏览器：打开网页、点击、输入、读取内容、截图。操作时能看到它的鼠标，你可以随时点「接管」，也可以在设置里关闭这项功能", "快捷键：Ctrl+Shift+G 打开更改，Ctrl+Shift+E 打开文件，Ctrl+Shift+B 打开浏览器"],
+      checks: [
+        "「更改」页签显示 diff 与新旧行号，可写行内评论、查历史提交与文件 blame，并在「分支」新建/切换/清理分支",
+        "「文件」页签支持浏览、预览、新建/重命名/删除与直接编辑保存（Ctrl+S / ⌘S）",
+        "可在会话目录里开多个终端；关闭仍有程序运行的终端会先确认",
+        "浏览器有地址栏、前进后退和缩放；对话里的 localhost 链接直接在面板里打开",
+        "Claude Code、Codex、Kimi、Antigravity CLI 和 OpenCode 均可操作此浏览器，随时可点「接管」或在设置里关闭",
+        "快捷键：Ctrl+Shift+G / ⌘⇧G 更改，Ctrl+Shift+E / ⌘⇧E 文件，Ctrl+Shift+B / ⌘⇧B 显隐右侧面板，Ctrl+T / ⌘T 新建浏览器，Ctrl+` / ⌘` 终端",
+      ],
     },
     mobile: {
-      eyebrow: "手机远程",
-      title: "手机远程",
-      body: "在设置里开启手机远程后，用手机扫码，就能在手机浏览器里打开 Meowo 的手机页，不需要安装 App。",
-      checks: ["在手机上处理命令审批和 Agent 的提问", "新建会话、分叉会话，在输入框里用 @ 引用文件", "查看托管终端的画面和这次的改动", "会话需要你时，通过 Bark（iPhone App）推送通知", "在手机上开关电脑的「运行时防止休眠」和推送", "导出对话；可以把页面添加到主屏幕", "支持局域网和 Tailscale，推荐只绑定 Tailscale 网卡"],
+      eyebrow: "移动端",
+      title: "手机远程与 P2P 直连",
+      body: "在「设置 → 移动端」开启远程访问后扫码配对，无需安装 App；提供局域网 / Tailscale 和 P2P 直连 / 自建中转两种路径。",
+      checks: [
+        "在手机上处理命令审批与 Agent 提问，也可切换 Agent、账号和模型",
+        "新建工作区、新建或分叉会话，在输入框里用 @ 引用文件",
+        "查看托管终端画面、改动与手机预览（localhost 页面）",
+        "在「设置 → 通知」配置 Bark（iPhone App）推送，会话需要你时及时提醒",
+        "在「设置 → 移动端 → 高级」管理端口、绑定网卡、P2P 直连与 TURN 中转分享链接",
+        "在手机上开关防休眠和推送，导出对话或添加到主屏幕",
+      ],
     },
-    acctHead: { eyebrow: "账号", title: "账号与 API 中转", lead: "Claude Code、Codex、Kimi 和 OpenCode 可以保存多个官方账号。没有官方账号的，可以给这家 Agent 配 API 中转。Antigravity CLI 只有一个账号，也不支持 API 中转。官方账号和中转只能二选一，开启中转后，官方额度不再适用。" },
-    acct1: { title: "多个官方账号", body: "每个账号有自己的登录凭据和会话历史。切换后，额度读数和登录状态跟着变。切换时，Claude Code、Codex 和 Kimi 会询问正在运行的会话要不要一起切过去。", rows: [{ av: "工", bg: "#d97757", name: "Claude · 工作", badge: "使用中", cls: "on" }, { av: "个", bg: "#5b8db8", name: "Claude · 个人", badge: "切换到此账号", cls: "off" }] },
-    acct2: { title: "API 中转", body: "给一家 Agent 填上中转地址、模型名和密钥，就能启用中转。模型名可以从推荐里选，也可以填中转商提供的其他名称。", rows: [{ av: "↳", bg: "#7a5bb8", name: "Kimi Code · 中转", badge: "中转", cls: "relay" }, { av: "官", bg: "#0f9e78", name: "Claude Code · 官方账号", badge: "官方", cls: "on" }] },
+    acctHead: {
+      eyebrow: "账号",
+      title: "账号与 API 中转",
+      lead: "Claude Code、Codex、Kimi、OpenCode 与 Grok 支持多个官方账号；除 Qwen Code 外，其余 6 家深度档均支持 API 中转。Antigravity CLI 只有一个官方账号，但支持与 API 中转互切且共享对话历史；额度读数方面，Antigravity 仅限 Windows，OpenCode 仅限 OpenCode Go。",
+    },
+    acct1: { title: "多个官方账号", body: "Claude Code、Codex、Kimi、OpenCode 与 Grok 可保存多个独立账号。切换时，Claude Code、Codex 和 Kimi 会询问运行中的会话是否一起切过去（Grok 跨账号不迁移会话）。", rows: [{ av: "工", bg: "#d97757", name: "Claude · 工作", badge: "使用中", cls: "on" }, { av: "个", bg: "#5b8db8", name: "Claude · 个人", badge: "切换到此账号", cls: "off" }] },
+    acct2: { title: "API 中转", body: "支持 Claude Code、Codex、Kimi（新版 CLI）、Antigravity CLI、OpenCode 与 Grok。填入中转地址、模型名和密钥即可启用；官方账号与中转互斥，中转下官方额度不适用。", rows: [{ av: "↳", bg: "#7a5bb8", name: "Antigravity · 中转", badge: "中转", cls: "relay" }, { av: "官", bg: "#0f9e78", name: "Claude Code · 官方账号", badge: "官方", cls: "on" }] },
     proxyHead: { eyebrow: "网络与代理", title: "代理设置", lead: "可以设置一个默认代理，也可以给每家 Agent 单独设置。Meowo 查询用量、安装 CLI 和启动会话时，都会使用对应的代理。" },
     proxy: [
       { title: "默认代理", body: "可选直连、跟随系统环境变量或自定义代理。没有单独设置的 Agent 使用默认代理。" },
@@ -82,9 +109,17 @@ const CONTENT: Record<Lang, Content> = {
     mac: { title: "macOS", body: "有刘海的 Mac 上，灵动岛围在刘海周围；没有刘海时，它在菜单栏里。", checks: ["有刘海时，额度和会话头像分别在刘海两侧", "没有刘海时，点菜单栏图标会在下方弹出面板", "菜单栏图标是一双会动的眼睛，旁边显示最需要处理的会话"] },
   },
   en: {
-    head: { eyebrow: "Features", title: "Features", lead: "This page lists the features in Meowo 0.8.1 by area, and which of them each of the five agents supports." },
+    head: {
+      eyebrow: "Features",
+      title: "Features",
+      lead: (tag) => `This page lists the features in the current release${tag ? ` (${tag})` : ""} by area, and what each agent supports.`,
+    },
     overview: { eyebrow: "Overview", title: "Main features" },
-    matrixHead: { eyebrow: "Five agents", title: "What each agent supports", lead: "The five CLIs don't all support the same features, for example answering questions in the chat window, reading quota or keeping several accounts. The table lists them one by one." },
+    matrixHead: {
+      eyebrow: "Agent support",
+      title: "What each agent supports",
+      lead: "The CLIs don't all support the same features, such as question cards in chat view, quota readouts, multiple accounts or API relay. The table and notes below reflect each plugin's declared capabilities.",
+    },
     s5: {
       eyebrow: "Terminal menus",
       title: "Terminal menus as buttons",
@@ -93,34 +128,52 @@ const CONTENT: Record<Lang, Content> = {
     },
     moreHead: { eyebrow: "Other", title: "Other features" },
     more: [
-      { title: "Keep awake while running", body: "While sessions are running, the computer doesn't sleep, and the screen still turns off. When nothing is running, the system's own settings apply again." },
-      { title: "Notifications", body: "A system notification appears when a session needs a reply or hits an error, and the taskbar icon is highlighted. You can choose which alerts the island shows and how long they stay." },
-      { title: "Appearance", body: "Choose dark, light or follow the system, and adjust UI scale and chat content width. With Auto-fold messages on, finished turns show only the final answer." },
-      { title: "Code hosting", body: "Sign in to GitHub under Settings › Code hosting, or add a token for GitLab, Gitea, Bitbucket or Gitee, to review, comment on and merge PRs inside Meowo. It doesn't depend on a local gh." },
-      { title: "Session manager", body: "Filter sessions by workspace, status and last update, and mark them done or restore them in bulk." },
-      { title: "Diagnostic log", body: "You can export a diagnostic log from Settings and attach it when you report a problem." },
+      { title: "Multi-folder workspaces", body: "Group multiple folders into one workspace, inspect Changes and Files across folders, and create workspaces from mobile." },
+      { title: "Collaboration & subtasks", body: "Main sessions can dispatch and coordinate subtasks in parallel, with progress, chat and results in the sidebar and right panel." },
+      { title: "Shared memory", body: "Search, batch-approve, archive or forget memories by project or workspace under Settings → Memory, and see which ones each chat referenced." },
+      { title: "Appearance & island", body: "Dark, light or follow system, plus UI scale and chat width. Finished turns fold automatically to keep the final reply clear. You can also hide the island under Settings → Appearance." },
+      { title: "Integrations & Git branches", body: "Sign in to GitHub or add GitLab, Gitea, Bitbucket or Gitee tokens under Settings → Integrations to review and merge PRs without local gh. Changes adds commit history, file blame and branch management." },
+      { title: "External sessions & beta channel", body: "External terminal sessions are hidden by default; enable them under Settings → Sessions → Show external sessions. Opt into beta builds under Settings → About → Get beta versions. Also includes keep-awake, Bark push and diagnostic logs." },
     ],
     s4: {
       eyebrow: "Chat window",
       title: "Chat window",
-      body: "Pick an agent and a folder in the chat window and type the first message to start a session. The conversation shows messages, tool calls and subagents separately, and commands pending approval and the agent's questions appear as cards.",
-      checks: ["Tool calls fold into one line; expand one to see the full input and output. Subagents have their own timeline", "Approval cards state what the action will touch, such as paths outside the workspace, deleted files or network access", "You can answer the agent's multiple-choice questions on the card", "Paste images, or take a screenshot, mark a spot and add a note before sending", "Slash commands have completion, and the model and permission mode can be switched next to the message box", "Long conversations have a message navigator on the right for jumping back to an earlier message of yours", "Sessions run in a managed terminal, and you can switch to the terminal view to type yourself"],
+      body: "New sessions open in chat view by default: pick an agent, workspace and model. You can also switch agent, account and model in place inside an existing chat (desktop and mobile).",
+      checks: ["Tool calls fold into one line; expand for full input/output. Subtasks have their own timeline", "Approval cards state what the command touches, such as paths outside the workspace, deletions or network", "All seven deep-tier agents support question cards in chat view (Claude Code and Kimi also in terminal)", "Paste images and annotate screenshots; new-session drafts and attachments save automatically", "Slash command completion and a message navigator for long chats", "Sessions run in a managed terminal; switch to the terminal view anytime"],
     },
     panel: {
       eyebrow: "Right panel",
       title: "Right panel",
       body: "The right side of the chat window holds a row of tabs: Changes, Files, Terminal and Browser. Drag tabs to reorder them, or right-click to close several at once. Each session remembers which tabs it had open, and the terminals and browsers it opened close when the session ends or is marked done.",
-      checks: ["The Changes tab shows the diff with old and new line numbers. You can comment on a line and add the comment to the message for the agent", "The Files tab browses and previews project files, tells you when a file changed in the background, and can add a path to the chat from its menu", "Open several terminals in the session folder. Closing one that still has a program running asks you first", "The browser has an address bar, back and forward, and zoom. localhost links in the chat open in the panel", "Claude Code, Codex and Kimi sessions can operate this browser: open pages, click, type, read content and take screenshots. You can see its cursor while it works, click Take over at any time, or turn the feature off in Settings", "Shortcuts: Ctrl+Shift+G opens Changes, Ctrl+Shift+E opens Files, Ctrl+Shift+B opens Browser"],
+      checks: [
+        "Changes shows diffs with old/new line numbers, line comments, commit history, file blame and branch create/switch/cleanup",
+        "Files supports browsing, previewing, creating/renaming/trashing and in-place editing (Ctrl+S / ⌘S)",
+        "Open several terminals in the session folder; closing one with a running program asks first",
+        "Browser has address bar, back/forward and zoom; localhost links in chat open directly in the panel",
+        "Claude Code, Codex, Kimi, Antigravity CLI and OpenCode can drive the panel browser; click Take over or disable it in Settings anytime",
+        "Shortcuts: Ctrl+Shift+G / ⌘⇧G Changes, Ctrl+Shift+E / ⌘⇧E Files, Ctrl+Shift+B / ⌘⇧B toggle panel, Ctrl+T / ⌘T new Browser tab, Ctrl+` / ⌘` Terminal",
+      ],
     },
     mobile: {
-      eyebrow: "Phone access",
-      title: "Phone access",
-      body: "After you turn on phone access in Settings and scan the QR code, your phone's browser opens Meowo's phone page. No app needs to be installed.",
-      checks: ["Handle command approvals and the agent's questions on your phone", "Start or fork sessions, and use @ in the message box to reference a file", "See the managed terminal and this session's changes", "Get a notification through Bark (an iPhone app) when a session needs you", "Turn the computer's keep-awake and push settings on or off from your phone", "Export a conversation, and add the page to your home screen", "Works over your LAN or Tailscale. Binding to the Tailscale interface only is recommended"],
+      eyebrow: "Mobile",
+      title: "Phone access & P2P direct",
+      body: "Turn on remote access under Settings → Mobile and scan the QR code to open Meowo in your phone browser with no app install, over LAN / Tailscale or P2P direct / self-hosted relay.",
+      checks: [
+        "Handle approvals and questions, and switch agent, account or model on your phone",
+        "Create workspaces, start or fork sessions, and reference files with @",
+        "View the managed terminal, changes and phone preview for localhost pages",
+        "Enable Bark push (iPhone app) under Settings → Notifications",
+        "Configure port, bind interface, P2P direct service and TURN relay share link under Settings → Mobile → Advanced",
+        "Toggle keep-awake and push, export chats or add to your home screen",
+      ],
     },
-    acctHead: { eyebrow: "Accounts", title: "Accounts and API relay", lead: "Claude Code, Codex, Kimi and OpenCode can keep several official accounts. Without an official account, you can set up an API relay for that agent. Antigravity CLI has one account and no API relay. It's either the official account or the relay: once the relay is on, the official quota no longer applies." },
-    acct1: { title: "Several official accounts", body: "Each account has its own credentials and session history. After you switch, the quota readout and sign-in status change with it. For Claude Code, Codex and Kimi, Meowo asks whether running sessions should switch too.", rows: [{ av: "W", bg: "#d97757", name: "Claude · Work", badge: "In use", cls: "on" }, { av: "P", bg: "#5b8db8", name: "Claude · Personal", badge: "Switch to this", cls: "off" }] },
-    acct2: { title: "API relay", body: "Enter a relay address, model name and key for an agent to turn on the relay. Choose a model name from the suggestions or enter another one your relay provides.", rows: [{ av: "↳", bg: "#7a5bb8", name: "Kimi Code · Relay", badge: "Relay", cls: "relay" }, { av: "O", bg: "#0f9e78", name: "Claude Code · Official", badge: "Official", cls: "on" }] },
+    acctHead: {
+      eyebrow: "Accounts",
+      title: "Accounts and API relay",
+      lead: "Claude Code, Codex, Kimi, OpenCode and Grok support multiple official accounts. Six deep-tier agents (all except Qwen Code) support API relay. Antigravity CLI keeps one official login that shares conversations with API relay; quota readouts cover Windows for Antigravity and OpenCode Go for OpenCode.",
+    },
+    acct1: { title: "Several official accounts", body: "Supported on Claude Code, Codex, Kimi, OpenCode and Grok. When switching, Claude Code, Codex and Kimi ask whether running sessions should switch too (Grok does not migrate sessions across accounts).", rows: [{ av: "W", bg: "#d97757", name: "Claude · Work", badge: "In use", cls: "on" }, { av: "P", bg: "#5b8db8", name: "Claude · Personal", badge: "Switch to this", cls: "off" }] },
+    acct2: { title: "API relay", body: "Supported on Claude Code, Codex, Kimi (modern CLI), Antigravity CLI, OpenCode and Grok. Fill in the relay address, model name and key; official account and relay are mutually exclusive, and official quota doesn't apply while using a relay.", rows: [{ av: "↳", bg: "#7a5bb8", name: "Antigravity · Relay", badge: "Relay", cls: "relay" }, { av: "O", bg: "#0f9e78", name: "Claude Code · Official", badge: "Official", cls: "on" }] },
     proxyHead: { eyebrow: "Network & proxy", title: "Proxy settings", lead: "Set one default proxy, or set one per agent. Meowo uses the matching proxy when it checks usage, installs a CLI and starts sessions." },
     proxy: [
       { title: "Default proxy", body: "Choose direct, follow the system environment variables, or a custom proxy. Agents without their own setting use the default." },
@@ -133,7 +186,8 @@ const CONTENT: Record<Lang, Content> = {
   },
 };
 
-export default function FeaturesContent({ lang }: { lang: Lang }) {
+export default async function FeaturesContent({ lang }: { lang: Lang }) {
+  const release = await getLatestRelease();
   const c = CONTENT[lang];
   return (
     <main>
@@ -141,7 +195,7 @@ export default function FeaturesContent({ lang }: { lang: Lang }) {
         <div className="container">
           <span className="eyebrow">{c.head.eyebrow}</span>
           <h1 className="h1">{c.head.title}</h1>
-          <p className="lead">{c.head.lead}</p>
+          <p className="lead">{c.head.lead(release?.tag)}</p>
         </div>
       </section>
 

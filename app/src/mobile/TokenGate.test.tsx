@@ -32,7 +32,7 @@ describe("手机配对页手动输入", () => {
     const fetchFn = stubFetch();
     render(<TokenGate><div>已进入</div></TokenGate>);
     fireEvent.change(screen.getByLabelText(/令牌/), { target: { value: input } });
-    fireEvent.click(screen.getByRole("button"));
+    fireEvent.click(screen.getByRole("button", { name: "连接" }));
     await waitFor(() => expect(screen.getByText("已进入")).toBeTruthy());
     expect((fetchFn.mock.calls[0][1]?.headers as Record<string, string>)["X-Meowo-Token"]).toBe(TOKEN);
     expect(getToken()).toBe(TOKEN);
@@ -42,7 +42,7 @@ describe("手机配对页手动输入", () => {
     const fetchFn = stubFetch();
     render(<TokenGate><div>已进入</div></TokenGate>);
     fireEvent.change(screen.getByLabelText(/令牌/), { target: { value: "http://192.168.1.8:18620/" } });
-    fireEvent.click(screen.getByRole("button"));
+    fireEvent.click(screen.getByRole("button", { name: "连接" }));
     expect(screen.getByRole("alert")).toBeTruthy();
     expect(fetchFn).not.toHaveBeenCalled();
   });

@@ -7,7 +7,7 @@
 /// hook 看到后唤醒模型——卡片不往终端写字，所以 Meowo 重启、手机断线都不会丢答复。
 
 import { busyProps } from "../../busyButton";
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type ReactNode, type RefObject } from "react";
 import { answerLeadGate, leadTaskSnapshot, retryLeadGateDelivery, type LeadGateDto, type LeadQuestionAnswerDto, type LeadTaskDto } from "../../api";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
@@ -417,7 +417,7 @@ export const LeadPanel = memo(function LeadPanel({ task, onClose, onOpenInPanel,
 /// 侧边面板里的 Lead 页签：关卡卡片（在等作答时）+ 完整的 Lead 面板，整页一起滚。
 /// 页签开着时停靠区不再放关卡卡片（见 DockWork），作答只在这里一处，免得两张同样的卡各答一次。
 /// 没有任务（任务被清掉、换了会话目录、还没读到）时如实说一句，读失败就报原因，不留空白。
-export function LeadPanelTab({ cwd, lead }: { cwd: string; lead: LeadTaskState }) {
+export function LeadPanelTab({ cwd, lead, escOverrideRef }: { cwd: string; lead: LeadTaskState; escOverrideRef?: MutableRefObject<(() => void) | null> }) {
   const t = useT();
   const { task, refresh, failure } = lead;
   if (!task) {
@@ -430,7 +430,7 @@ export function LeadPanelTab({ cwd, lead }: { cwd: string; lead: LeadTaskState }
   return (
     <div className="side-panel-lead">
       {task.gate?.status === "pending" && (
-        <LeadGateCard key={task.gate.id} cwd={cwd} gate={task.gate} onAnswered={refresh} onStale={refresh} />
+        <LeadGateCard key={task.gate.id} cwd={cwd} gate={task.gate} onAnswered={refresh} onStale={refresh} escOverrideRef={escOverrideRef} />
       )}
       <LeadPanel task={task} inPanel />
     </div>
@@ -519,7 +519,21 @@ type GateCardProps = {
   onAnswered: () => void;
   onStale?: () => void;
   returnFocusTo?: RefObject<HTMLElement | null>;
+  escOverrideRef?: MutableRefObject<(() => void) | null>;
 };
+
+function noteKeyDown(event: ReactKeyboardEvent<HTMLTextAreaElement>, onSubmit?: () => void, onCancel?: () => void) {
+  if (event.nativeEvent.isComposing) return;
+  if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && onSubmit) {
+    event.preventDefault();
+    onSubmit();
+  } else if (event.key === "Escape" && onCancel) {
+    // 驳回/意见框里按 Esc 只退出编辑态，不收起外层停靠面板或右侧面板。
+    event.preventDefault();
+    event.stopPropagation();
+    onCancel();
+  }
+}
 
 /// 多题卡（gate.questions）走逐题作答；其余照旧。
 export function LeadGateCard(props: GateCardProps) {
@@ -536,7 +550,9 @@ function LeadQuestionsCard({ cwd, gate, onAnswered, onStale, returnFocusTo }: Ga
   const questions = gate.questions ?? [];
   const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>({});
   const [busy, setBusy] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  useEffect(() => setSubmitted(false), [gate.id, gate.version]);
   const update = (id: string, next: Partial<QuestionDraft>) =>
     setDrafts((old) => ({ ...old, [id]: { ...(old[id] ?? { choice: null, text: "" }), ...next } }));
   const answers: LeadQuestionAnswerDto[] = questions.flatMap((q) => {
@@ -546,11 +562,11 @@ function LeadQuestionsCard({ cwd, gate, onAnswered, onStale, returnFocusTo }: Ga
     return d?.choice && q.options.some((o) => o.id === d.choice) ? [{ question: q.id, choice: d.choice, text: "" }] : [];
   });
   const send = () => {
-    if (busy || !answers.length) return;
+    if (busy || submitted || !answers.length) return;
     setBusy(true);
     setError(null);
     answerLeadGate(cwd, gate.id, "answers", "", gate.version, { answers })
-      .then(onAnswered)
+      .then(() => { setSubmitted(true); onAnswered(); })
       .catch((e) => {
         setError(formatBackendError(e, t.locale));
         if (STALE_GATE.test(e instanceof Error ? e.message : String(e ?? ""))) onStale?.();
@@ -597,19 +613,24 @@ function LeadQuestionsCard({ cwd, gate, onAnswered, onStale, returnFocusTo }: Ga
               )}
               {writing && (
                 <textarea className="lead-gate-note" rows={2} placeholder={t.chat.leadGateOwnAnswer} aria-labelledby={promptId}
-                  value={d?.text ?? ""} onChange={(e) => update(q.id, { text: e.target.value })} />
+                  value={d?.text ?? ""} onChange={(e) => update(q.id, { text: e.target.value })}
+                  onKeyDown={(e) => noteKeyDown(e, send)} />
               )}
             </li>
           );
         })}
       </ol>
+      {submitted && <div className="lead-gate-submitted" role="status">{t.chat.leadGateAnswered}</div>}
       {error && <div className="lead-gate-error" role="alert">{error}</div>}
     </ApprovalCard>
   );
 }
 
 /// 驳回验收时逐项写意见：只列这次要 leader 签的项，空着的不发。
-function LeadCheckNotes({ items, notes, onChange }: { items: { id: string; check: string }[]; notes: Record<string, string>; onChange: (id: string, value: string) => void }) {
+function LeadCheckNotes({ items, notes, onChange, onSubmit, onCancel }: {
+  items: { id: string; check: string }[]; notes: Record<string, string>; onChange: (id: string, value: string) => void;
+  onSubmit?: () => void; onCancel?: () => void;
+}) {
   const t = useT();
   if (!items.length) return null;
   return (
@@ -618,14 +639,15 @@ function LeadCheckNotes({ items, notes, onChange }: { items: { id: string; check
         <li key={item.id}>
           <span className="lead-check-notes-t">{item.check}</span>
           <textarea className="lead-gate-note" rows={1} placeholder={t.chat.leadGateCheckNote} aria-label={`${item.check} · ${t.chat.leadGateCheckNote}`}
-            value={notes[item.id] ?? ""} onChange={(e) => onChange(item.id, e.target.value)} />
+            value={notes[item.id] ?? ""} onChange={(e) => onChange(item.id, e.target.value)}
+            onKeyDown={(e) => noteKeyDown(e, onSubmit, onCancel)} />
         </li>
       ))}
     </ul>
   );
 }
 
-function LeadSingleGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo }: GateCardProps) {
+function LeadSingleGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo, escOverrideRef }: GateCardProps) {
   const t = useT();
   const direct = DIRECT_KINDS.has(gate.kind);
   const stale = gate.kind === "C" && gate.review ? staleReviewChecks(gate.review) : [];
@@ -642,7 +664,9 @@ function LeadSingleGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo }: G
   const setCheckNote = (id: string, value: string) => setCheckNotes((old) => ({ ...old, [id]: value }));
   const scope = gate.kind === "C" && gate.review ? gate.review.checks.filter((check) => check.leader && !check.waived && !check.passes) : [];
   const [busy, setBusy] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  useEffect(() => setSubmitted(false), [gate.id, gate.version]);
   const noteRef = useRef<HTMLTextAreaElement>(null);
   const choices = gateChoices(gate, t);
   // 哪个选项要求写意见由 gateChoices 一处决定，这里和提示语都只读这个标记（PR #156 审查：条件写了三遍）。
@@ -664,11 +688,22 @@ function LeadSingleGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo }: G
   useEffect(() => {
     if (showNote) noteRef.current?.focus({ preventScroll: true });
   }, [showNote]);
+  // 桌面端 inline 取消只退编辑态，保留 gateNoteDrafts（与手机 BottomSheet 一致）。
+  const cancelNote = useCallback(() => {
+    if (writing) setChoice(null);
+    else if (noteOpen) setNoteOpen(false);
+    setError(null);
+  }, [writing, noteOpen]);
+  useEffect(() => {
+    if (!escOverrideRef || !showNote || noteInSheet || (!writing && !noteOpen)) return;
+    escOverrideRef.current = cancelNote;
+    return () => { if (escOverrideRef.current === cancelNote) escOverrideRef.current = null; };
+  }, [escOverrideRef, showNote, noteInSheet, writing, noteOpen, cancelNote]);
   // 正在提交的那一项：一步提交的按钮也要显示「提交中」，手机中继慢时不然像没点上（做空审查）。
   const [sending, setSending] = useState<string | null>(null);
   const send = (id: string) => {
     const want = choices.find((c) => c.id === id);
-    if (busy || (want?.requiresNote && !note.trim())) return;
+    if (busy || submitted || (want?.requiresNote && !note.trim())) return;
     setBusy(true);
     setSending(id);
     setError(null);
@@ -677,7 +712,7 @@ function LeadSingleGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo }: G
     const perCheck = id === "reject" ? Object.entries(checkNotes).filter(([, v]) => v.trim()).map(([checkId, v]) => ({ id: checkId, note: v.trim() })) : [];
     const sent = showNote ? note.trim() : "";
     (perCheck.length ? answerLeadGate(cwd, gate.id, id, sent, gate.version, { checkNotes: perCheck }) : answerLeadGate(cwd, gate.id, id, sent, gate.version))
-      .then(() => { gateNoteDrafts.delete(draftKey); onAnswered(); })
+      .then(() => { gateNoteDrafts.delete(draftKey); setSubmitted(true); onAnswered(); })
       .catch((e) => {
         setError(formatBackendError(e, t.locale));
         if (STALE_GATE.test(e instanceof Error ? e.message : String(e ?? ""))) onStale?.();
@@ -698,7 +733,7 @@ function LeadSingleGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo }: G
   } else if (writing && picked) {
     actions = (
       <>
-        <button type="button" {...busyProps(busy, () => { setChoice(null); setNote(""); setError(null); })}>{t.chat.leadGateCancel}</button>
+        <button type="button" {...busyProps(busy, cancelNote)}>{t.chat.leadGateCancel}</button>
         <button type="button" className="btn-primary" disabled={needsNote && !note.trim()} {...busyProps(busy, () => send(picked.id))}>
           {busy ? t.chat.leadGateSending : t.chat.leadGateSend}
         </button>
@@ -753,11 +788,13 @@ function LeadSingleGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo }: G
         <BottomSheet title={picked.label} onClose={() => { setChoice(null); setError(null); }}>
           <div className="lead-note-sheet">
             <textarea ref={noteRef} className="lead-gate-note" rows={5} placeholder={placeholder} aria-label={placeholder} autoFocus
-              value={note} onChange={(e) => setNote(e.target.value)} />
-            {picked.id === "reject" && <LeadCheckNotes items={scope} notes={checkNotes} onChange={setCheckNote} />}
+              value={note} onChange={(e) => setNote(e.target.value)}
+              onKeyDown={(e) => noteKeyDown(e, () => send(picked.id), cancelNote)} />
+            {picked.id === "reject" && <LeadCheckNotes items={scope} notes={checkNotes} onChange={setCheckNote} onSubmit={() => send(picked.id)} onCancel={cancelNote} />}
+            {submitted && <div className="lead-gate-submitted" role="status">{t.chat.leadGateAnswered}</div>}
             {error && <div className="lead-gate-error" role="alert">{error}</div>}
             <div className="lead-note-sheet-actions">
-              <button type="button" {...busyProps(busy, () => { setChoice(null); setError(null); })}>{t.chat.leadGateCancel}</button>
+              <button type="button" {...busyProps(busy, cancelNote)}>{t.chat.leadGateCancel}</button>
               <button type="button" className="btn-primary" disabled={needsNote && !note.trim()} {...busyProps(busy, () => send(picked.id))}>
                 {busy ? t.chat.leadGateSending : t.chat.leadGateSend}
               </button>
@@ -768,8 +805,9 @@ function LeadSingleGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo }: G
       ) : showNote ? (
         <>
           <textarea ref={noteRef} className="lead-gate-note" rows={2} placeholder={placeholder} aria-label={placeholder}
-            value={note} onChange={(e) => setNote(e.target.value)} />
-          {writing && picked?.id === "reject" && <LeadCheckNotes items={scope} notes={checkNotes} onChange={setCheckNote} />}
+            value={note} onChange={(e) => setNote(e.target.value)}
+            onKeyDown={(e) => noteKeyDown(e, () => { if (writing && picked) send(picked.id); else if (!direct && choice) send(choice); }, writing || noteOpen ? cancelNote : undefined)} />
+          {writing && picked?.id === "reject" && <LeadCheckNotes items={scope} notes={checkNotes} onChange={setCheckNote} onSubmit={picked ? () => send(picked.id) : undefined} onCancel={cancelNote} />}
           {/* 自己点开的可选意见可以收回（收回即清空，免得藏着的字被发出去）。 */}
           {noteOpen && !needsNote && !writing && (
             <button type="button" className="lead-gate-more lead-gate-add-note" onClick={() => { setNoteOpen(false); setNote(""); }}>{t.chat.leadGateRemoveNote}</button>
@@ -778,6 +816,7 @@ function LeadSingleGateCard({ cwd, gate, onAnswered, onStale, returnFocusTo }: G
       ) : !direct && (
         <button type="button" className="lead-gate-more lead-gate-add-note" onClick={() => setNoteOpen(true)}>{t.chat.leadGateAddNote}</button>
       )}
+      {submitted && <div className="lead-gate-submitted" role="status">{t.chat.leadGateAnswered}</div>}
       {error && <div className="lead-gate-error" role="alert">{error}</div>}
     </ApprovalCard>
   );

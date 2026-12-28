@@ -1,9 +1,10 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { itemMerge, type ItemDto } from "../../api";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
-import { useDismissable } from "../../hooks/useDismissable";
 import { busyProps } from "../../busyButton";
+import { AppModal } from "../../views/AppModal";
+import { Dropdown } from "../../views/menu";
 import { Icon } from "../../icons/Icon";
 import { icClose } from "../../icons/glyphs";
 
@@ -19,19 +20,19 @@ export function ItemMergeModal({
   onClose: () => void;
 }) {
   const t = useT();
-  const dialogRef = useRef<HTMLDivElement | null>(null);
-  useDismissable(dialogRef, { open: true, onClose, outsideEvent: "pointerdown" });
-
   const [sourceId, setSourceId] = useState<number>(() => candidates[0]?.id ?? 0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const effectiveSourceId = candidates.some((cand) => cand.id === sourceId)
+    ? sourceId
+    : (candidates[0]?.id ?? 0);
 
   const confirm = async () => {
-    if (!sourceId || busy) return;
+    if (!effectiveSourceId || busy) return;
     setBusy(true);
     setError(null);
     try {
-      const merged = await itemMerge(target.id, sourceId);
+      const merged = await itemMerge(target.id, effectiveSourceId);
       onMerged(merged);
       onClose();
     } catch (err) {
@@ -42,15 +43,8 @@ export function ItemMergeModal({
   };
 
   return (
-    <div className="item-modal-backdrop" role="presentation">
-      <div
-        ref={dialogRef}
-        className="item-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="item-merge-title"
-        data-testid="item-merge-modal"
-      >
+    <AppModal label={t.items.mergeTitle} className="item-modal" onClose={onClose}>
+      <div data-testid="item-merge-modal">
         <header className="item-modal-head">
           <h2 id="item-merge-title">{t.items.mergeTitle}</h2>
           <button type="button" className="item-modal-close" aria-label={t.chat.close} onClick={onClose}>
@@ -66,20 +60,16 @@ export function ItemMergeModal({
           {candidates.length === 0 ? (
             <div className="item-modal-empty">{t.items.mergeNoCandidates}</div>
           ) : (
-            <label className="item-field">
+            <div className="item-field" data-testid="item-merge-source-select">
               <span>{t.items.mergeSource}</span>
-              <select
-                value={sourceId}
-                onChange={(e) => setSourceId(Number(e.target.value))}
-                data-testid="item-merge-source-select"
-              >
-                {candidates.map((cand) => (
-                  <option key={cand.id} value={cand.id}>
-                    {cand.title}
-                  </option>
-                ))}
-              </select>
-            </label>
+              <Dropdown
+                align="left"
+                value={effectiveSourceId}
+                label={t.items.mergeSource}
+                options={candidates.map((cand) => ({ value: cand.id, label: cand.title }))}
+                onChange={(nextId) => setSourceId(nextId)}
+              />
+            </div>
           )}
           {error && <div className="item-modal-error" role="alert">{error}</div>}
         </div>
@@ -90,7 +80,7 @@ export function ItemMergeModal({
           <button
             type="button"
             className="item-btn btn-primary"
-            disabled={candidates.length === 0 || !sourceId}
+            disabled={candidates.length === 0 || !effectiveSourceId}
             {...busyProps(busy, () => void confirm())}
             data-testid="item-merge-confirm"
           >
@@ -98,6 +88,6 @@ export function ItemMergeModal({
           </button>
         </footer>
       </div>
-    </div>
+    </AppModal>
   );
 }

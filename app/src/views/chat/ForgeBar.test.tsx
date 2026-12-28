@@ -113,9 +113,9 @@ describe("#19 推送", () => {
     handler = (command) => (command === "git_job_status" ? { state: "failed", push: null, error: "git/push_auth" } : null);
     renderBar();
     fireEvent.click(await screen.findByRole("button", { name: /推送 ↑2/ }));
-    expect((await screen.findByRole("alert")).textContent).toContain("推送认证失败，检查 git 凭据");
+    expect((await screen.findByRole("alert")).textContent).toContain("推送认证失败。请到「设置 › 集成」或系统凭据管理器检查凭据");
     const cases: [string, string, string][] = [
-      ["git/push_auth", "推送认证失败，检查 git 凭据", "Push failed to sign in. Check your git credentials."],
+      ["git/push_auth", "推送认证失败。请到「设置 › 集成」或系统凭据管理器检查凭据", "Push failed to sign in. Check your credentials in Settings › Integrations or your system credential manager"],
       ["git/push_rejected", "远端有新提交，先拉取再推", "The remote has new commits. Pull first."],
       ["git/push_protected: GH006: Protected branch update failed", "分支受保护，推送被拒: GH006: Protected branch update failed", "The branch is protected. Push rejected.: GH006: Protected branch update failed"],
       ["git/push_hook: lint failed", "推送钩子没通过: lint failed", "A pre-push hook failed: lint failed"],

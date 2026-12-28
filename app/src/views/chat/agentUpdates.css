@@ -5,7 +5,7 @@
   width: 320px;
   max-height: 65vh;
   overflow: auto;
-  font-size: 12px;
+  font-size: var(--text-xs);
   line-height: 16px;
 }
 .chat-sidebar-footer .cli-update-list { left: var(--sp-8); right: auto; }
@@ -17,4 +17,4 @@
   padding: var(--sp-8);
 }
 .cli-update-info { flex: 1; min-width: 0; display: grid; overflow-wrap: anywhere; }
-.cli-update-info [role="alert"] { color: var(--cc-error-text); }
+.cli-update-info [role="alert"] { color: var(--cc-fail-text); }

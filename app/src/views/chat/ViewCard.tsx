@@ -17,6 +17,7 @@ import { icCollapse, icExpand } from "../../icons/glyphs.chat";
 import { useT } from "../../i18n";
 import { openLink } from "../../api";
 import { pushEscLayer } from "../../escLayers";
+import { useHistoryLayer } from "../../hooks/useHistoryLayer";
 import { remoteUi } from "../../remoteMode";
 import { ChatActionsContext } from "./chatActions";
 import { ImageFailure } from "./ChatImage";
@@ -376,6 +377,7 @@ export function ViewCard({ view }: { view: ViewReceipt }) {
   const close = useCallback(() => setZoomed(false), []);
   const ask = useLinkAsk();
   useZoomEsc(zoomed, close);
+  useHistoryLayer(zoomed, close, remoteUi());
   // 上限约半屏：一张卡不该把对话挤得只剩它；页面更高时在卡内滚。
   const maxHeight = Math.max(240, Math.round(window.innerHeight * 0.55));
 
@@ -450,6 +452,7 @@ export function ViewZoom({ id, title, caption, action, onClose }: {
   const [missing, setMissing] = useState(false);
   const ask = useLinkAsk();
   useZoomEsc(true, onClose);
+  useHistoryLayer(true, onClose, remoteUi());
   const zoomTop = measureChromeTop();
   return createPortal(
     <>

@@ -12,6 +12,7 @@
 
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { openSettingsAt } from "../../settingsNav";
+import { imeComposing } from "../../ime";
 import { useTauriEvent } from "../../hooks/useTauriEvent";
 import {
   GITHUB_CHANGED_EVENT,
@@ -574,11 +575,31 @@ export function ForgeBar({ repo, sessionCwd, sessionId, active, onChanged }: {
 
       {prOpen && prForm && forge?.prDefaults && (
         // 创建中不许关（P-8：以前创建中 Esc 也能关，关掉后成没成都看不到）。
-        <AppModal label={ft.prFormTitle(forge.prDefaults.base)} onClose={() => { if (busyRef.current !== "pr") setPrOpen(false); }}>
+        <AppModal
+          label={ft.prFormTitle(forge.prDefaults.base)}
+          onClose={() => { if (busyRef.current !== "pr") setPrOpen(false); }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !imeComposing(e) && busyRef.current === null && prForm.title.trim()) {
+              e.preventDefault();
+              void createPr();
+            }
+          }}
+        >
           <div className="chat-modal-title">{ft.prFormTitle(forge.prDefaults.base)}</div>
           <label className="ns-field">
             <span className="ns-label">{t.forge.prTitle}</span>
-            <input className="ns-input" value={prForm.title} autoFocus onChange={(e) => setPrForm({ ...prForm, title: e.target.value })} />
+            <input
+              className="ns-input"
+              value={prForm.title}
+              autoFocus
+              onChange={(e) => setPrForm({ ...prForm, title: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !imeComposing(e) && busyRef.current === null && prForm.title.trim()) {
+                  e.preventDefault();
+                  void createPr();
+                }
+              }}
+            />
           </label>
           <label className="ns-field">
             <span className="ns-label">{t.forge.prBody}</span>

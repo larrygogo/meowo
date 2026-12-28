@@ -38,6 +38,17 @@ try {
   }
   console.log("src-tauri/icons:", updated.join(" "));
 
+  // Android / Chrome maskable 图标：铺满与 manifest 一致的 #101112 底色，猫眼缩进中央 80% 安全圆内，
+  // 避免圆形 / 水滴 / 方圆遮罩裁边。和 icon.svg 保持同一几何比例。
+  const maskableSvg = `<svg width="512" height="512" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <rect width="1024" height="1024" fill="#101112"/>
+  <circle cx="407" cy="512" r="77" fill="#d4f64c"/>
+  <circle cx="617" cy="512" r="77" fill="#d4f64c"/>
+</svg>`;
+  const maskablePath = path.join(iconsDir, "icon-maskable-512.png");
+  await sharp(Buffer.from(maskableSvg)).png().toFile(maskablePath);
+  console.log("wrote src-tauri/icons/icon-maskable-512.png");
+
   // README 与官网用 256 的 logo；favicon 与应用 ico 是同一份。
   const logo256 = await sharp(master).resize(256, 256).png().toBuffer();
   for (const rel of ["docs/images/logo.png", "site/public/logo.png"]) {

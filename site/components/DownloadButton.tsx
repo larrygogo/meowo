@@ -1,12 +1,15 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { DownloadIcon } from "./icons";
 import type { Asset } from "@/lib/release";
-import type { Lang } from "@/lib/i18n";
+import { withLang, type Lang } from "@/lib/i18n";
 
-// "macos" = 认出是 Mac 但分不清芯片（Safari 没有 userAgentData），按 Apple 芯片处理。
+// "macos" = 认出是 Mac 但分不清芯片（Safari/Firefox 没有 userAgentData），默认按 Apple 芯片处理，
+// 同时在按钮旁提供「Intel Mac？」轻链切换，避免老 Intel 用户误下错包。
 type Platform = "windows" | "macos-arm" | "macos-intel" | "macos" | null;
+type StartedKey = "win" | "mac-arm" | "mac-intel";
 
 type Props = {
   windows: Asset | null;
@@ -16,6 +19,8 @@ type Props = {
   fallbackHref: string;
   className?: string;
   lang?: Lang;
+  /** 当前版本号（如 v0.9.11），紧凑显示在按钮下方。 */
+  version?: string;
 };
 
 const LABELS = {
@@ -24,12 +29,24 @@ const LABELS = {
     macosIntel: "下载 .dmg（Intel Mac）",
     windows: "下载 .exe（Windows）",
     latest: "下载最新版",
+    osWindows: "Windows x64",
+    osMacArm: "macOS Apple 芯片",
+    osMacIntel: "macOS Intel",
+    osMacUnknown: "macOS（默认 Apple 芯片）",
+    intelPrompt: "Intel Mac？",
+    armPrompt: "Apple 芯片？",
   },
   en: {
     macosArm: "Download .dmg (Apple silicon)",
     macosIntel: "Download .dmg (Intel Mac)",
     windows: "Download .exe (Windows)",
     latest: "Download latest",
+    osWindows: "Windows x64",
+    osMacArm: "macOS Apple silicon",
+    osMacIntel: "macOS Intel",
+    osMacUnknown: "macOS (defaults to Apple silicon)",
+    intelPrompt: "Intel Mac?",
+    armPrompt: "Apple silicon?",
   },
 };
 
@@ -48,7 +65,7 @@ function detectBase(): "windows" | "macos" | null {
 
 // Mac 的芯片只有 Chromium 系（Chrome / Edge / Arc）能经 userAgentData 报出来；
 // Safari 与 Firefox 拿不到，UA 串里 Apple 芯片也伪装成 "Intel Mac OS X"，不能拿它判。
-// 认不出时按 Apple 芯片给：Sonoma 能装的机器里 Apple 芯片占绝大多数，下载页另有 Intel 入口。
+// 认不出时按 Apple 芯片给：Sonoma 能装的机器里 Apple 芯片占绝大多数，同时在旁给 Intel 切换入口。
 async function detect(): Promise<Platform> {
   const base = detectBase();
   if (base !== "macos") return base;
@@ -71,8 +88,12 @@ export default function DownloadButton({
   fallbackHref,
   className = "btn btn-primary btn-lg",
   lang = "zh",
+  version,
 }: Props) {
+  const router = useRouter();
   const [platform, setPlatform] = useState<Platform>(null);
+  const [manualMac, setManualMac] = useState<"arm" | "intel" | null>(null);
+
   useEffect(() => {
     let alive = true;
     void detect().then((p) => {
@@ -86,27 +107,69 @@ export default function DownloadButton({
   const t = LABELS[lang];
   let asset: Asset | null = null;
   let label = t.latest;
+  let osMeta = "";
+  let startedKey: StartedKey | null = null;
+
   if (platform === "windows" && windows) {
     asset = windows;
     label = t.windows;
-  } else if (platform === "macos-intel" && macosIntel) {
-    asset = macosIntel;
-    label = t.macosIntel;
-  } else if ((platform === "macos-arm" || platform === "macos") && macosArm) {
-    asset = macosArm;
-    label = t.macosArm;
+    osMeta = t.osWindows;
+    startedKey = "win";
+  } else if (platform === "macos-intel" || (platform === "macos" && manualMac === "intel")) {
+    if (macosIntel) {
+      asset = macosIntel;
+      label = t.macosIntel;
+      osMeta = t.osMacIntel;
+      startedKey = "mac-intel";
+    }
+  } else if (platform === "macos-arm" || platform === "macos") {
+    if (macosArm) {
+      asset = macosArm;
+      label = t.macosArm;
+      osMeta = platform === "macos" && manualMac !== "arm" ? t.osMacUnknown : t.osMacArm;
+      startedKey = "mac-arm";
+    }
   }
+
   const href = asset ? asset.url : fallbackHref;
   const external = href.startsWith("http");
+  const showMacSwitch = platform === "macos" && (macosArm || macosIntel);
+  const showMeta = Boolean(version || osMeta || showMacSwitch);
+
+  const onDownloadClick = () => {
+    if (!asset || !startedKey) return;
+    // 延迟切到下一步引导页，避免抢在浏览器发起文件下载之前取消请求。
+    const nextUrl = `${withLang(lang, "/download")}/?started=${startedKey}`;
+    window.setTimeout(() => {
+      router.push(nextUrl);
+    }, 350);
+  };
 
   return (
-    <a
-      className={className}
-      href={href}
-      {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
-    >
-      <DownloadIcon />
-      {label}
-    </a>
+    <div className="dl-btn-wrap">
+      <a
+        className={className}
+        href={href}
+        onClick={onDownloadClick}
+        {...(external ? { rel: "noopener noreferrer" } : {})}
+      >
+        <DownloadIcon />
+        {label}
+      </a>
+      {showMeta && (
+        <span className="dl-btn-meta">
+          {[version, osMeta].filter(Boolean).join(" · ")}
+          {showMacSwitch && (
+            <button
+              type="button"
+              className="dl-intel-link"
+              onClick={() => setManualMac((cur) => (cur === "intel" ? "arm" : "intel"))}
+            >
+              {manualMac === "intel" ? t.armPrompt : t.intelPrompt}
+            </button>
+          )}
+        </span>
+      )}
+    </div>
   );
 }

@@ -21,8 +21,8 @@ export type PanelTab =
   | { key: string; type: "lead" }
   /** 事项进展页签（当前方案、进展台账与关联子会话）：只在该会话属于某条事项时可用。 */
   | { key: string; type: "item" }
-  /** 主会话派出的子任务。task 是正在看的那件，没有就是列表。 */
-  | { key: string; type: "tasks"; task?: string };
+  /** 主会话派出的子任务。task 是正在看的那件，没有就是列表；taskView 记住对话/记录视图。 */
+  | { key: string; type: "tasks"; task?: string; taskView?: "chat" | "record" };
 
 export type PanelTabType = PanelTab["type"];
 
@@ -77,10 +77,25 @@ export function consumeReveal(state: PanelState, nonce: number): PanelState {
   return state.reveal?.nonce === nonce ? { ...state, reveal: null } : state;
 }
 
-/** 子任务页签里换一件看，null 回到列表。 */
+/** 子任务页签里换一件看，null 回到列表（保留视图模式偏好）。 */
 export function selectTask(state: PanelState, task: string | null): PanelState {
   const tab = state.tabs.find((item) => item.type === "tasks");
-  return tab ? updateTab(state, tab.key, () => ({ key: tab.key, type: "tasks", ...(task ? { task } : {}) })) : state;
+  return tab && tab.type === "tasks"
+    ? updateTab(state, tab.key, () => ({
+      key: tab.key,
+      type: "tasks",
+      ...(task ? { task } : {}),
+      ...(tab.taskView ? { taskView: tab.taskView } : {}),
+    }))
+    : state;
+}
+
+/** 更新子任务页签内的视图模式（对话 / 记录）。 */
+export function setTasksView(state: PanelState, taskView: "chat" | "record"): PanelState {
+  const tab = state.tabs.find((item) => item.type === "tasks");
+  return tab && tab.type === "tasks"
+    ? updateTab(state, tab.key, () => ({ ...tab, taskView }))
+    : state;
 }
 
 /** 新开一个终端 / 浏览器页签，加在最右边并切过去。 */
@@ -182,7 +197,8 @@ function isTab(value: unknown): value is PanelTab {
     case "item":
       return true;
     case "tasks":
-      return tab.task === undefined || typeof tab.task === "string";
+      return (tab.task === undefined || typeof tab.task === "string")
+        && (tab.taskView === undefined || tab.taskView === "chat" || tab.taskView === "record");
     case "term":
       return typeof tab.cwd === "string";
     case "browser":

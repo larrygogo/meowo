@@ -1,11 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { busyProps } from "../../busyButton";
 import type { Delegation } from "../../generated/contracts/Delegation";
 import { useT } from "../../i18n";
-import { Icon } from "../../icons/Icon";
-import { icStopCircle } from "../../icons/glyphs";
 import { eventText } from "./TaskEvents";
-import { TaskAge, TaskField, TaskMark } from "./TaskParts";
+import { StopTaskButton, TaskAge, TaskField, TaskMark } from "./TaskParts";
 import { TaskRequests } from "./TaskRequests";
 import { RECENT } from "../../views/chat/TasksPanel";
 import { canReassign, canStop, canTalk, latestNews, taskName, taskNeedsYou } from "./taskList";
@@ -20,14 +17,18 @@ function TaskAct({ task, tasks, actions, onReassign }: { task: Delegation; tasks
   const { locale, delegation: t } = useT();
   const dirs = useMemo(() => [task.cwd], [task.cwd]);
   const news = latestNews(task);
-  if (task.state !== "waiting" && task.state !== "failed" && task.childId !== null && tasks.awaiting.has(task.childId)) {
-    return <TaskRequests sessionId={task.childId} owner={`#${task.number} ${taskName(task.goal)}`} journal={null} dirs={dirs} />;
-  }
+  const hasApproval = task.childId !== null && tasks.awaiting.has(task.childId);
+  // 审批卡优先露出，但永不提前 return 吞掉 deliveryBlocked、actions.error 或重派出口（与 TaskDetail 同一口径）。
   return <>
-    {news && <p className={"task-say" + (task.state === "failed" ? " is-failed" : "")}>{eventText(news, locale)}</p>}
+    {hasApproval && (
+      <TaskRequests sessionId={task.childId!} owner={`#${task.number} ${taskName(task.goal)}`} journal={null} dirs={dirs} />
+    )}
+    {news && (!hasApproval || task.state === "waiting" || task.state === "failed") && (
+      <p className={"task-say" + (task.state === "failed" ? " is-failed" : "")}>{eventText(news, locale)}</p>
+    )}
     {task.deliveryBlocked === "delegation/profile" && <p className="delegation-blocked">{t.profileBlocked}</p>}
     {actions.error && <div role="alert" className="task-problem">{actions.error}</div>}
-    {canTalk(task) && (task.state === "waiting" || task.state === "failed")
+    {!hasApproval && canTalk(task) && (task.state === "waiting" || task.state === "failed")
       && <TaskField kind={task.state === "waiting" ? "answer" : "add"} actions={actions} />}
     {!task.model && task.state === "waiting" && <p className="delegation-note">{t.legacy}</p>}
     {onReassign && canReassign(task) && <div className="task-buttons">
@@ -39,18 +40,25 @@ function TaskAct({ task, tasks, actions, onReassign }: { task: Delegation; tasks
 function TaskItem({ task, tasks, onOpen, onReassign }: {
   task: Delegation; tasks: SessionTasks; onOpen: () => void; onReassign: Reassign;
 }) {
-  const { locale, delegation: t } = useT();
+  const { locale } = useT();
   const news = latestNews(task);
   const actions = useTaskActions(task, tasks.refresh);
   const open = taskNeedsYou(task, tasks.awaiting);
   const row = useRef<HTMLButtonElement>(null);
-  // 处理完这一块就收起，原来在里面的焦点接回这一行，键盘才能接着走。
+  // 处理完这一块就收起：若仍有其他待处理执行者则顺移焦点到下一个，否则接回这一行。
   const inside = useRef(false);
+  const pendingIdsRef = useRef<readonly string[]>([]);
+  pendingIdsRef.current = tasks.groups.pending.map((item) => item.taskId);
   useEffect(() => {
     if (open) return;
-    if (inside.current && document.activeElement === document.body) row.current?.focus({ preventScroll: true });
+    if (inside.current && document.activeElement === document.body) {
+      const nextId = pendingIdsRef.current.find((id) => id !== task.taskId);
+      const listEl = row.current?.closest(".task-list");
+      const nextEl = nextId ? listEl?.querySelector<HTMLElement>(`[data-task="${nextId}"]`) : null;
+      (nextEl ?? row.current)?.focus({ preventScroll: true });
+    }
     inside.current = false;
-  }, [open]);
+  }, [open, task.taskId]);
   return <li className="task-item" data-open={open || undefined}>
     <div className="task-line">
       <button type="button" className="task-row" data-task={task.taskId} ref={row} onClick={onOpen}>
@@ -59,8 +67,7 @@ function TaskItem({ task, tasks, onOpen, onReassign }: {
         <TaskAge task={task} />
         {!open && news && <span className="task-news">{eventText(news, locale)}</span>}
       </button>
-      {canStop(task) && <button type="button" className="icon-btn task-stop" aria-label={t.stopOne(taskName(task.goal))} data-tip={t.stop}
-        {...busyProps(actions.busy, () => void actions.act("stop"))}><Icon glyph={icStopCircle} size={16} /></button>}
+      {canStop(task) && <StopTaskButton task={task} busy={actions.busy} onStop={() => void actions.act("stop")} />}
     </div>
     {!open && actions.error && <div role="alert" className="task-problem">{actions.error}</div>}
     {open && <div className="task-act" onFocus={() => { inside.current = true; }}

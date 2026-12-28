@@ -311,7 +311,9 @@ describe("RemoteUsage", () => {
       fireEvent.click(await screen.findByRole("button", { name: "切换到工作" }));
       await waitFor(() => expect(api.setActiveProfile).toHaveBeenCalledWith("claude", "work"));
       await waitFor(() => expect(api.getAccounts).toHaveBeenCalledTimes(2));
-      expect(api.sessionsOffActiveProfileCount).not.toHaveBeenCalled();
+      expect(api.sessionsOffActiveProfileCount).toHaveBeenCalledWith("claude");
+      expect(await screen.findByText(/还有 2 个会话仍在旧账号/)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "立即切换" })).toBeTruthy();
       expect(confirm.appConfirm).not.toHaveBeenCalled();
       expect(api.applyActiveProfileToSessions).not.toHaveBeenCalled();
     });

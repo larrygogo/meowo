@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { invoke, eventListeners, queueFallback } from "./chatWindow.harness";
+import { clearTaskViewCacheForTest } from "../features/delegation/TaskDetail";
 import { ChatWindow } from "./ChatWindow";
 import type { Delegation } from "../generated/contracts/Delegation";
 import type { DelegationAction } from "../generated/contracts/DelegationAction";
@@ -91,6 +92,13 @@ const offers = (name: string) => {
   return found;
 };
 const showRecord = () => menu("记录");
+const stopTask = () => {
+  click("停止");
+  fireEvent.click(screen.getByRole("button", { name: /停止「/ }));
+};
+beforeEach(() => {
+  clearTaskViewCacheForTest();
+});
 const type = (name: string, text: string) => fireEvent.change(screen.getByRole("textbox", { name }), { target: { value: text } });
 const field = (name = "补充要求") => screen.getByRole<HTMLTextAreaElement>("textbox", { name });
 
@@ -332,7 +340,7 @@ describe("对话页里的执行者", () => {
     await open();
     expect(screen.getByText(/旧任务未记录模型.*查看记录.*停止任务/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "继续" })).toBeNull();
-    menu("停止");
+    stopTask();
     await waitFor(() => expect(action).toHaveBeenCalledWith(expect.objectContaining({ kind: "stop" })));
   });
 
@@ -354,7 +362,7 @@ describe("对话页里的执行者", () => {
     click("发送答复");
     await waitFor(() => expect(action).toHaveBeenCalledWith(expect.objectContaining({ dispatchId: "d1", kind: "answer", body: "保留旧版" })));
     fireEvent.click(document.querySelector<HTMLElement>('[data-task="task"]')!);
-    menu("停止");
+    stopTask();
     await waitFor(() => expect(action).toHaveBeenCalledWith(expect.objectContaining({ kind: "stop" })));
   });
 
@@ -419,7 +427,7 @@ describe("对话页里的执行者", () => {
     await update(task({ state: "paused" }));
     click("继续");
     await waitFor(() => expect(offers("暂停")).toBe(true));
-    menu("停止");
+    stopTask();
     await screen.findAllByText("正在停止");
     expect(screen.queryByRole("button", { name: "重新安排" })).toBeNull();
     await update(task({ state: "stopped", canReassign: true, workspaceWrite: true }));

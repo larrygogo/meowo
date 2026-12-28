@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { busyProps } from "../../busyButton";
 import type { Delegation } from "../../generated/contracts/Delegation";
 import { useT } from "../../i18n";
@@ -9,12 +9,17 @@ import { ActionMenu } from "../../views/menu";
 import { TaskConversation } from "./TaskConversation";
 import { eventText, TaskEvents, TaskIdentity } from "./TaskEvents";
 import type { Reassign } from "./TaskRows";
-import { TaskAge, TaskField, TaskMark } from "./TaskParts";
-import { canReassign, canStop, canTalk, latestNews, taskName } from "./taskList";
+import { StopTaskButton, TaskAge, TaskField, TaskMark } from "./TaskParts";
+import { canReassign, canStop, canTalk, latestNews, taskName, taskNeedsYou } from "./taskList";
 import type { SessionTasks } from "./useSessionTasks";
 import { useTaskActions, type TaskActions } from "./useTaskActions";
 
 const WORKING: ReadonlySet<Delegation["state"]> = new Set(["running", "idle", "waiting"]);
+// 记住每个 (主会话, 执行者) 最近看的是「对话」还是「记录」，切主会话再切回时不重置回对话。
+const taskViewCache = new Map<string, "chat" | "record">();
+export function clearTaskViewCacheForTest() {
+  taskViewCache.clear();
+}
 
 /** 对话下方只放此刻用得上的那一个操作，其余在「更多操作」里。 */
 function TaskFoot({ task, tasks, actions, asking, onReassign }: {
@@ -39,36 +44,77 @@ function TaskFoot({ task, tasks, actions, asking, onReassign }: {
     {model && state === "paused" && <div className="task-buttons">
       <button type="button" className="btn-primary" {...busyProps(busy, () => void act("resume"))}>{t.resume}</button>
     </div>}
-    {onReassign && canReassign(task) && <div className="task-buttons">
-      <button type="button" className="btn-secondary" data-tip={t.reassignTip} onClick={() => onReassign(task)}>{t.reassign}</button>
+    {((onReassign && canReassign(task)) || canStop(task)) && <div className="task-buttons">
+      {onReassign && canReassign(task) && (
+        <button type="button" className="btn-secondary" data-tip={t.reassignTip} onClick={() => onReassign(task)}>{t.reassign}</button>
+      )}
+      {canStop(task) && (
+        <StopTaskButton variant="secondary" task={task} busy={busy} onStop={() => void act("stop")} />
+      )}
     </div>}
   </>;
 }
 
-export function TaskDetail({ task, tasks, onBack, onReassign }: {
+export function TaskDetail({ task, tasks, onBack, onReassign, onSelectNext }: {
   task: Delegation; tasks: SessionTasks; onBack: () => void; onReassign: Reassign;
+  /** 跳到另一个待处理执行者（多个待处理时露出计数与跳转按钮）。 */
+  onSelectNext?: (taskId: string) => void;
 }) {
-  const t = useT().delegation;
+  const fullT = useT();
+  const t = fullT.delegation;
   const actions = useTaskActions(task, tasks.refresh);
   const { busy, act } = actions;
   // 执行者自己的会话就在主区域开着，这里只看记录。
   const child = tasks.worker ? null : task.childId;
-  const [record, setRecord] = useState(child === null);
+  const viewKey = `${tasks.sessionId}:${task.taskId}`;
+  const [record, setRecordState] = useState(() => (child === null ? true : taskViewCache.get(viewKey) === "record"));
+  const setRecord = (next: boolean) => {
+    setRecordState(next);
+    if (child !== null) taskViewCache.set(viewKey, next ? "record" : "chat");
+  };
+  useEffect(() => {
+    setRecordState(child === null ? true : taskViewCache.get(viewKey) === "record");
+  }, [child, viewKey]);
   const [asking, setAsking] = useState(false);
   const back = useRef<HTMLButtonElement>(null);
+  const nextPendingBtn = useRef<HTMLButtonElement>(null);
+  const pending = tasks.groups.pending;
+  const pendingIndex = pending.findIndex((item) => item.taskId === task.taskId);
+  const nextPending = onSelectNext
+    ? (pendingIndex >= 0
+      ? (pending.length > 1 ? pending[(pendingIndex + 1) % pending.length] : null)
+      : pending[0] ?? null)
+    : null;
+  const showPendingNav = !!nextPending && (pending.length > 1 || pendingIndex < 0);
+  const focusAfterSettle = () => {
+    // 若当前任务刚处理完且还有别的待处理项，优先把焦点引导到「下一个待处理」而非返回列表。
+    if (nextPending && nextPendingBtn.current) {
+      nextPendingBtn.current.focus({ preventScroll: true });
+      return;
+    }
+    back.current?.focus({ preventScroll: true });
+  };
+  const needs = taskNeedsYou(task, tasks.awaiting);
+  const wasNeedsRef = useRef(needs);
+  useEffect(() => {
+    if (wasNeedsRef.current && !needs && document.activeElement === document.body) {
+      focusAfterSettle();
+    }
+    wasNeedsRef.current = needs;
+  });
   const onShown = (shown: boolean) => {
-    // 审批卡收起时焦点若在卡上会掉到页面顶端，接回这件任务。
-    if (asking && !shown && document.activeElement === document.body) back.current?.focus({ preventScroll: true });
+    // 审批卡收起时焦点若在卡上会掉到页面顶端，优先移向下一个待处理，否则接回返回钮。
+    if (asking && !shown && document.activeElement === document.body) focusAfterSettle();
     setAsking(shown);
   };
   const leave = () => { if (record && child !== null) setRecord(false); else onBack(); };
+  // 运行中任务的「停止」已提升到 footer 次级操作位，不再藏进更多操作菜单里重复出现。
   const items = tasks.worker ? [] : [
     ...(task.model && WORKING.has(task.state) ? [{ key: "pause", label: t.pause, onSelect: () => { if (!busy) void act("pause"); } }] : []),
     ...(child === null ? [] : [
       { key: "record", label: record ? t.conversation : t.record, onSelect: () => setRecord(!record) },
       { key: "open", label: t.openMain, onSelect: () => tasks.onSelectSession(child) },
     ]),
-    ...(canStop(task) ? [{ key: "stop", label: t.stop, danger: true, onSelect: () => { if (!busy) void act("stop"); } }] : []),
   ];
   return <div className="task-detail">
     <header className="task-head">
@@ -80,6 +126,22 @@ export function TaskDetail({ task, tasks, onBack, onReassign }: {
       <TaskAge task={task} />
       <ActionMenu items={items} label={t.more} />
     </header>
+    {showPendingNav && nextPending && (
+      <div className="task-pending-nav" role="status">
+        <span>
+          {pendingIndex >= 0 ? `${fullT.vocab.session.pending} ${pendingIndex + 1}/${pending.length}` : t.pending(pending.length)}
+        </span>
+        <button
+          type="button"
+          ref={nextPendingBtn}
+          className="btn-secondary task-next-pending"
+          data-tip={taskName(nextPending.goal)}
+          onClick={() => onSelectNext?.(nextPending.taskId)}
+        >
+          {`#${nextPending.number} ${taskName(nextPending.goal)} →`}
+        </button>
+      </div>
+    )}
     {/* 审批卡随对话挂着，看记录时也不能漏掉，所以换到记录只藏不卸。 */}
     {child !== null && <div className={"task-chat" + (record ? " is-record" : "")}>
       <TaskConversation key={child} sessionId={child} owner={`#${task.number} ${taskName(task.goal)}`} visible={!record} onRequest={onShown} />

@@ -77,7 +77,7 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onDraftDeleted, o
   const form = useNewSessionForm(prefillCwd, (prefill.provider ?? null) as AgentId | null, initialDraft);
   const { cwd, setCwd, provider, setProvider, recent, hooks, busy, phase, repairing, error, setError, agents, avail, opts, setOpts,
     activeProfiles, relayPins, relaySwitch, pickApiModel, loginOperations, swappedFrom, launchOptions, warn, needLogin, cliDefaults, effort, modelCatalog, uncertainModels, modelCatalogReady, dynamicChoices,
-    surface, setSurface, supportsChat, switcher } = form;
+    surface, setSurface, supportsChat, switcher, loginFocusTick, otherLoggedInProvider, hasOtherAccount } = form;
   // 账号只有一个模型时也能调思考等级。模型由账号固定，思考等级只作用于这次启动。
   const apiSwitch = relaySwitch[provider];
   const pinnedTip = (pinned: string) => apiSwitch ? (remote ? t.newSession.launchOption.model : t.newSession.relayAccountModel) : t.newSession.relayPinnedModel(pinned);
@@ -134,10 +134,22 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onDraftDeleted, o
   const [pasting, setPasting] = useState(0);
   const isChildMode = prefill.itemId != null && prefill.itemRole === "child";
   const textRef = useRef<HTMLTextAreaElement>(null);
-  // 打开即可打字：九成场景目录已按最近一次预填好，第一步就是写第一句话。
-  // 手机不抢焦点：一聚焦就弹软键盘盖住半屏，而手机上第一步多半是点项目或换 Agent。
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在打开时聚焦一次，之后不随宽度变化重来
-  useEffect(() => { if (!phone) textRef.current?.focus(); }, []);
+  const wsWrapRef = useRef<HTMLDivElement>(null);
+  const goInstallBtnRef = useRef<HTMLButtonElement>(null);
+  const loginBtnRef = useRef<HTMLButtonElement>(null);
+  const repairHooksBtnRef = useRef<HTMLButtonElement>(null);
+  const openWorkspacePicker = () => wsWrapRef.current?.querySelector<HTMLButtonElement>(".nsp-ws-btn")?.click();
+  const phoneRef = useRef(phone);
+  phoneRef.current = phone;
+  // 打开即可打字：若此时已有弹窗开着则不抢弹窗焦点；手机不抢焦点以免弹出软键盘遮住半屏。
+  useEffect(() => {
+    if (phoneRef.current || document.querySelector('[role="dialog"], [aria-modal="true"]')) return;
+    textRef.current?.focus();
+  }, []);
+  // 登录成功后把焦点还给输入框。
+  useEffect(() => {
+    if (loginFocusTick > 0 && !phone) textRef.current?.focus();
+  }, [loginFocusTick, phone]);
 
   useEffect(() => {
     if (!dropped || dropped.paths.length === 0) return;
@@ -171,8 +183,12 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onDraftDeleted, o
   }, [cwd, onOpenSession]);
 
   async function pickFolder() {
-    const picked = await open({ directory: true });
-    if (typeof picked === "string") { setCwd(normalizePath(picked)); setError(null); }
+    try {
+      const picked = await open({ directory: true });
+      if (typeof picked === "string") { setCwd(normalizePath(picked)); setError(null); }
+    } catch (e) {
+      setError(formatBackendError(e, t.locale));
+    }
   }
 
   async function deleteCurrentDraft() {
@@ -199,7 +215,11 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onDraftDeleted, o
 
   async function submit() {
     if (pasting > 0 || savingDraft) return;
-    if (!cwd.trim()) { setError(t.newSession.workspaceRequired); return; }
+    if (!cwd.trim()) {
+      setError(t.newSession.workspaceRequired);
+      if (!phone) openWorkspacePicker();
+      return;
+    }
     // 发出去前把还没存回的改动写进草稿，主线标题、附件与第一句话保持一致。
     if (draftId != null) {
       setSavingDraft(true);
@@ -213,9 +233,17 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onDraftDeleted, o
       }
     }
     const launched = await form.launch();
-    // N-1（走查 2026-11-12）：失败后焦点回到输入框，改完目录或 Agent 直接再按回车。启动期间输入框改成
-    // 只读而不是 disabled（被禁用的聚焦控件会把焦点踢到 body）；发送钮同理用 aria-disabled。
-    if (!launched) { window.setTimeout(() => textRef.current?.focus(), 0); return; }
+    // 失败时按原因把焦点移到对应的操作按钮，没有明确动作按钮再回输入框。
+    if (!launched) {
+      window.setTimeout(() => {
+        if (avail?.length === 0 && goInstallBtnRef.current) goInstallBtnRef.current.focus();
+        else if (needLogin && loginBtnRef.current) loginBtnRef.current.focus();
+        else if (warn && repairHooksBtnRef.current) repairHooksBtnRef.current.focus();
+        else if (!cwd.trim()) openWorkspacePicker();
+        else textRef.current?.focus();
+      }, 0);
+      return;
+    }
     // 启动成功会清草稿；这页没碰过的、写给别的工作区的正文和附件放回去，不跟着这条会话一起清掉。
     if (!ownsTextRef.current && initialDraft && (initialDraft.prompt || initialDraft.attachments.length > 0)) {
       saveStoredNewSessionDraft({ prompt: initialDraft.prompt, attachments: initialDraft.attachments, promptCwd: initialDraft.promptCwd });
@@ -470,49 +498,97 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onDraftDeleted, o
           </div>
         </div>
   );
-  const notes = (
-        <div className="nsp-notes">
-          {avail === null && <div className="nsp-note">{t.newSession.detectingAgents}</div>}
-          {avail?.length === 0 && (
-            <div className="nsp-note is-warn" data-testid="nsp-no-agents">
-              <span>{t.newSession.noAgents}</span>
-              {/* 安装要在电脑上跑安装脚本，远程浏览器做不了：说明原因（m10）。 */}
-              {remote ? <span>{t.newSession.installOnHost}</span> : (
-                <button type="button" className="nsp-note-btn" onClick={() => openSettingsAt("account")}>{t.newSession.goInstall}</button>
-              )}
-            </div>
+  const switchAccountLabel = t.newSession.switchAccount;
+  const criticalNotesContent = (
+    <>
+      {avail?.length === 0 && (
+        <div className="nsp-note is-warn" data-testid="nsp-no-agents">
+          <span>{t.newSession.noAgents}</span>
+          {/* 安装要在电脑上跑安装脚本，远程浏览器做不了：说明原因（m10）。 */}
+          {remote ? <span>{t.newSession.installOnHost}</span> : (
+            <button ref={goInstallBtnRef} type="button" className="nsp-note-btn" onClick={() => openSettingsAt("account")}>{t.newSession.goInstall}</button>
           )}
-          {swappedFrom && avail && avail.length > 0 && (
-            <div className="nsp-note" data-testid="nsp-agent-swapped">{t.newSession.agentSwapped(agentName(agents ?? [], swappedFrom), agentName(agents ?? [], provider))}</div>
-          )}
-          {avail && avail.length > 0 && warn && (
-            <div className="nsp-note is-warn" data-testid="nsp-hooks-warn">
-              <span>{hooks[provider] === "unknown" ? t.newSession.hooksUnknown : t.newSession.hooksMissing}</span>
-              <button type="button" className="nsp-note-btn" {...busyProps(repairing, () => void form.repairHooks())}>
-                {repairing ? t.newSession.repairingHooks : t.newSession.repairHooks}
-              </button>
-            </div>
-          )}
-          {avail && avail.length > 0 && needLogin && (
-            <div className="nsp-note is-warn" data-testid="nsp-login-warn">
-              <span>{loginOperations.isPending(provider) ? t.newSession.loggingIn : t.newSession.notLoggedIn}</span>
-              {/* 登录要在电脑上拉起终端、在电脑的浏览器里授权，远程浏览器做不了：说明原因。 */}
-              {remote ? <span>{t.newSession.loginOnHost}</span> : (
-                <button type="button" className="nsp-note-btn" data-testid="nsp-login" onClick={() => void (loginOperations.isPending(provider) ? form.cancelLoginWait() : form.doLogin())}>
-                  {loginOperations.isPending(provider) ? t.newSession.cancelLogin : t.newSession.login}
+        </div>
+      )}
+      {avail && avail.length > 0 && needLogin && (
+        <div className="nsp-note is-warn" data-testid="nsp-login-warn">
+          <span>{loginOperations.isPending(provider) ? t.newSession.loggingIn : t.newSession.notLoggedIn}</span>
+          {/* 登录要在电脑上拉起终端、在电脑的浏览器里授权，远程浏览器做不了；若有别的已登录/API 账号则给切换出口。 */}
+          {remote ? (
+            <>
+              <span>{t.newSession.loginOnHost}</span>
+              {hasOtherAccount && (
+                <button
+                  type="button"
+                  className="nsp-note-btn"
+                  data-testid="nsp-switch-account"
+                  onClick={() => {
+                    if (otherLoggedInProvider) { setProvider(otherLoggedInProvider); setError(null); }
+                    else document.querySelector<HTMLButtonElement>('[data-testid="nsp-option-model"]')?.click();
+                  }}
+                >
+                  {switchAccountLabel}
                 </button>
               )}
-            </div>
+            </>
+          ) : (
+            <button ref={loginBtnRef} type="button" className="nsp-note-btn" data-testid="nsp-login" onClick={() => void (loginOperations.isPending(provider) ? form.cancelLoginWait() : form.doLogin())}>
+              {loginOperations.isPending(provider) ? t.newSession.cancelLogin : t.newSession.login}
+            </button>
           )}
-          {accountName && <div className="nsp-note" data-testid="nsp-active-profile">{t.newSession.activeProfile(accountName)}</div>}
-          {/* N-2：分步状态，读屏经 role=status 念出来。 */}
-          {busy && phase && (
-            <div className="nsp-note" role="status" data-testid="nsp-phase">
-              {t.newSession.phaseStarting(agentName(agents ?? [], provider))}
-            </div>
-          )}
-          {error && <div className="nsp-note is-error" role="alert" data-testid="nsp-error">{error}</div>}
         </div>
+      )}
+      {error && (
+        <div className="nsp-note is-error" role="alert" data-testid="nsp-error">
+          <span className="nsp-error-text">{error}</span>
+          <button
+            type="button"
+            className="nsp-error-close"
+            aria-label={t.settings.close}
+            data-tip={t.settings.close}
+            onClick={() => setError(null)}
+          >
+            <Icon glyph={icClose} size={12} />
+          </button>
+        </div>
+      )}
+    </>
+  );
+  const infoNotesContent = (
+    <>
+      {avail === null && <div className="nsp-note">{t.newSession.detectingAgents}</div>}
+      {swappedFrom && avail && avail.length > 0 && (
+        <div className="nsp-note" data-testid="nsp-agent-swapped">{t.newSession.agentSwapped(agentName(agents ?? [], swappedFrom), agentName(agents ?? [], provider))}</div>
+      )}
+      {avail && avail.length > 0 && warn && (
+        <div className="nsp-note is-warn" data-testid="nsp-hooks-warn">
+          <span>{hooks[provider] === "unknown" ? t.newSession.hooksUnknown : t.newSession.hooksMissing}</span>
+          <button ref={repairHooksBtnRef} type="button" className="nsp-note-btn" {...busyProps(repairing, () => void form.repairHooks())}>
+            {repairing ? t.newSession.repairingHooks : t.newSession.repairHooks}
+          </button>
+        </div>
+      )}
+      {accountName && <div className="nsp-note" data-testid="nsp-active-profile">{t.newSession.activeProfile(accountName)}</div>}
+      {/* N-2：分步状态，读屏经 role=status 念出来。 */}
+      {busy && phase && (
+        <div className="nsp-note" role="status" data-testid="nsp-phase">
+          {t.newSession.phaseStarting(agentName(agents ?? [], provider))}
+        </div>
+      )}
+    </>
+  );
+  const hasCriticalNotes = avail?.length === 0 || !!(avail && avail.length > 0 && needLogin) || !!error;
+  const criticalNotes = hasCriticalNotes ? <div className="nsp-notes nsp-notes-critical">{criticalNotesContent}</div> : null;
+  const notes = (
+    <div className="nsp-notes">
+      {criticalNotesContent}
+      {infoNotesContent}
+    </div>
+  );
+  const infoNotes = (
+    <div className="nsp-notes">
+      {infoNotesContent}
+    </div>
   );
 
   if (phone) {
@@ -584,7 +660,7 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onDraftDeleted, o
           <h1 className="nsp-hero-title">{isDraftMode ? t.items.draftPageTitle : t.newSession.title}</h1>
         </div>
         {/* 输入框上方一行放「会话怎么开」：在哪个目录、以对话还是 CLI 打开。 */}
-        <div className="nsp-where" data-testid="nsp-where">
+        <div className="nsp-where" data-testid="nsp-where" ref={wsWrapRef}>
           <WorkspacePicker
             cwd={cwd}
             dirs={dirs}
@@ -592,7 +668,14 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onDraftDeleted, o
             onTogglePin={(dir, pin) => void pinWorkspace(dir, pin).catch(() => {})}
             onPick={(dir) => { setCwd(dir); setError(null); }}
             onPickFolder={remote ? () => setBrowsing(true) : () => void pickFolder()}
-            onCreateWorkspace={() => openWorkspaceEditor({ hub: null, onSaved: (ws) => { setCwd(ws.hub); setError(null); } })}
+            onCreateWorkspace={() => openWorkspaceEditor({
+              hub: null,
+              onSaved: (ws) => {
+                setCwd(ws.hub);
+                setError(null);
+                window.requestAnimationFrame(() => textRef.current?.focus());
+              },
+            })}
           />
           {surfacePill}
         </div>
@@ -618,9 +701,10 @@ export function NewSessionPage({ prefill, dropped, onLaunched, onDraftDeleted, o
           </div>
         )}
         {orphansBlock}
+        {criticalNotes}
         {composer}
 
-        {notes}
+        {infoNotes}
 
         {recentSessions && recentSessions.items.length > 0 && onOpenSession && (
           <section className="nsp-recent" aria-label={t.newSession.recentSessions} data-testid="nsp-recent">

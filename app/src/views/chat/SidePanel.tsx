@@ -79,7 +79,7 @@ export const SidePanel = memo(function SidePanel(props: Props) {
     : null;
 
   const [overflowing, setOverflowing] = useState(false);
-  const [menu, setMenu] = useState<{ x: number; y: number; items: (PathMenuItem | "sep")[] } | null>(null);
+  const [menu, setMenu] = useState<{ source: "all" | "new" | "tab"; x: number; y: number; items: (PathMenuItem | "sep")[] } | null>(null);
   const launchItems = (): PathMenuItem[] => {
     const open = new Set(state.tabs.map((tab) => tab.type));
     const items: PathMenuItem[] = [];
@@ -107,7 +107,7 @@ export const SidePanel = memo(function SidePanel(props: Props) {
       { key: "right", label: t.chat.tabCloseRight, icon: null, onSelect: () => actions.close(tab.key, "right") },
       { key: "all", label: t.chat.tabCloseAll, icon: null, onSelect: () => actions.close(tab.key, "all") },
     );
-    setMenu({ x, y, items });
+    setMenu({ source: "tab", x, y, items });
   };
 
   return (
@@ -140,9 +140,11 @@ export const SidePanel = memo(function SidePanel(props: Props) {
             data-tip={t.chat.panelAllTabs}
             aria-label={t.chat.panelAllTabs}
             aria-haspopup="menu"
+            aria-expanded={menu?.source === "all"}
             onClick={(event) => {
               const rect = event.currentTarget.getBoundingClientRect();
-              setMenu(menu ? null : {
+              setMenu(menu?.source === "all" ? null : {
+                source: "all",
                 x: rect.right - 240,
                 y: rect.bottom + 4,
                 items: state.tabs.map((tab) => ({
@@ -164,9 +166,10 @@ export const SidePanel = memo(function SidePanel(props: Props) {
           data-tip={t.chat.panelNewTab}
           aria-label={t.chat.panelNewTab}
           aria-haspopup="menu"
+          aria-expanded={menu?.source === "new"}
           onClick={(event) => {
             const rect = event.currentTarget.getBoundingClientRect();
-            setMenu(menu ? null : { x: rect.right - 220, y: rect.bottom + 4, items: launchItems() });
+            setMenu(menu?.source === "new" ? null : { source: "new", x: rect.right - 220, y: rect.bottom + 4, items: launchItems() });
           }}
         >
           <Icon glyph={icPlus} size={14} />
@@ -236,7 +239,7 @@ export const SidePanel = memo(function SidePanel(props: Props) {
           />
         )
         : <p className="side-panel-empty">{t.chat.diffNoRepo}</p>)}
-      {active?.type === "lead" && !collapsed && <LeadPanelTab cwd={cwd} lead={model.lead ?? NO_LEAD} />}
+      {active?.type === "lead" && !collapsed && <LeadPanelTab cwd={cwd} lead={model.lead ?? NO_LEAD} escOverrideRef={escOverrideRef} />}
       {active?.type === "item" && !collapsed && model.itemData && (
         <ItemProgressPanel
           item={model.itemData.item}
@@ -423,8 +426,7 @@ function TabBar({ state, actions, title, onContextMenu, closeLabel, agentBusy, a
             className={"side-panel-tab" + (isActive ? " is-active" : "") + (drag?.key === tab.key ? " is-dragging" : "")}
             // 只留图标时名字不可见：无障碍名显式给，悬停走应用内提示（data-tip），不再叠一个原生 title。
             aria-label={name}
-            title={compact ? undefined : tab.type === "browser" ? tab.url : name}
-            data-tip={compact ? name : undefined}
+            data-tip={compact ? name : tab.type === "browser" ? tab.url : name}
             onClick={() => { if (!dragRef.current?.moved) actions.activate(tab.key); }}
             onAuxClick={(event) => { if (event.button === 1) { event.preventDefault(); actions.close(tab.key); } }}
             onContextMenu={(event) => { event.preventDefault(); onContextMenu(tab, event.clientX, event.clientY); }}
@@ -437,14 +439,13 @@ function TabBar({ state, actions, title, onContextMenu, closeLabel, agentBusy, a
             {ICONS[tab.type]}
             <span className="side-panel-tab-name">{name}</span>
             {waitingLabel
-              ? <span className="side-panel-tab-waiting" title={waitingLabel} aria-label={waitingLabel} />
-              : agentBusy(tab) && <span className="side-panel-tab-agent" title={agentLabel} aria-label={agentLabel} />}
+              ? <span className="side-panel-tab-waiting" data-tip={waitingLabel} aria-label={waitingLabel} />
+              : agentBusy(tab) && <span className="side-panel-tab-agent" data-tip={agentLabel} aria-label={agentLabel} />}
             {/* 关闭叉在页签按钮里面：按钮的子元素对读屏是「纯展示」，嵌套的 role=button 本来就
                 读不到（axe nested-interactive）。读屏/键盘关页签走右键菜单（菜单键同样触发）。 */}
             <span
               aria-hidden="true"
               className="side-panel-tab-close"
-              aria-label={closeLabel}
               onPointerDown={(event) => event.stopPropagation()}
               onClick={(event) => { event.stopPropagation(); actions.close(tab.key); }}
             >

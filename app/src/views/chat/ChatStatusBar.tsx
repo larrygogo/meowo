@@ -16,7 +16,7 @@ import { useSettingsEffect } from "../../hooks/useSettings";
 import { useTauriEvent } from "../../hooks/useTauriEvent";
 import { ACTIVE_PROFILE_CHANGED } from "../island/useIslandUsage";
 import { isSignedIn, profileLabel } from "../../profileLabel";
-import { openSettingsAt } from "../../settingsNav";
+import { openAgentUsage, openSettingsAt } from "../../settingsNav";
 import { usageFailureText, type UsageFailure } from "../usage/usageView";
 import {
   Lucide, ProviderIcon, UsageBar, chipLabel, chipOrder, chipParts, fmtDuration, groupName, metricLabel, panelLabel, planLabel, shown, tightest, timeAgo, usedSections,
@@ -231,7 +231,7 @@ function UsageArea({ chips, expired, display, mode, compactBar, now, t, wrapRef,
           className={"ou-trigger" + (compactBar ? " is-compact" : "")}
           data-testid="chat-statusbar-usage"
           aria-label={t.chat.usageBarTitle}
-          aria-haspopup="menu"
+          aria-haspopup="dialog"
           aria-expanded={open}
           onClick={onToggle}
         >
@@ -252,7 +252,7 @@ function UsageArea({ chips, expired, display, mode, compactBar, now, t, wrapRef,
           className="ou-bar-refresh"
           data-testid="chat-statusbar-refresh"
           aria-label={t.chat.usageRefresh}
-          title={t.chat.usageRefresh}
+          data-tip={t.chat.usageRefresh}
           {...busyProps(refreshing, onRefresh)}
         >
           <Lucide name="refresh" size={11} className={refreshing ? "is-spinning" : undefined} />
@@ -392,7 +392,7 @@ function DisplayToggle({ display, t }: { display: UsageDisplay; t: T }) {
       type="button"
       className="ou-toggle"
       data-testid="chat-statusbar-toggle"
-      title={next === "remaining" ? t.chat.usageShowRemaining : t.chat.usageShowUsed}
+      data-tip={next === "remaining" ? t.chat.usageShowRemaining : t.chat.usageShowUsed}
       onClick={() => setUsageDisplay(next)}
     >
       {display === "used" ? t.chat.usageUsed : t.chat.usageRemaining}
@@ -411,7 +411,11 @@ function Roster({ providers, display, mode, now, t, refreshing, onRefreshAll, on
   const [refreshTick, setRefreshTick] = useState(0);
   const rosterRef = useRef<HTMLDivElement>(null);
   const hoverTimer = useRef<number | null>(null);
-  const manage = () => { onClose(); openSettingsAt("accounts"); };
+  const manage = (provider?: string) => {
+    onClose();
+    if (provider) openAgentUsage(provider);
+    else openSettingsAt("accounts");
+  };
   const clearHover = () => { if (hoverTimer.current != null) { window.clearTimeout(hoverTimer.current); hoverTimer.current = null; } };
   useEffect(() => clearHover, []);
   const rowProps = {
@@ -423,7 +427,7 @@ function Roster({ providers, display, mode, now, t, refreshing, onRefreshAll, on
   };
 
   return (
-    <div className="ou-menu ou-roster" role="menu" aria-label={t.chat.usageBarTitle} data-testid="chat-statusbar-card" ref={rosterRef}>
+    <div className="ou-menu ou-roster" role="dialog" aria-label={t.chat.usageBarTitle} data-testid="chat-statusbar-card" ref={rosterRef}>
       <div className="ou-roster-head">
         <div className="ou-roster-title ou-muted">
           <span className="ou-roster-name">{t.chat.usageRosterTitle}</span>
@@ -433,7 +437,7 @@ function Roster({ providers, display, mode, now, t, refreshing, onRefreshAll, on
             className="ou-item ou-icon-item"
             data-testid="chat-statusbar-refresh-all"
             aria-label={t.chat.usageRefresh}
-            title={t.chat.usageRefresh}
+            data-tip={t.chat.usageRefresh}
             onClick={() => { onRefreshAll(); setRefreshTick((n) => n + 1); }}
           >
             <Lucide name="refresh" size={15} strokeWidth={1.5} className={refreshing ? "is-spinning" : undefined} />
@@ -452,7 +456,7 @@ function Roster({ providers, display, mode, now, t, refreshing, onRefreshAll, on
               aria-checked={mode === m}
               data-testid={`chat-statusbar-mode-${m}`}
               className={mode === m ? "is-on" : undefined}
-              title={m === "detailed" ? t.chat.usageModeDetailedTip : t.chat.usageModeCompactTip}
+              data-tip={m === "detailed" ? t.chat.usageModeDetailedTip : t.chat.usageModeCompactTip}
               onClick={() => setUsageMode(m)}
             >
               {m === "detailed" ? t.chat.usageModeDetailed : t.chat.usageModeCompact}
@@ -465,14 +469,14 @@ function Roster({ providers, display, mode, now, t, refreshing, onRefreshAll, on
           「orca 上可以显示我的所有供应商账号，meowo 只显示了 claude」）。 */}
       <div className="ou-roster-providers">
         {rosterOrder(providers).map((o) => o.api ? (
-          <button key={o.provider} type="button" className="ou-item" onClick={manage} data-tip={t.account.tokenScopeTip}
+          <button key={o.provider} type="button" className="ou-item" onClick={() => manage(o.provider)} data-tip={t.account.tokenScopeTip}
             onPointerEnter={() => { clearHover(); setPanel(null); }}>
             <ProviderIcon provider={o.provider} />{o.name} · API · {tokenLabel(o, t)}
           </button>
         ) : <UsageProviderRow key={o.provider} provider={o.provider} profile={o.profile} agentName={o.name} {...rowProps} />)}
       </div>
       <div className="ou-rule" />
-      <button type="button" className="ou-item ou-roster-foot" onClick={manage} onPointerEnter={() => { clearHover(); setPanel(null); }}>
+      <button type="button" className="ou-item ou-roster-foot" onClick={() => manage()} onPointerEnter={() => { clearHover(); setPanel(null); }}>
         {t.chat.usageManageAccounts}
         <Lucide name="chevron" size={14} strokeWidth={1.5} className="ou-chevron" />
       </button>
@@ -507,7 +511,7 @@ function rosterOrder(providers: UsageProvider[]): UsageProvider[] {
 
 type RowShared = {
   display: UsageDisplay; mode: UsageMode; now: number; t: T;
-  rosterRef: React.RefObject<HTMLDivElement | null>; manage: () => void; refreshTick: number;
+  rosterRef: React.RefObject<HTMLDivElement | null>; manage: (provider?: string) => void; refreshTick: number;
   openFor: (p: string) => boolean; toggle: (p: string) => void; hover: (p: string) => void; unhover: () => void;
 };
 
@@ -542,7 +546,7 @@ function ProviderRow({ provider, profile, state, rows, agentName, open, display,
         className={"ou-item ou-roster-row" + (open ? " is-open" : "")}
         data-testid="chat-statusbar-provider-row"
         data-provider={provider}
-        aria-haspopup="menu"
+        aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => toggle(provider)}
         onPointerEnter={() => hover(provider)}
@@ -612,7 +616,7 @@ function ProviderRow({ provider, profile, state, rows, agentName, open, display,
 function AccountPanel({ anchor, roster, provider, profile, state, sections, rows, display, now, t, agentName, manage }: {
   anchor: React.RefObject<HTMLButtonElement | null>; roster: React.RefObject<HTMLDivElement | null>;
   provider: string; profile: string | null; state: UsageState; sections: OSection[]; rows: ProfileView[] | null;
-  display: UsageDisplay; now: number; t: T; agentName: string; manage: () => void;
+  display: UsageDisplay; now: number; t: T; agentName: string; manage: (provider?: string) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
@@ -639,7 +643,7 @@ function AccountPanel({ anchor, roster, provider, profile, state, sections, rows
     <div
       ref={ref}
       className="ou-menu ou-panel"
-      role="menu"
+      role="dialog"
       data-testid="chat-statusbar-panel"
       style={pos ? { left: pos.left, top: pos.top } : { visibility: "hidden" }}
     >
@@ -698,7 +702,7 @@ function AccountPanel({ anchor, roster, provider, profile, state, sections, rows
                         <span className="ou-acct-detail">{[p.account ? t.chat.usageLoginExpired : t.chat.usageSignedOut, orgOf(p, t)].filter(Boolean).join(" · ")}</span>
                       </span>
                     </div>
-                    <button type="button" className="ou-signin" aria-label={`${t.chat.usageSignIn}: ${profileLabel(p, t)}`} onClick={manage}>{t.chat.usageSignIn}</button>
+                    <button type="button" className="ou-signin" aria-label={`${t.chat.usageSignIn}: ${profileLabel(p, t)}`} onClick={() => manage(provider)}>{t.chat.usageSignIn}</button>
                   </div>
                 ))}
               </>
@@ -707,7 +711,7 @@ function AccountPanel({ anchor, roster, provider, profile, state, sections, rows
         </div>
       )}
       <div className="ou-sep" />
-      <button type="button" className="ou-item ou-panel-manage" onClick={manage}>{t.chat.usageManageAccounts}</button>
+      <button type="button" className="ou-item ou-panel-manage" onClick={() => manage(provider)}>{t.chat.usageManageAccounts}</button>
         </>
       ) : (
         <div className="ou-panel-pad" data-testid="chat-statusbar-provider-panel">

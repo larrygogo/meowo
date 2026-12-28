@@ -1,5 +1,5 @@
-// 各 AI Agent 的品牌 logo 与 ProviderId：StickerWindow 会话卡片使用。
-// （原「支持的 Agent」展示板块已随首页重构移除，这里只保留 logo 部分。）
+// 核心深度接入 AI Agent 的品牌 logo 与 ProviderId（供首页、功能页与能力矩阵共用）。
+// Grok 与 Qwen Code 以及 36 个基础档 CLI 暂未在此收录矢量 logo，矩阵下方单独说明。
 import kimiLogo from "@/assets/kimi.png";
 import antigravityLogo from "@/assets/antigravity.svg";
 
@@ -24,7 +24,7 @@ function CodexLogo() {
   );
 }
 
-// OpenCode 官方无可靠矢量原件——与 app 内一致，用明摆着是占位的终端提示符（黑方块 + 白 >_）。
+// OpenCode 官方无可靠矢量原件，与 app 内一致，用占位终端提示符（黑方块 + 白 >_）。
 function OpencodeLogo() {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true">

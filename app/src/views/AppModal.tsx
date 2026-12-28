@@ -3,9 +3,13 @@
 // 承诺落空，Tab 会跑出弹层落进背景，屏幕阅读器也读得到背景。这里一次给全：
 // Esc 关、Tab 焦点循环、挂载初始焦点、卸载归还焦点、背景 inert。
 import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { pushEscLayer, topEscLayer } from "../escLayers";
 import { imeComposing } from "../ime";
 import { FOCUSABLE, restoreFocus, useFocusOrigin } from "../focusRestore";
+
+// 多层 AppModal 叠开时对兄弟节点的 inert 做引用计数：内层关闭时不能把外层仍需要隔离的背景提前解锁。
+const inertCounts = new WeakMap<Element, number>();
 
 export function AppModal({
   label,
@@ -41,14 +45,26 @@ export function AppModal({
     const siblings = overlay.parentElement
       ? Array.from(overlay.parentElement.children).filter((el) => el !== overlay)
       : [];
-    for (const el of siblings) el.setAttribute("inert", "");
+    for (const el of siblings) {
+      const next = (inertCounts.get(el) ?? 0) + 1;
+      inertCounts.set(el, next);
+      el.setAttribute("inert", "");
+    }
     // 初始焦点：子树的 autoFocus 已生效则不动；否则落到第一个可聚焦元素，没有可聚焦
     // 元素（如纯展示的快捷键表）则聚焦对话框本体，保证 Esc/Tab 有落点。
     if (!dlg.contains(document.activeElement)) {
       (dlg.querySelector<HTMLElement>(FOCUSABLE) ?? dlg).focus();
     }
     return () => {
-      for (const el of siblings) el.removeAttribute("inert");
+      for (const el of siblings) {
+        const next = Math.max(0, (inertCounts.get(el) ?? 1) - 1);
+        if (next === 0) {
+          inertCounts.delete(el);
+          el.removeAttribute("inert");
+        } else {
+          inertCounts.set(el, next);
+        }
+      }
       // 焦点仍在弹层内（或被清到 body）才归还给打开前的元素；点遮罩关闭时焦点已在别处，不抢。
       if (document.activeElement === document.body || dlg.contains(document.activeElement)) {
         restoreFocus(prev);
@@ -85,7 +101,8 @@ export function AppModal({
     }
   };
 
-  return (
+  // 统一挂到 document.body，确保遮罩与背景 inert 覆盖整个应用（此前页内弹窗只 inert 了局部兄弟，侧栏仍可点穿）。
+  return createPortal(
     // 7S-5：只有「按下和抬起都在遮罩上」才算点了遮罩。此前用裸 onClick——在弹层里
     // 拖选一段文字、手滑到遮罩上松手，click 照样落在遮罩上，弹层连同没提交的草稿一起没了。
     <div
@@ -107,6 +124,7 @@ export function AppModal({
       >
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

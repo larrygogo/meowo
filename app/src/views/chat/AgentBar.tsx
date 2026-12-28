@@ -105,7 +105,12 @@ export function AgentBarRoot({ id }: { id: number }) {
   return (
     <div ref={hostRef} className="agent-bar-stage">
       <AgentBarView info={info} pausedFor={pausedFor}
-        onToggle={() => void setBrowserPaneAgentPaused(id, !info.agentPaused).catch(() => {})} />
+        onToggle={() => {
+          const resuming = info.agentPaused;
+          void setBrowserPaneAgentPaused(id, !resuming).then(() => {
+            if (resuming) window.dispatchEvent(new CustomEvent("meowo-browser-handed-back", { detail: { paneId: id } }));
+          }).catch(() => {});
+        }} />
     </div>
   );
 }

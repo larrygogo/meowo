@@ -15,6 +15,7 @@ vi.mock("./client", () => ({
   directSteps: () => "",
   directDiagnostic: () => undefined,
   connectDirect: vi.fn(),
+  pairDirect: vi.fn(),
   forgetDirect: vi.fn(),
 }));
 

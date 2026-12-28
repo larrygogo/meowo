@@ -4,7 +4,7 @@
 /// 显隐判定、四块面板、连同只有它用的任务列表重建，全摊在 ChatWindow 里。收拢后 ChatWindow
 /// 只交数据，入口何时出现（dockEntries）是可单测的纯函数。
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { ChatItem, ChatHistory } from "../../api";
 import { WorkGroups, workSummary, type SessionWork } from "../../features/delegation/WorkGroups";
@@ -13,7 +13,7 @@ import { reassignWith } from "../../features/delegation/TasksPanel";
 import type { SessionTasks } from "../../features/delegation/useSessionTasks";
 import { useSubagentStepProbe } from "./subagentActivity";
 import { buildTranscriptTodos, type TaskUpdateCache, type TranscriptTodo } from "../../chat/transcriptTodos";
-import { pushEscLayer } from "../../escLayers";
+import { pushEscLayer, topEscLayer } from "../../escLayers";
 import { swallowDismissClick } from "../../dismissClick";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
@@ -22,7 +22,7 @@ import { collectBackgroundTasks, type BackgroundTask } from "./TasksPanel";
 import { TodoListItems, type TodoRow } from "./TodoPanel";
 import { LeadGateCard, LeadPanel, LeadPill, leadTaskTitle, useLeadTask, type LeadTaskState } from "./LeadPanel";
 import { BottomSheet } from "./BottomSheet";
-import { useRemotePhone } from "./useMediaQuery";
+import { REMOTE_PHONE_QUERY, useRemotePhone } from "./useMediaQuery";
 import { ASSUME_LIVE, type SessionLive } from "./toolState";
 import type { PanelState } from "./panelTabs";
 import { remoteUi } from "../../remoteMode";
@@ -93,10 +93,21 @@ export type LeadTabLink = {
   onOpen: () => void;
 };
 
-/// 由侧边面板的页签状态算出 LeadTabLink（对话窗和单测共用这一处）。桌面端入口统一进这里，手机远程页给 null。
+function isCompactViewport(): boolean {
+  return typeof window.matchMedia === "function" ? window.matchMedia(REMOTE_PHONE_QUERY).matches : true;
+}
+
+/// 由侧边面板的页签状态算出 LeadTabLink（对话窗和单测共用这一处）。仅手机紧凑视口返回 null，
+/// 宽屏远程页（>880px）允许保留 Lead 页签入口（待 RemotePanel 补齐 lead 页签渲染）。
 /// visible：面板此刻是否展开（对话窗里被新建页等盖住时算收起）。
-export function leadTabLink(state: PanelState, visible: boolean, onOpen: () => void, remote = remoteUi()): LeadTabLink | null {
-  if (remote) return null;
+export function leadTabLink(
+  state: PanelState,
+  visible: boolean,
+  onOpen: () => void,
+  remote = remoteUi(),
+  phone = remote && isCompactViewport(),
+): LeadTabLink | null {
+  if (remote && phone) return null;
   const tab = state.tabs.find((item) => item.type === "lead");
   return { open: !!tab, shown: !!tab && visible && state.active === tab.key, onOpen };
 }
@@ -131,6 +142,7 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
   const phone = useRemotePhone();
   const items = givenItems ?? NO_ITEMS;
   const [panel, setPanel] = useState<Panel | null>(null);
+  const escOverrideRef: MutableRefObject<(() => void) | null> = useRef(null);
   const toggle = (next: Panel) => setPanel((current) => (current === next ? null : next));
   // 外面给了就不再自己轮询（cwd 传空，hook 不发请求）。
   const [ownTask, ownRefresh, ownFailure] = useLeadTask(lead ? null : cwd, ccSessionId);
@@ -203,20 +215,25 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
   // 读到「已关」又会把面板重新打开。
   useEffect(() => {
     if (!panel) return;
-    const popLayer = pushEscLayer();
+    const token = Symbol("dock-work");
+    const popLayer = pushEscLayer(token);
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      // 嵌套 BottomSheet / 模态框 / 菜单在顶层时让位，避免按 Esc 误关停靠面板并吞键。
+      if (!topEscLayer(token)) return;
       if (document.querySelector(".chat-lightbox")) return; // 大图开着时 Esc 只关大图
       event.preventDefault();
       event.stopPropagation();
+      if (panel === "lead" && escOverrideRef.current) {
+        escOverrideRef.current();
+        return;
+      }
       setPanel(null);
     };
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target;
-      // 面板里弹出、挂到 body 的层（手机上的底部面板、确认框、看大图）也算面板里面：2026-12-06 用户在手机上
-      // 驳回 Lead 关卡，理由写在底部面板里，点「发送」被当成点了外面，面板连同底部面板一起收掉，消息没发出去，
-      // 那一下点击还落到露出来的模型按钮上弹出了选模型的抽屉。
-      if (target instanceof Element && target.closest(".dock-work-panel, .dock-workbar .ui-pill, .chat-sheet, .chat-modal-overlay, .chat-lightbox")) return;
+      // 面板里弹出、挂到 body 的层（手机上的底部面板、确认框、看大图、事项弹窗、菜单/下拉）也算面板里面。
+      if (target instanceof Element && target.closest('.dock-work-panel, .dock-workbar .ui-pill, .chat-sheet, .chat-modal-overlay, .chat-lightbox, .item-modal-backdrop, [role="menu"], [role="listbox"]')) return;
       // 这一下只用来关面板：别让同一次点击再展开下面的折叠区、点开链接（见 dismissClick）。
       swallowDismissClick();
       setPanel(null);
@@ -237,7 +254,7 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
   const anchorRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const anchor = anchorRef.current;
-    const main = anchor?.closest<HTMLElement>(".chat-main");
+    const main = anchor?.closest<HTMLElement>(".chat-main, .task-chat");
     if (!panel || !anchor || !main) return;
     const apply = () => {
       const bar = main.querySelector(":scope > .chat-bar");
@@ -260,7 +277,7 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
   // 等作答的关卡收在 Lead 面板里、不在对话底部常驻（用户 2026-12-05：「lead 的验收卡能不能收到 lead 面板里」，
   // 此前常驻卡挡住正在读的对话，收起了又要记状态）。提醒靠胶囊上的「待拍板」。
   const gateCard = cwd && leadTask?.gate?.status === "pending"
-    ? <LeadGateCard key={leadTask.gate.id} cwd={cwd} gate={leadTask.gate} onAnswered={refreshLead} onStale={refreshLead} returnFocusTo={returnFocusTo} />
+    ? <LeadGateCard key={leadTask.gate.id} cwd={cwd} gate={leadTask.gate} onAnswered={refreshLead} onStale={refreshLead} returnFocusTo={returnFocusTo} escOverrideRef={escOverrideRef} />
     : null;
   const openPanel = panel === "lead" && leadTask && !leadInPanel ? <LeadPanel task={leadTask} onClose={close} onOpenInPanel={openLeadInPanel} gate={gateCard} />
     : panel === "plan" && showPlan ? <PlanPanel plan={currentPlan} pending={planPending} reviewed={planReviewed} onClose={close} />
@@ -315,8 +332,8 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
           {leadTask && (leadTab
             ? <LeadPill task={leadTask} active={leadTab.shown} onClick={leadTab.onOpen} inPanel={leadInPanel} />
             : <LeadPill task={leadTask} active={panel === "lead"} onClick={() => toggle("lead")} />)}
-          {/* 手机端没有桌面侧栏的错误出口，快照偶发失败时继续后台轮询，不把「数据待更新」常驻在输入框上方。 */}
-          {!leadTask && leadFailure && !remoteUi() && <button type="button" className="ui-pill" onClick={refreshLead} title={formatBackendError(leadFailure, t.locale)}>
+          {/* 手机紧凑态没有桌面侧栏的错误出口，快照偶发失败时继续后台轮询，宽屏远程与桌面保持一致。 */}
+          {!leadTask && leadFailure && !phone && <button type="button" className="ui-pill" onClick={refreshLead} data-tip={formatBackendError(leadFailure, t.locale)}>
             {t.chat.leadEntry}<span className="ui-pill-meta">{t.chat.leadDataIssue}</span>
           </button>}
           {showPlan && (
@@ -333,7 +350,7 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
           )}
           {summary && (
             <button type="button" ref={pill} className={"ui-pill" + (workOpen ? " is-active" : "")} aria-expanded={workOpen}
-              onClick={() => { if (remoteUi()) setPage(true); else toggle("work"); }}>
+              onClick={() => { if (phone) setPage(true); else toggle("work"); }}>
               {summary.active ? <span className="chat-task-spin" aria-hidden="true" /> : <Icon glyph={icFolderTree} size={16} className="ui-pill-icon" />}
               {summary.text}
               {summary.pending > 0 && <span className="ui-pill-pending">{t.delegation.pending(summary.pending)}</span>}

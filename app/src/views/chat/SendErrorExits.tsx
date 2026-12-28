@@ -33,7 +33,7 @@ export type SendErrorExit = {
 export function SendErrorExits({ exit, sessionId, onGoTerminal, onDismiss, dismissLabel, focusComposer }: {
   exit: SendErrorExit;
   sessionId: number;
-  onGoTerminal: () => void;
+  onGoTerminal?: () => void;
   onDismiss: () => void;
   /** 收起钮的文案；残图拦截用它说「已清理，可以重试」。 */
   dismissLabel?: string;

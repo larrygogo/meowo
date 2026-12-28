@@ -135,7 +135,8 @@ describe("主会话里的执行者", () => {
     fireEvent.click(button("返回执行者列表"));
     fireEvent.click(row(3));
     expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "补充要求" }).value).toBe("");
-    menu("停止");
+    fireEvent.click(button("停止"));
+    fireEvent.click(button("停止「任务3」"));
     await waitFor(() => expect(acted).toHaveLength(2));
     expect(acted[1].action).toMatchObject({ dispatchId: "d3", kind: "stop" });
     expect(tasks.map((task) => task.state)).toEqual(["running", "running", "stopping"]);
@@ -161,7 +162,7 @@ describe("主会话里的执行者", () => {
     await waitFor(() => expect(acted).toHaveLength(1));
     expect(acted[0]).toMatchObject({ sessionId: 11, action: { dispatchId: "d2", kind: "answer", body: "返回空文件" } });
     await waitFor(() => expect(say.isConnected).toBe(false));
-    expect(document.activeElement).toBe(row(2));
+    expect(document.activeElement).toBe(row(3));
     fireEvent.click(within(request).getByRole("button", { name: /允许一次/ }));
     await waitFor(() => expect(approvals.has(103)).toBe(false));
     expect(invoke.mock.calls.find(([cmd]) => cmd === "respond_runtime_request")![1]).toMatchObject({ sessionId: 103, requestId: "acp-103-1" });
@@ -185,7 +186,11 @@ describe("主会话里的执行者", () => {
     mount();
     await openList();
     expect(screen.queryByRole("button", { name: "停止「任务2」" })).toBeNull();
-    fireEvent.click(button("停止「任务1」"));
+    const stopBtn = button("停止「任务1」");
+    fireEvent.click(stopBtn);
+    expect(stopBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(acted).toHaveLength(0);
+    fireEvent.click(stopBtn);
     await waitFor(() => expect(acted).toHaveLength(1));
     expect(acted[0]).toMatchObject({ sessionId: 11, action: { dispatchId: "d1", kind: "stop" } });
     expect(popup()).toBeTruthy();

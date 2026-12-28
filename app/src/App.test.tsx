@@ -196,19 +196,20 @@ const expandIsland = async () => {
 const layoutCalls = () => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "island_layout").map(([, args]) => args);
 
 describe("App", () => {
-  it("挂载时拉取 counts 和第 0 页", async () => {
+  it("挂载时仅拉取灵动岛所需的运行/等待会话，不查贴纸 counts 或全量分页", async () => {
     render(<App />);
-    await waitFor(() => expect(getLiveSessionsCounts).toHaveBeenCalledTimes(1));
-    // search 初值为空字符串（App 自持有的真实搜索状态，非固定 null）。
-    await waitFor(() => expect(getLiveSessionsPage).toHaveBeenCalledWith("all", "", null, 100));
+    // App.test.tsx 的 ./api mock 只转发前 4 个参数；确认只拉 running / waiting 两路且不再查贴纸 counts。
+    await waitFor(() => expect(getLiveSessionsPage).toHaveBeenCalledWith("running", null, null, 200));
+    await waitFor(() => expect(getLiveSessionsPage).toHaveBeenCalledWith("waiting", null, null, 200));
+    expect(getLiveSessionsCounts).not.toHaveBeenCalled();
   });
 
-  it("收到 board-changed 后重新拉取 counts 和第 0 页", async () => {
+  it("收到 board-changed 后重新拉取灵动岛的运行/等待会话", async () => {
     render(<App />);
-    await waitFor(() => expect(getLiveSessionsCounts).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(getLiveSessionsPage).toHaveBeenCalledTimes(2));
     emitBoardChanged();
-    await waitFor(() => expect(getLiveSessionsCounts).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(getLiveSessionsPage).toHaveBeenCalledWith("all", "", null, 100));
+    await waitFor(() => expect(getLiveSessionsPage).toHaveBeenCalledTimes(4));
+    expect(getLiveSessionsCounts).not.toHaveBeenCalled();
   });
 
   it("展开途中胶囊测量回调触发，不会把窗口缩回胶囊大小", async () => {
@@ -540,7 +541,7 @@ describe("App", () => {
     expect(layoutCalls().at(-1)).toMatchObject({ width: 160, height: 8 });
   });
 
-  it("展开着的时候不弹提醒（人就在看面板）", async () => {
+  it("展开着的时候不弹提醒，但保留队列并在面板顶部显示待处理入口", async () => {
     render(<App />);
     await expandIsland();
     act(() => {
@@ -548,6 +549,10 @@ describe("App", () => {
     });
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.queryByText("不该弹出来")).toBeNull();
+    expect(screen.getByRole("button", { name: zh.island.ariaCount(1, zh.vocab.session.pending) })).toBeTruthy();
+    // 收起面板后，展开期间入队的提醒继续弹出。
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.getByText("不该弹出来")).toBeTruthy());
   });
 
   it("启动把胶囊贴顶摆放：没记过位置时居中", async () => {

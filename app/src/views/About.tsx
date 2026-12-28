@@ -5,18 +5,19 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useAgentListRefresh } from "../useAgents";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { availableTerminals, exportDiagLog, leadWorkflowInstalled, setLeadWorkflow, teamWorkflowState, setTeamWorkflow, type TeamWorkflowStateDto, leadProviderInstallations, setLeadProviderEnabled, type LeadProviderInstallationDto, listAgents, agentName, type AgentId, type AgentDescriptor, type ThemeMode, type ResumeTerminal, type SessionOpenIn, type CardMenuMode, type StickerStyle, type TerminalLineHeight, type ChatContentWidth, type IslandCompactStyle } from "../api";
+import { availableTerminals, exportDiagLog, leadWorkflowInstalled, setLeadWorkflow, teamWorkflowState, setTeamWorkflow, type TeamWorkflowStateDto, leadProviderInstallations, setLeadProviderEnabled, type LeadProviderInstallationDto, listAgents, agentName, type AgentId, type AgentDescriptor, type ThemeMode, type ResumeTerminal, type SessionOpenIn, type CardMenuMode, type TerminalLineHeight, type ChatContentWidth, type IslandCompactStyle } from "../api";
 import { useUpdate, type UpdateStatus } from "../useUpdate";
 import { languageOptions, useT } from "../i18n";
 import { formatBackendError } from "../i18n/errors";
-import { appAlert } from "../confirm";
+import { appAlert, appConfirm } from "../confirm";
 import logoUrl from "../../src-tauri/icons/128x128.png";
 import type { Dict } from "../i18n/zh";
 import { SETTINGS_DEFAULTS, useSettingsState } from "./settings/state";
-import { Switch, Segmented, SwatchPicker, FontSizeSlider, SettingsError } from "./settings/widgets";
+import { Switch, Segmented, FontSizeSlider, SettingsError } from "./settings/widgets";
 import { InfoTip, SearchHint } from "./settings/InfoTip";
 import { Dropdown } from "./menu";
 import { AccountSection, type AgentView } from "./settings/AccountSection";
+import { useAccountCenterData } from "./settings/useAccountCenterData";
 import { NotifySection } from "./settings/NotifySection";
 import { ProxyRows } from "./settings/NetworkSection";
 import { RemoteAccessCard } from "./settings/RemoteAccessCard";
@@ -25,12 +26,17 @@ import { applySettingsFilter, firstHitControl } from "./settings/searchFilter";
 import { hasEscLayers } from "../escLayers";
 import { useEscClose } from "../hooks/useEscClose";
 import { displayKeys, KeyCombos, shortcutGroups } from "./chat/WindowModals";
-import { SETTINGS_SECTION_KEY } from "../settingsNav";
+import {
+  SETTINGS_ACCOUNTS_FOCUS_KEY,
+  SETTINGS_AGENT_KEY,
+  SETTINGS_INSTALL_FOCUS_KEY,
+  SETTINGS_SECTION_KEY,
+} from "../settingsNav";
 import { Icon } from "../icons/Icon";
 import { icBell, icClose, icContrast, icSearch, icSettings, icUserCircle } from "../icons/glyphs";
 import { icArrowLeft } from "../icons/glyphs.scm";
 import { icChevronRight } from "../icons/glyphs.chat";
-import { SharedRules } from "./settings/SharedRules";
+import { SharedRules, type DirtyGuardHandle, type RegisterDirtyGuard } from "./settings/SharedRules";
 import { SharedMemory } from "./settings/SharedMemory";
 import { TeamSection, useTeamDraft } from "./settings/TeamSection";
 import { icBot, icCards, icGitPr, icInfo, icKeyboard, icSmartphone } from "../icons/glyphs.settings";
@@ -367,7 +373,6 @@ export function GeneralSection({ searching = false, onOpenTeam }: { searching?: 
 
       {/* 网络代理放在通用页最后（审查 2026-11-19）：首屏留给语言、自启、更新和「运行」组；
           代理是装好后很少再动的一项，自定义地址和各 Agent 的单独设置都挂在它名下。 */}
-      <SharedRules />
       <div className="sec-caption">{t.settings.networkGroup}</div>
       <div className="row-card">
         <ProxyRows expandAll={searching} onError={setProxyError} />
@@ -529,7 +534,13 @@ export function SessionsSection({ onOpenSessionAdmin }: { onOpenSessionAdmin?: (
             <div className="row-label">{t.settings.archivedSessions}</div>
             <SearchHint text={t.settings.searchHint.archivedSessions} />
           </div>
-          <button type="button" className="sbtn" onClick={() => (onOpenSessionAdmin ? onOpenSessionAdmin() : void invoke("open_session_admin").catch(() => {}))}>
+          <button
+            type="button"
+            className="sbtn"
+            onClick={() => (onOpenSessionAdmin
+              ? onOpenSessionAdmin()
+              : void invoke("open_session_admin").catch((e) => void appAlert(formatBackendError(e, t.locale), { title: t.settings.archivedSessions })))}
+          >
             {t.settings.archivedOpenAdmin}
           </button>
         </div>
@@ -607,18 +618,11 @@ const themeOptions = (t: Dict): { value: ThemeMode; label: string }[] => [
 const ISLAND_COMPACT_STYLES: IslandCompactStyle[] = ["counts", "focus", "minimal"];
 const ISLAND_ALERT_SECONDS = [4, 6, 10];
 
-const stickerStyleOptions = (t: Dict): { value: StickerStyle; label: string }[] => [
-  { value: "elevated", label: t.settings.styleElevated },
-  { value: "flat", label: t.settings.styleFlat },
-];
 const fontSizeOptions = (t: Dict): { value: number; label: string }[] => [
   { value: 100, label: t.settings.fontSizeSmall },
   { value: 112, label: t.settings.fontSizeNormal },
   { value: 124, label: t.settings.fontSizeLarge },
 ];
-
-const OPACITY_MIN = 25;
-const OPACITY_MAX = 100;
 
 const TERM_FONT_MIN = 10;
 const TERM_FONT_MAX = 18;
@@ -678,28 +682,22 @@ function AppearanceSection() {
   // 占位一律读 SETTINGS_DEFAULTS：曾在此手写 `?? 94` / `?? "elevated"` 字面量，与真实默认
   // （settings.rs：100 / "flat"）不符——设置页每次打开都先高亮错误档位再跳正确值。
   const theme = settings?.theme ?? SETTINGS_DEFAULTS.theme;
-  const opacity = settings?.opacity ?? SETTINGS_DEFAULTS.opacity;
   const uiScale = settings?.ui_scale ?? SETTINGS_DEFAULTS.ui_scale;
-  const stickerStyle = settings?.sticker_style ?? SETTINGS_DEFAULTS.sticker_style;
   const islandCompact = settings?.island_compact ?? SETTINGS_DEFAULTS.island_compact;
   const islandVisible = settings?.island_visible ?? SETTINGS_DEFAULTS.island_visible;
   const islandStrip = settings?.island_strip ?? SETTINGS_DEFAULTS.island_strip;
   const islandAutoStrip = settings?.island_auto_strip ?? SETTINGS_DEFAULTS.island_auto_strip;
   const islandAlertSeconds = settings?.island_alert_seconds ?? SETTINGS_DEFAULTS.island_alert_seconds;
-  const stickerColor = settings?.sticker_color ?? SETTINGS_DEFAULTS.sticker_color;
   const termFont = settings?.terminal_font_size ?? SETTINGS_DEFAULTS.terminal_font_size;
   const termLine = settings?.terminal_line_height ?? SETTINGS_DEFAULTS.terminal_line_height;
   const termBack = settings?.terminal_scrollback ?? SETTINGS_DEFAULTS.terminal_scrollback;
   const chatWidth = settings?.chat_content_width ?? SETTINGS_DEFAULTS.chat_content_width;
   // 滑杆草稿（拖动中本地显示，松手才提交）：见 useSliderDraft。
-  const opacityDraft = useSliderDraft((v) => void patch({ opacity: v }));
   const termFontDraft = useSliderDraft((v) => void patch({ terminal_font_size: v }));
   const termBackDraft = useSliderDraft((v) => void patch({ terminal_scrollback: v }));
-  const opacityShown = opacityDraft.draft ?? opacity;
   const termFontShown = termFontDraft.draft ?? termFont;
   const termBackShown = termBackDraft.draft ?? termBack;
   // 钳到 [0,100]：手改 settings.json 为越界值时，避免算出负/超界的 linear-gradient 填充宽度。
-  const fill = Math.max(0, Math.min(100, ((opacityShown - OPACITY_MIN) / (OPACITY_MAX - OPACITY_MIN)) * 100));
   const termFill = Math.max(0, Math.min(100, ((termFontShown - TERM_FONT_MIN) / (TERM_FONT_MAX - TERM_FONT_MIN)) * 100));
   const backFill = Math.max(0, Math.min(100, ((termBackShown - TERM_SCROLLBACK_MIN) / (TERM_SCROLLBACK_MAX - TERM_SCROLLBACK_MIN)) * 100));
   return (
@@ -886,7 +884,13 @@ export function AboutSection({
   const { shown: diagExported, flash: flashDiagExported, fx: diagFx } = useFlash();
   const exportDiag = async () => {
     const stamp = new Date().toISOString().slice(0, 10);
-    const path = await saveDialog({ defaultPath: `meowo-diag-${stamp}.txt`, filters: [{ name: "Text", extensions: ["txt", "log"] }] }).catch(() => null);
+    let path: string | null;
+    try {
+      path = await saveDialog({ defaultPath: `meowo-diag-${stamp}.txt`, filters: [{ name: "Text", extensions: ["txt", "log"] }] });
+    } catch (e) {
+      void appAlert(formatBackendError(e, t.locale), { title: t.about.diagLog });
+      return;
+    }
     if (!path) return;
     try {
       await exportDiagLog(path);
@@ -963,7 +967,13 @@ export function AboutSection({
             <div className="row-label">{t.about.guide}</div>
             <SearchHint text={t.settings.searchHint.guide} />
           </div>
-          <button className="sbtn" onClick={() => void invoke("open_onboarding").catch((e) => console.error("[about] 打开引导窗口失败：", e))}>
+          <button
+            className="sbtn"
+            onClick={() => void invoke("open_onboarding").catch((e) => {
+              console.error("[about] 打开引导窗口失败：", e);
+              void appAlert(formatBackendError(e, t.locale), { title: t.about.guide });
+            })}
+          >
             {t.about.open}
           </button>
         </div>
@@ -1074,7 +1084,24 @@ export function About({
   // 文件写坏时改动本来也存不进去，不拦离开（写坏页上另有放弃），免得把用户困住（做空 redteam-3 R3-F）。
   const isTeamDirty = teamDraft.dirty && !teamDraft.dto?.error;
   teamDirty.current = isTeamDirty;
-  if (teamDirtyRef) teamDirtyRef.current = isTeamDirty;
+  // 统一脏状态离开拦截注册表：团队草稿、公共规则、Git 身份、启动参数草稿都经它汇聚。
+  const dirtyGuardsRef = useRef<Map<string, DirtyGuardHandle>>(new Map());
+  const registerDirtyGuard = useCallback<RegisterDirtyGuard>((id, guard) => {
+    dirtyGuardsRef.current.set(id, guard);
+    return () => { dirtyGuardsRef.current.delete(id); };
+  }, []);
+  const findOtherDirtyGuard = () => {
+    for (const [id, guard] of dirtyGuardsRef.current) {
+      if (id !== "team" && guard.isDirty()) return { id, guard };
+    }
+    return null;
+  };
+  useEffect(() => registerDirtyGuard("team", {
+    isDirty: () => teamDirty.current,
+    hold: () => holdRef.current(),
+  }), [registerDirtyGuard]);
+  const hasAnyDirty = () => teamDirty.current || findOtherDirtyGuard() !== null;
+  if (teamDirtyRef) teamDirtyRef.current = hasAnyDirty();
   const [teamNudge, setTeamNudge] = useState(0);
   // 返回、Esc 离开子页时还有没保存的改动：不走，让保存条闪一下（先保存或放弃）。
   const leaveTeam = () => (teamDirty.current ? setTeamNudge((n) => n + 1) : pickGeneralView("main"));
@@ -1089,16 +1116,42 @@ export function About({
         teamDraft.setPending([]);
         teamDraft.setConflict(null);
         teamDirty.current = false;
-        if (teamDirtyRef) teamDirtyRef.current = false;
+        if (teamDirtyRef) teamDirtyRef.current = findOtherDirtyGuard() !== null;
         pickGeneralView("main");
       })
       .catch(() => {});
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- pickGeneralView 每次渲染新建，只看子页切换
   }, [generalView]);
+  // Agent 页与账号页共用唯一数据源，消除双倍联网扇出与进行态分叉，并打通跨页 justInstalled 高亮。
+  const accountCenter = useAccountCenterData();
   // Agent 页与账号页互相跳：带上 agent id，目标页滚到（Agent 页还展开）那一家。
-  const [agentFocus, setAgentFocus] = useState<{ id: string; nonce: number } | null>(null);
-  const [accountsFocus, setAccountsFocus] = useState<{ id: string; nonce: number } | null>(null);
+  const [agentFocus, setAgentFocus] = useState<{ id: string; nonce: number } | null>(() => {
+    try {
+      const id = localStorage.getItem(SETTINGS_AGENT_KEY);
+      if (id && (initial?.sec === "account")) return { id, nonce: 1 };
+    } catch { /* 隐私模式禁写 */ }
+    return null;
+  });
+  const [accountsFocus, setAccountsFocus] = useState<{ id: string; nonce: number } | null>(() => {
+    try {
+      const id = localStorage.getItem(SETTINGS_ACCOUNTS_FOCUS_KEY);
+      if (id) {
+        localStorage.removeItem(SETTINGS_ACCOUNTS_FOCUS_KEY);
+        return { id, nonce: 1 };
+      }
+    } catch { /* 隐私模式禁写 */ }
+    return null;
+  });
+  const [installFocusNonce, setInstallFocusNonce] = useState(() => {
+    try {
+      if (localStorage.getItem(SETTINGS_INSTALL_FOCUS_KEY)) {
+        localStorage.removeItem(SETTINGS_INSTALL_FOCUS_KEY);
+        return 1;
+      }
+    } catch { /* 隐私模式禁写 */ }
+    return 0;
+  });
   const openAccountsOf = (id: string) => { pickSec("accounts"); setAccountsFocus((f) => ({ id, nonce: (f?.nonce ?? 0) + 1 })); };
   const openAgentOf = (id: string) => { pickAgentView("account"); pickSec("account"); setAgentFocus((f) => ({ id, nonce: (f?.nonce ?? 0) + 1 })); };
   const pickAgentView = (view: AgentView) => {
@@ -1117,6 +1170,24 @@ export function About({
     const stored = next === "account" && agentView === "extensions" ? "extensions" : next === "general" && generalView === "team" ? "team" : next;
     try { localStorage.setItem(SETTINGS_SECTION_KEY, stored); } catch { /* 隐私模式禁写 */ }
   };
+  const consumeFocusKeys = useCallback((targetSec?: Section) => {
+    try {
+      const installFlag = localStorage.getItem(SETTINGS_INSTALL_FOCUS_KEY);
+      if (installFlag) {
+        localStorage.removeItem(SETTINGS_INSTALL_FOCUS_KEY);
+        setInstallFocusNonce((n) => n + 1);
+      }
+      const acctTarget = localStorage.getItem(SETTINGS_ACCOUNTS_FOCUS_KEY);
+      if (acctTarget) {
+        localStorage.removeItem(SETTINGS_ACCOUNTS_FOCUS_KEY);
+        setAccountsFocus((f) => ({ id: acctTarget, nonce: (f?.nonce ?? 0) + 1 }));
+      }
+      if (targetSec === "account" && !installFlag) {
+        const agentTarget = localStorage.getItem(SETTINGS_AGENT_KEY);
+        if (agentTarget) setAgentFocus((f) => ({ id: agentTarget, nonce: (f?.nonce ?? 0) + 1 }));
+      }
+    } catch { /* 隐私模式禁写 */ }
+  }, []);
   const applyTargetSection = useCallback((raw: string | null) => {
     const next = resolveSection(raw);
     if (!next) return;
@@ -1125,7 +1196,8 @@ export function About({
     if (!teamDirty.current) setGeneralView(next.generalView ?? "main");
     setVisited((prev) => (prev.has(next.sec) ? prev : new Set(prev).add(next.sec)));
     if (bodyRef.current) bodyRef.current.scrollTop = 0;
-  }, []);
+    consumeFocusKeys(next.sec);
+  }, [consumeFocusKeys]);
   // 设置页已经打开时，外部入口或深链要求切到指定分区（例如从灵动岛/引导页/对话卡片跳到账号页）。
   const lastRequestedNonce = useRef(requestedSection?.nonce ?? -1);
   useEffect(() => {
@@ -1155,8 +1227,18 @@ export function About({
     pickGeneralView("team");
     setTeamNudge((n) => n + 1);
   };
-  const holdRef = useRef(holdForTeam);
-  holdRef.current = holdForTeam;
+  const holdForDirty = () => {
+    if (teamDirty.current) { holdForTeam(); return; }
+    const other = findOtherDirtyGuard();
+    if (!other) return;
+    setQuery("");
+    if (other.id === "shared-rules") pickSec("memory");
+    else if (other.id === "git-tool") pickSec("github");
+    else if (other.id.startsWith("agent-launch-")) pickSec("account");
+    window.requestAnimationFrame(() => other.guard.hold?.());
+  };
+  const holdRef = useRef(holdForDirty);
+  holdRef.current = holdForDirty;
   useEffect(() => {
     if (!teamHoldRef) return;
     teamHoldRef.current = () => holdRef.current();
@@ -1166,12 +1248,23 @@ export function About({
     };
   }, [teamHoldRef, teamDirtyRef]);
   const close = () => {
+    const proceed = () => {
+      if (onClose) onClose();
+      else void getCurrentWindow().close().catch(() => {});
+    };
     if (teamDirty.current) {
       holdForTeam();
       return;
     }
-    if (onClose) onClose();
-    else void getCurrentWindow().close().catch(() => {});
+    const other = findOtherDirtyGuard();
+    if (other) {
+      void appConfirm(t.settings.discardUnsavedConfirm, { title: t.settings.discardUnsavedTitle, danger: true }).then((yes) => {
+        if (yes) proceed();
+        else holdForDirty();
+      });
+      return;
+    }
+    proceed();
   };
   // Esc 退出设置页（子页先回上一层；内部下拉/弹层走 escLayers 优先消费 Esc）。
   const inTeamPage = sec === "general" && generalView === "team" && !searching;
@@ -1189,7 +1282,7 @@ export function About({
     let live = true;
     void win
       .onCloseRequested((event) => {
-        if (teamDirty.current) {
+        if (hasAnyDirty()) {
           event.preventDefault();
           holdRef.current();
         }
@@ -1414,17 +1507,38 @@ export function About({
                 {!(s === "general" && inTeamPage) && (
                   <div className="sec-header">
                     <h1 className="sec-title">{t.settings.nav[s]}</h1>
-                    {/* 账号页可以不配：侧栏标着「可选」，为什么可选放进标题旁的 ⓘ（第一次来的人要靠它决定配不配）。
-                        放在 h1 外面，标题的可访问名称不带这句。 */}
                   </div>
                 )}
-                {s === "memory" ? <SharedMemory key={searching ? "search" : "page"} expanded={!searching} /> : s === "general" ? (
+                {s === "memory" ? (
+                  <>
+                    <SharedMemory expanded={!searching} searchActive={searching} />
+                    <SharedRules registerDirtyGuard={registerDirtyGuard} />
+                  </>
+                ) : s === "general" ? (
                   inTeamPage ? (
                     <TeamSection onBack={leaveTeam} draft={teamDraft} nudge={teamNudge} />
                   ) : (
-                    // 子页只在非搜索态渲染（inTeamPage 要求 !searching）：从搜索结果点进来得先清词、落到通用分区，
-                    // 否则点了没反应、清词后才冒出来（2026-11-26 安装版实拍）。
-                    <GeneralSection searching={searching} onOpenTeam={() => { setQuery(""); pickSec("general"); pickGeneralView("team"); }} />
+                    <>
+                      {/* 子页只在非搜索态渲染（inTeamPage 要求 !searching）：从搜索结果点进来得先清词、落到通用分区，
+                          否则点了没反应、清词后才冒出来（2026-11-26 安装版实拍）。 */}
+                      <GeneralSection searching={searching} onOpenTeam={() => { setQuery(""); pickSec("general"); pickGeneralView("team"); }} />
+                      {searching && (
+                        <div className="row-card">
+                          <button
+                            type="button"
+                            className="row row-link"
+                            data-testid="team-search-entry"
+                            onClick={() => { setQuery(""); pickSec("general"); pickGeneralView("team"); }}
+                          >
+                            <div className="row-text">
+                              <div className="row-label">{t.settings.teamPage.title}</div>
+                              <SearchHint text={t.settings.searchHint.teamSettings} />
+                            </div>
+                            <Icon glyph={icChevronRight} size={14} />
+                          </button>
+                        </div>
+                      )}
+                    </>
                   )
                 ) : s === "appearance" ? (
                   <AppearanceSection />
@@ -1433,11 +1547,26 @@ export function About({
                 ) : s === "sessions" ? (
                   <SessionsSection onOpenSessionAdmin={onOpenSessionAdmin} />
                 ) : s === "account" ? (
-                  <AccountSection view={agentView} onViewChange={pickAgentView} showAll={searching} focus={agentFocus} onOpenAccounts={openAccountsOf} />
+                  <AccountSection
+                    centerData={accountCenter}
+                    view={agentView}
+                    onViewChange={pickAgentView}
+                    showAll={searching}
+                    focus={agentFocus}
+                    installFocusNonce={installFocusNonce}
+                    onOpenAccounts={openAccountsOf}
+                    registerDirtyGuard={registerDirtyGuard}
+                  />
                 ) : s === "accounts" ? (
-                  <AccountSection mode="accounts" showAll={searching} focus={accountsFocus} onOpenAgents={openAgentOf} />
+                  <AccountSection
+                    centerData={accountCenter}
+                    mode="accounts"
+                    showAll={searching}
+                    focus={accountsFocus}
+                    onOpenAgents={openAgentOf}
+                  />
                 ) : s === "github" ? (
-                  <CodeHostingSection />
+                  <CodeHostingSection registerDirtyGuard={registerDirtyGuard} />
                 ) : s === "remote" ? (
                   <RemoteAccessCard />
                 ) : s === "shortcuts" ? (

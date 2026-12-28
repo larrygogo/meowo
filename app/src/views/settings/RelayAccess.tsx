@@ -13,7 +13,8 @@ import {
 } from "../../api";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
-import { Segmented, Switch } from "./widgets";
+import { Segmented, SavedNote, Switch, useSavedFlash } from "./widgets";
+import { SecretInput } from "./SecretInput";
 import { Dropdown } from "../menu";
 import { Icon } from "../../icons/Icon";
 import { icChevronDown, icRefresh } from "../../icons/glyphs";
@@ -42,35 +43,37 @@ const relayDefault = (agent: RelayAgent): RelayRule => ({
 function RelayInput({
   value,
   placeholder,
+  secret = false,
   onCommit,
 }: {
   value: string;
   placeholder: string;
-  onCommit: (value: string) => void;
+  secret?: boolean;
+  onCommit: (value: string, viaEnter: boolean) => void;
 }) {
   const [text, setText] = useState(value);
   useEffect(() => setText(value), [value]);
-  const commit = () => {
+  const commit = (viaEnter: boolean) => {
     const next = text.trim();
-    if (next !== value) onCommit(next);
+    if (next !== value) onCommit(next, viaEnter);
+    else if (viaEnter) onCommit(next, true);
   };
-  return (
-    <>
-      <input
-        className="ns-input"
-        type="text"
-        autoComplete="off"
-        spellCheck={false}
-        value={text}
-        placeholder={placeholder}
-        onChange={(e) => setText(e.target.value)}
-        onBlur={commit}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") e.currentTarget.blur();
-        }}
-      />
-    </>
-  );
+  const sharedProps = {
+    className: "ns-input",
+    autoComplete: "off",
+    spellCheck: false,
+    value: text,
+    placeholder,
+    onChange: (e: React.ChangeEvent<HTMLInputElement>) => setText(e.target.value),
+    onBlur: () => commit(false),
+    onKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => {
+      if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+        e.preventDefault();
+        commit(true);
+      }
+    },
+  };
+  return secret ? <SecretInput {...sharedProps} /> : <input type="text" {...sharedProps} />;
 }
 
 export function modelMenuPlacement(
@@ -343,6 +346,10 @@ function RelayAccessSupported({ agent, settings, patch, capability }: {
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [modelsAttempted, setModelsAttempted] = useState(false);
   const modelsRequestSeq = useRef(0);
+  const useRelayBtnRef = useRef<HTMLButtonElement>(null);
+  const userEditedRef = useRef(false);
+  const prevReadyRef = useRef(false);
+  const savedFlash = useSavedFlash();
   const active: AccessMode = rule.enabled ? "relay" : "official";
   const view: AccessMode = picked ?? active;
 
@@ -407,22 +414,31 @@ function RelayAccessSupported({ agent, settings, patch, capability }: {
       && (!capability.protocols.length || normalized.protocol));
   };
   // 改配置只存配置：填齐最后一项也不顺带启用（那同样是没打招呼就换了启动方式）。
-  const saveField = (next: RelayRule) => {
-    void saveRule({ ...next, enabled: rule.enabled });
+  const saveField = (next: RelayRule, viaEnter = false) => {
+    userEditedRef.current = true;
+    void saveRule({ ...next, enabled: rule.enabled }).then((e) => {
+      if (!e && viaEnter) savedFlash.flash();
+    });
   };
   const switchTo = (next: AccessMode) => {
     setAutoOff(false);
     if (next === "relay" && !ready(rule)) return;
     void saveRule({ ...rule, enabled: next === "relay" });
   };
-  const saveSecret = (value: string) => {
+  const saveSecret = (value: string, viaEnter = false) => {
     setErr(null);
     const normalized = value.trim();
+    if (normalized === secretValue) {
+      if (viaEnter) savedFlash.flash();
+      return;
+    }
+    userEditedRef.current = true;
     void setRelaySecret(agent.id, normalized)
       .then(() => {
         const saved = normalized.length > 0;
         setSecretValue(normalized);
         setSecretSaved(saved);
+        if (viaEnter) savedFlash.flash();
         if (!saved && rule.enabled) {
           setAutoOff(true);
           void saveRule({ ...rule, enabled: false });
@@ -442,6 +458,16 @@ function RelayAccessSupported({ agent, settings, patch, capability }: {
     if (capability.protocols.length && !n.protocol) out.push(t.relay.protocol);
     return out;
   })();
+
+  const isReady = missingFields.length === 0;
+  // 填齐最后一项后仍保持「不打招呼不换启动方式」，只把焦点推进到「改用 API 中转」按钮并提亮为主按钮。
+  useEffect(() => {
+    const justCompleted = userEditedRef.current && !prevReadyRef.current && isReady;
+    prevReadyRef.current = isReady;
+    if (justCompleted && active === "official" && view === "relay") {
+      useRelayBtnRef.current?.focus();
+    }
+  }, [active, isReady, view]);
 
   const authOptions: { value: RelayAuth; label: string }[] = capability.auth_modes.map((option) => ({
     value: option.value,
@@ -508,7 +534,7 @@ function RelayAccessSupported({ agent, settings, patch, capability }: {
               <RelayInput
                 value={rule.base_url}
                 placeholder={t.relay.baseUrlPlaceholder}
-                onCommit={(base_url) => saveField({ ...rule, base_url })}
+                onCommit={(base_url, viaEnter) => saveField({ ...rule, base_url }, viaEnter)}
               />
             </label>
             <label className="relay-field">
@@ -548,10 +574,10 @@ function RelayAccessSupported({ agent, settings, patch, capability }: {
                 />
               </div>
             )}
-            {/* 密钥明文展示：中转令牌粘贴错一个字符就是 401，用户需要肉眼核对；本就仅本机可见。 */}
             <label className="relay-field relay-secret-field">
               <span>{t.relay.secret}</span>
               <RelayInput
+                secret
                 value={secretValue}
                 placeholder={t.relay.secretPlaceholder}
                 onCommit={saveSecret}
@@ -604,15 +630,19 @@ function RelayAccessSupported({ agent, settings, patch, capability }: {
             {rule.enabled ? (
               <span className="provider-badge provider-badge-plan">{t.relay.inUse}</span>
             ) : (
-              <button
-                type="button"
-                className="provider-card-action"
-                data-testid={`agent-access-use-relay-${agent.id}`}
-                disabled={missingFields.length > 0}
-                onClick={() => switchTo("relay")}
-              >
-                {t.relay.useRelay}
-              </button>
+              <span className="relay-use-actions">
+                <SavedNote shown={savedFlash.shown} fx={savedFlash.fx} />
+                <button
+                  ref={useRelayBtnRef}
+                  type="button"
+                  className={isReady && active === "official" ? "sbtn btn-primary" : "provider-card-action"}
+                  data-testid={`agent-access-use-relay-${agent.id}`}
+                  disabled={!isReady}
+                  onClick={() => switchTo("relay")}
+                >
+                  {t.relay.useRelay}
+                </button>
+              </span>
             )}
           </div>
         </>

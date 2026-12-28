@@ -60,18 +60,21 @@ function homeScreenAssets(): Plugin {
     generateBundle() {
       this.emitFile({ type: "asset", fileName: "apple-touch-icon.png", source: icon("128x128@2x.png") });
       this.emitFile({ type: "asset", fileName: "icon-512.png", source: icon("icon.png") });
+      this.emitFile({ type: "asset", fileName: "icon-maskable-512.png", source: icon("icon-maskable-512.png") });
       this.emitFile({
         type: "asset",
         fileName: "manifest.json",
         source: JSON.stringify({
           name: "Meowo",
           short_name: "Meowo",
+          description: "Remote companion for Meowo desktop sessions",
           display: "standalone",
-          background_color: "#121212",
-          theme_color: "#121212",
+          background_color: "#101112",
+          theme_color: "#101112",
           icons: [
             { src: "/apple-touch-icon.png", sizes: "256x256", type: "image/png" },
             { src: "/icon-512.png", sizes: "512x512", type: "image/png" },
+            { src: "/icon-maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
           ],
         }),
       });

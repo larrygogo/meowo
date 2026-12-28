@@ -1,4 +1,4 @@
-import { memo, useMemo } from "react";
+import { createContext, memo, useContext, useMemo } from "react";
 import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
 import { icCheck, icCircleCheck, icPlus } from "../../icons/glyphs";
@@ -36,6 +36,8 @@ export function parseItemReceipt(text: string): ItemEventReceipt | null {
   }
 }
 
+export const OpenItemContext = createContext<((itemId: number) => void) | null>(null);
+
 /**
  * Agent 调用 add_item / update_item / finish_item 后在对话流里留下的简洁确认行。
  * 不铺大卡片打断阅读，只清楚说明记了什么 / 更新了什么 / 完成了什么。
@@ -49,6 +51,8 @@ export const ItemEventLine = memo(function ItemEventLine({
   result?: ToolOutcome;
   onOpenItem?: (itemId: number) => void;
 }) {
+  const contextOpenItem = useContext(OpenItemContext);
+  const openItem = onOpenItem ?? contextOpenItem;
   const t = useT();
   const state = useToolRunState(result);
   const receipt = useMemo(
@@ -82,11 +86,11 @@ export const ItemEventLine = memo(function ItemEventLine({
       </span>
       <span className="chat-item-event-text">{text}</span>
       {receipt.workspace && <span className="chat-item-event-ws">{receipt.workspace}</span>}
-      {onOpenItem && (
+      {openItem && (
         <button
           type="button"
           className="chat-item-event-link"
-          onClick={() => onOpenItem(receipt.itemId)}
+          onClick={() => openItem(receipt.itemId)}
         >
           {t.items.eventOpen}
         </button>

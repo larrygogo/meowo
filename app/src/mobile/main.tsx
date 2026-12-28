@@ -43,8 +43,9 @@ setHostOsUnknown();
 // interactive-widget=resizes-content 让浏览器自己缩内容,这段是幂等的兜底。
 const viewport = window.visualViewport;
 if (viewport) {
+  let frame = 0;
   const syncAppHeight = () => {
-    // 双指放大（7M-11 放开了缩放）时 visualViewport.height 按缩放比缩小、同样触发 resize，
+    // 双指放大（7M-11 放开了缩放）时 visualViewport.height 按缩放比缩小、同样触发 resize/scroll，
     // 但那不是键盘：照写进去会把整页压成缩放后的可视高度并强制滚回原点，布局塌陷。
     // 缩放态一律不动，恢复到 1 时 resize 再来一次自然同步。
     if (viewport.scale > 1.01) return;
@@ -52,7 +53,15 @@ if (viewport) {
     window.scrollTo(0, 0);
     keepFormFieldInView();
   };
-  viewport.addEventListener("resize", syncAppHeight);
+  const scheduleSyncAppHeight = () => {
+    if (frame) return;
+    frame = window.requestAnimationFrame(() => {
+      frame = 0;
+      syncAppHeight();
+    });
+  };
+  viewport.addEventListener("resize", scheduleSyncAppHeight);
+  viewport.addEventListener("scroll", scheduleSyncAppHeight);
   syncAppHeight();
 }
 

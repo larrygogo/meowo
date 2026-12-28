@@ -375,7 +375,7 @@ export function BrowserPane({ info, visible, suggestions }: {
                   <li key={url}>
                     {/* 长地址中间省略、保留尾巴：同一路径只差 ?theme=light/dark 的两条，尾部截断会变得一模一样（实拍 2026-11-24：
                         长地址撑破面板、盖到左侧栏上）。完整地址放 title。 */}
-                    <button type="button" disabled={inputLocked} onClick={() => go(url)} title={url} aria-label={url}>
+                    <button type="button" disabled={inputLocked} onClick={() => go(url)} data-tip={url} aria-label={url}>
                       <span className="browser-pane-start-head">{url.slice(0, -URL_TAIL_CHARS)}</span>
                       <span className="browser-pane-start-tail">{url.slice(-URL_TAIL_CHARS)}</span>
                     </button>
@@ -401,7 +401,7 @@ function DownloadNotice({ download, onReveal, onDismiss }: { download: BrowserDo
   return (
     <div className={"browser-pane-notice is-download is-" + download.state} role="status">
       <Icon glyph={icDownload} size={14} className="browser-pane-notice-icon" />
-      <span className="browser-pane-notice-text" title={download.fileName}>{label}</span>
+      <span className="browser-pane-notice-text" data-tip={download.fileName}>{label}</span>
       {download.state === "done" && <button type="button" onClick={onReveal}>{t.chat.browserDownloadReveal}</button>}
       {download.state !== "progress" && (
         <button type="button" className="browser-pane-notice-close" aria-label={t.chat.browserDownloadDismiss} data-tip={t.chat.browserDownloadDismiss} data-tip-placement="top" onClick={onDismiss}>×</button>

@@ -48,12 +48,16 @@ describe("RemoteSessionList 底栏", () => {
     fireEvent.click(screen.getByRole("button", { name: "会话" }));
     expect(screen.queryByRole("switch", { name: "运行时防止休眠" })).toBeNull();
     expect(screen.getByTestId("sidebar").closest("[hidden]")).toBeNull();
+    // jsdom 调 history.back() 不发 popstate；补上它以免 backPending 阻塞下一条用例压栈。
+    window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
   });
 
   it("设置分层：导航行推进子页，子页盖住底栏；返回回到设置首页（浏览器返回同样）", async () => {
     api.getAccounts.mockResolvedValue([{ provider: "claude", account: { email: "a@b.c" }, usage: { lanes: [{ kind: "five_hour", used_pct: 62 }, { kind: "seven_day", used_pct: 38 }] }, usage_supported: true, relay_enabled: false }]);
     renderList();
     fireEvent.click(screen.getByRole("button", { name: "设置" }));
+    const settingsHistoryState = window.history.state as { meowoLayer?: string } | null;
+    expect(settingsHistoryState?.meowoLayer).toBeTruthy();
     // 首页每家一行，行尾是用得最多的那条额度；账号列表和用量条不在首页摊开。
     const row = await screen.findByRole("button", { name: /Claude.*已用 62%/ });
     expect(screen.queryByRole("progressbar")).toBeNull();
@@ -64,16 +68,16 @@ describe("RemoteSessionList 底栏", () => {
     fireEvent.click(screen.getByRole("button", { name: "返回设置" }));
     expect(screen.queryByRole("region", { name: "Claude" })).toBeNull();
     expect(screen.getByRole("navigation", { name: "导航" })).toBeTruthy();
-    // 点返回会退掉子页那条历史；浏览器随后发 popstate，jsdom 不发。补上它，否则下一个子页会一直等这次退历史落地。
-    window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
+    // 点返回会退掉子页那条历史；模拟浏览器退回到「设置」那条历史记录（保留外层 meowoLayer）。
+    window.dispatchEvent(new PopStateEvent("popstate", { state: settingsHistoryState }));
 
     fireEvent.click(screen.getByRole("button", { name: /外观/ }));
     const radios = screen.getAllByRole("radio");
     expect(radios.map((r) => r.textContent)).toEqual(["跟随系统", "浅色", "深色"]);
     fireEvent.click(radios[2]);
     expect(radios[2].getAttribute("aria-checked")).toBe("true");
-    // 右滑返回 = popstate：回设置首页，不离开页面。
-    window.dispatchEvent(new PopStateEvent("popstate", { state: null }));
+    // 右滑返回 = popstate：先退回设置首页，不离开页面。
+    window.dispatchEvent(new PopStateEvent("popstate", { state: settingsHistoryState }));
     await screen.findByRole("button", { name: /外观.*深色/ });
 
     // 文字大小：首页只是一行带当前值的导航行，滑杆在子页里。

@@ -1,11 +1,11 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useShowWhenReady } from "../useShowWhenReady";
 import { languageOptions, useT } from "../i18n";
-import { type ThemeMode } from "../api";
+import { getAccounts, openNewSessionWindow, type ProviderAccountPayload, type ThemeMode } from "../api";
 import { useAgents } from "../useAgents";
-import { openSettingsAt } from "../settingsNav";
+import { openAgentUsage, openInstallSettings } from "../settingsNav";
 import { Segmented } from "./settings/widgets";
 import { Dropdown } from "./menu";
 import { AgentAppIcon } from "./chat/AgentAppIcon";
@@ -52,12 +52,16 @@ function HeroChat() {
   );
 }
 
-/** 「连接 AI CLI」：几家 CLI 的图标汇到灵动岛上。原先这一步没有图，标题顶着窗口上沿、下面空半屏。 */
+/** 「连接 AI CLI」：由已注册 Agent 名册驱动图标汇到灵动岛上。原先这一步写死 5 家、没有跟后端名册走。 */
 function HeroConnect() {
+  const { agents } = useAgents();
+  const ids = agents && agents.length > 0
+    ? agents.map((a) => a.id)
+    : ["claude", "codex", "kimi", "antigravity", "opencode"];
   return (
     <div className="obm-connect" aria-hidden>
       <div className="obm-connect-agents">
-        {["claude", "codex", "kimi", "antigravity", "opencode"].map((id) => (
+        {ids.map((id) => (
           <AgentAppIcon key={id} provider={id} className="obm-connect-agent" tiled />
         ))}
       </div>
@@ -71,17 +75,18 @@ function HeroConnect() {
   );
 }
 
-/** 「如何读到进度」：CLI 配置文件里多出来的那一段接入项，和旁边自动留的备份。文件名与正文要点里写的一致。 */
-function HeroHooks() {
+/** 「如何读到进度」：泛化为 CLI 配置文件与自动备份，不再只写死 Claude 的路径。 */
+function HeroHooks({ t }: { t: Dict }) {
+  const fileName = t.onboarding.progress.configFileLabel;
   return (
     <div className="obm-hooks" aria-hidden>
       <div className="obm-hooks-file">
-        <span className="obm-hooks-name">~/.claude/settings.json</span>
+        <span className="obm-hooks-name">{fileName}</span>
         <span className="obm-hooks-line"><i className="obm-island-bar" /></span>
-        <span className="obm-hooks-line is-added">+ "hooks": meowo-reporter</span>
+        <span className="obm-hooks-line is-added">+ hooks: meowo-reporter</span>
         <span className="obm-hooks-line"><i className="obm-island-bar" style={{ width: 64 }} /></span>
       </div>
-      <span className="obm-hooks-bak">settings.json.meowo-bak</span>
+      <span className="obm-hooks-bak">*.meowo-bak</span>
     </div>
   );
 }
@@ -160,20 +165,45 @@ function WelcomeConfig({ t }: { t: Dict }) {
  *  「检测 + 去安装」（7T-8），引导反而落后。装完会收到 install-done，useAgents 自动重取。 */
 function AgentCheck({ t }: { t: Dict }) {
   const { agents } = useAgents();
+  const [accounts, setAccounts] = useState<ProviderAccountPayload[] | null>(null);
+  useEffect(() => {
+    let alive = true;
+    getAccounts()
+      .then((rows) => {
+        if (alive && Array.isArray(rows)) setAccounts(rows);
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
   if (agents === null) return <p className="ob-agents-note">{t.newSession.detectingAgents}</p>;
   const missing = agents.some((a) => !a.installed);
   return (
     <div className="ob-agents">
       <ul className="ob-agent-list">
-        {agents.map((a) => (
-          <li key={a.id} className={"ob-agent" + (a.installed ? " is-ok" : "")}>
-            <span className="ob-agent-name">{a.display_name}</span>
-            <span className="ob-agent-state">{a.installed ? t.onboarding.connect.installed : t.onboarding.connect.missing}</span>
-          </li>
-        ))}
+        {agents.map((a) => {
+          const payload = accounts?.find((p) => p.provider === a.id) ?? null;
+          // 仅在账号数据明确返回「未登录且未走中转」时标为已装未登录；查询缺失时退回显示已安装。
+          const needLogin = a.installed && !!a.supports_account && payload != null && payload.account == null && !payload.relay_enabled;
+          const stateLabel = !a.installed
+            ? t.onboarding.connect.missing
+            : needLogin
+              ? t.account.notLoggedIn
+              : t.onboarding.connect.installed;
+          return (
+            <li key={a.id} className={"ob-agent" + (a.installed && !needLogin ? " is-ok" : "")}>
+              <span className="ob-agent-name">{a.display_name}</span>
+              <span className="ob-agent-state">{stateLabel}</span>
+              {needLogin && (
+                <button type="button" className="provider-card-action" onClick={() => openAgentUsage(a.id)}>
+                  {t.account.rosterGoLogin}
+                </button>
+              )}
+            </li>
+          );
+        })}
       </ul>
       {missing && (
-        <button type="button" className="sbtn" onClick={() => openSettingsAt("account")}>{t.newSession.goInstall}</button>
+        <button type="button" className="sbtn" onClick={() => openInstallSettings()}>{t.newSession.goInstall}</button>
       )}
     </div>
   );
@@ -203,7 +233,7 @@ export function Onboarding() {
   const steps: Step[] = [
     { hero: <HeroChat />, title: t.onboarding.welcome.title, desc: t.onboarding.welcome.desc, body: <WelcomeConfig t={t} /> },
     { hero: <HeroConnect />, title: t.onboarding.connect.title, points: t.onboarding.connect.points, body: <AgentCheck t={t} /> },
-    { hero: <HeroHooks />, title: t.onboarding.progress.title, points: t.onboarding.progress.points },
+    { hero: <HeroHooks t={t} />, title: t.onboarding.progress.title, points: t.onboarding.progress.points },
     // 两个平台都是灵动岛（Windows 2026-11-04、macOS 2026-11-05 起替换贴纸），没有卡片了，
     // 「看板与卡片」「窗口与设置」两步合成这一步。macOS 的岛钉在刘海上或藏在菜单栏图标里，要点另一组。
     { hero: <HeroIsland />, title: t.onboarding.window.islandTitle, points: IS_MAC ? t.onboarding.window.macIslandPoints : t.onboarding.window.islandPoints },
@@ -213,15 +243,29 @@ export function Onboarding() {
   const isLast = step === total - 1;
   const cur = steps[step];
 
-  // 完成/跳过/关闭都走这里：先落盘「已看过」，再关窗口。invoke 失败也照常关，别把用户卡在引导里。
+  // 落盘带短超时：防止后端卡住把用户关在引导窗里，同时尽量确保下次不再重复弹。
+  const markSeen = () =>
+    Promise.race([
+      invoke("mark_onboarding_seen").catch(() => {}),
+      new Promise<void>((resolve) => window.setTimeout(resolve, 800)),
+    ]);
   const dismiss = () => {
-    invoke("mark_onboarding_seen").catch(() => {});
-    getCurrentWindow().close().catch(() => {});
+    void markSeen().finally(() => {
+      getCurrentWindow().close().catch(() => {});
+    });
+  };
+  const startFirstSession = () => {
+    void markSeen().finally(() => {
+      void openNewSessionWindow().catch(() => {});
+      getCurrentWindow().close().catch(() => {});
+    });
   };
   // Esc = 跳过（与点 ✕ 同语义，一样落盘「已看过」）。
   useEscClose(dismiss);
-  const next = () => (isLast ? dismiss() : setStep((s) => Math.min(s + 1, total - 1)));
+  const next = () => (isLast ? startFirstSession() : setStep((s) => Math.min(s + 1, total - 1)));
   const back = () => setStep((s) => Math.max(s - 1, 0));
+  const startFirstLabel = t.onboarding.startFirst;
+  const laterLabel = t.onboarding.later;
 
   return (
     <div className="onboarding">
@@ -277,8 +321,13 @@ export function Onboarding() {
               {t.onboarding.back}
             </button>
           )}
+          {isLast && (
+            <button className="sbtn" onClick={dismiss}>
+              {laterLabel}
+            </button>
+          )}
           <button className="sbtn btn-primary" onClick={next}>
-            {isLast ? t.onboarding.done : t.onboarding.next}
+            {isLast ? startFirstLabel : t.onboarding.next}
           </button>
         </div>
       </div>

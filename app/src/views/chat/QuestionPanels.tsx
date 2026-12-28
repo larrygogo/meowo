@@ -60,7 +60,13 @@ export function QuestionPanels(props: QuestionPanelsProps) {
   // tab 条的 roving tabindex：整组只占一个 Tab 停靠点，←/→/Home/End 换页签并自动激活
   // （与点击同语义——焦点到了内容没换，比不换焦点更迷惑）。id 前缀按实例隔离。
   const tabsRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const idPrefix = useId();
+  const focusCurrentPanel = () => {
+    requestAnimationFrame(() => {
+      panelRef.current?.querySelector<HTMLElement>(".chat-approval-options button, .chat-approval-custom input")?.focus({ preventScroll: true });
+    });
+  };
   const onTabsKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     const tabs = Array.from(tabsRef.current?.querySelectorAll<HTMLElement>('[role="tab"]') ?? []);
     if (tabs.length === 0) return;
@@ -85,6 +91,14 @@ export function QuestionPanels(props: QuestionPanelsProps) {
     // display 形态的「已答」= 该题已有排队答案（未落键前也是用户的明确意图）。
     return (props.queuedAnswers.get(question)?.length ?? 0) > 0;
   };
+  const nextUnansweredIndex = (from: number) => {
+    for (let step = 1; step < items.length; step++) {
+      const candidate = (from + step) % items.length;
+      if (!answered(candidate)) return candidate;
+    }
+    return -1;
+  };
+  const nextUnanswered = items.length > 1 ? nextUnansweredIndex(index) : -1;
   const draft = props.mode === "answer" ? (props.answers.get(index) ?? EMPTY_DRAFT) : EMPTY_DRAFT;
   const chosen = props.mode === "answer" ? draft.selected : props.queuedAnswers.get(index) ?? [];
   const hasPreview = (i: number) => !!item.options[i]?.preview;
@@ -118,6 +132,7 @@ export function QuestionPanels(props: QuestionPanelsProps) {
         </div>
       )}
       <div
+        ref={panelRef}
         className="chat-question-panel"
         // 只渲染当前题的面板：多问题时它是 tablist 的 tabpanel，单问题时这两个属性无害。
         {...(items.length > 1 ? { role: "tabpanel", id: `${idPrefix}-panel`, "aria-labelledby": `${idPrefix}-tab-${index}` } : {})}
@@ -155,9 +170,24 @@ export function QuestionPanels(props: QuestionPanelsProps) {
                 onKeyDown={(event) => {
                   if (event.key !== "Enter" || imeComposing(event)) return;
                   event.preventDefault();
+                  // 多题且还有未答题时按 Enter 先推进到下一道未答题，全部答齐才提交。
+                  if (items.length > 1 && nextUnanswered >= 0) {
+                    setActive(nextUnanswered);
+                    focusCurrentPanel();
+                    return;
+                  }
                   props.onSubmit?.();
                 }}
               />
+              {!item.multiSelect && items.length > 1 && nextUnanswered >= 0 && (
+                <button
+                  type="button"
+                  className="chat-question-next"
+                  onClick={() => { setActive(nextUnanswered); focusCurrentPanel(); }}
+                >
+                  {t.chat.questionNext} →
+                </button>
+              )}
             </div>
           </>
         ) : props.interactive ? (

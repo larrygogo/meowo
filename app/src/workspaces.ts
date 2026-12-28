@@ -70,7 +70,12 @@ export function __setWorkspacesForTest(next: readonly Workspace[]) {
 }
 
 export function createWorkspace(name: string, dirs: string[]): Promise<Workspace> {
-  return invoke<Workspace>("workspace_create", { name, dirs } satisfies WorkspaceCreateArgs).then((ws) => { void refreshWorkspaces(); return ws; });
+  return invoke<Workspace>("workspace_create", { name, dirs } satisfies WorkspaceCreateArgs).then((ws) => {
+    // 立即乐观并入本地名册，避免新建会话页在异步 refreshWorkspaces 完成前短暂露出中枢目录 slug。
+    set([ws, ...list.filter((item) => pathKey(item.hub) !== pathKey(ws.hub))]);
+    void refreshWorkspaces();
+    return ws;
+  });
 }
 
 export function updateWorkspace(hub: string, name: string, dirs: string[]): Promise<Workspace> {

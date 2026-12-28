@@ -37,7 +37,7 @@ function providerLabel(provider: string): string {
 }
 
 /** 各家的名字取后端名单（与电脑设置页的账号卡同名），名单没到之前退回首字母大写。 */
-function useAgentLabel(): (id: string) => string {
+export function useAgentLabel(): (id: string) => string {
   const [agents, setAgents] = useState<AgentDescriptor[] | null>(null);
   useEffect(() => {
     let live = true;
@@ -145,7 +145,7 @@ function UsageLanes({ usage }: { usage: ProviderUsage }) {
 /// 用户点刷新或点开非当前账号才查用量（后端仍有 60s 限频）。
 /// 账号切换在手机上放开（2026-11-15 leader：「手机上也能看到多个账号，以及切换」）；
 /// 登录、退出、新建、删除、改名、合并要交互式终端或不可逆，仍只在电脑上做。
-export function RemoteUsage({ activeProfiles, provider: only, onOpen }: {
+export function RemoteUsage({ activeProfiles, provider: only, onOpen, onReturnToSession }: {
   /** 电脑设置里各家的活跃账号 id（设置轮询带来）。别处切了账号时据此重载那一家。 */
   activeProfiles?: Partial<Record<string, string>>;
   /** 只显示这一家（设置里点进某家的子页）。 */
@@ -153,6 +153,8 @@ export function RemoteUsage({ activeProfiles, provider: only, onOpen }: {
   /** 给了就只画每家一行的入口（设置首页）：图标、名字、用得最多的那条额度，点进去是这家的子页。
    *  原来所有家的账号和用量条都摊在设置首页，三四家就占满几屏（2026-12-05 用户：「现在所有都堆在一起」）。 */
   onOpen?: (provider: string) => void;
+  /** 从对话跳来切账号时给的返回出口。 */
+  onReturnToSession?: () => void;
 } = {}) {
   const t = useT();
   const agentLabel = useAgentLabel();
@@ -166,6 +168,8 @@ export function RemoteUsage({ activeProfiles, provider: only, onOpen }: {
   const [switchErrors, setSwitchErrors] = useState<Record<string, string | undefined>>({});
   // 「还在干活、完成当前任务后再换」的会话数说明，同样要挺过小节重挂载。
   const [switchNotices, setSwitchNotices] = useState<Record<string, string | undefined>>({});
+  // 因 keep 或取消重启而仍停在旧账号的会话数，重挂载后保留提示与「立即切换」入口。
+  const [offProfileCounts, setOffProfileCounts] = useState<Record<string, number>>({});
   // 刚换过账号的那几家：重挂载后自动拉一次新账号的用量。后端切换时清了缓存，不拉就是一片
   // 「暂无缓存」——而换账号正是因为额度用完，切完第一眼要看新账号还剩多少（桌面同样自动刷新；
   // 独立审查 2026-11-15）。
@@ -224,10 +228,32 @@ export function RemoteUsage({ activeProfiles, provider: only, onOpen }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 只看活跃账号映射的变化；remount 每次渲染新建
   }, [JSON.stringify(activeProfiles ?? null)]);
 
-  const onSwitched = (provider: string, newId: string | null, error: string | null, notice: string | null = null) => {
+  const onSwitched = (provider: string, newId: string | null, error: string | null, notice: string | null = null, offCount = 0) => {
     if (seenActive.current) seenActive.current = { ...seenActive.current, [provider]: newId ?? "" };
     setSwitchNotices((prev) => ({ ...prev, [provider]: notice ?? undefined }));
+    setOffProfileCounts((prev) => ({ ...prev, [provider]: offCount }));
     remount(provider, error);
+  };
+
+  const applyPending = async (provider: string) => {
+    const count = offProfileCounts[provider] ?? 0;
+    if (count <= 0) return;
+    setSwitchErrors((current) => ({ ...current, [provider]: undefined }));
+    try {
+      const mode = (await getSettings().catch(() => null))?.profile_switch_running ?? "ask";
+      const ok = mode === "restart" || (await appConfirm(t.account.switchRestartConfirm(count), {
+        title: t.account.switchProfile,
+        danger: true,
+        confirmLabel: t.account.switchRestartConfirmLabel,
+      }));
+      if (!ok || !mounted.current) return;
+      const moved = await applyActiveProfileToSessions(provider);
+      if (!mounted.current) return;
+      setOffProfileCounts((prev) => ({ ...prev, [provider]: 0 }));
+      setSwitchNotices((prev) => ({ ...prev, [provider]: moved.deferred > 0 ? t.account.switchDeferred(moved.deferred) : undefined }));
+    } catch (e) {
+      if (mounted.current) setSwitchErrors((current) => ({ ...current, [provider]: formatBackendError(e, t.locale) }));
+    }
   };
 
   // API 账号没有官方额度：首页行尾写今天用了多少 token（按会话日志统计，不联网）。
@@ -257,7 +283,10 @@ export function RemoteUsage({ activeProfiles, provider: only, onOpen }: {
         <div className="remote-settings-group">{t.remote.usageTitle}</div>
         <div className="remote-settings-card">
           {loadFailed ? (
-            <div className="usage-stale" role="alert">{t.account.accountsLoadFailed}</div>
+            <div className="usage-stale remote-inline-retry">
+              <span role="alert">{t.account.accountsLoadFailed}</span>
+              <button type="button" className="provider-card-action provider-card-action-sm" onClick={() => void load()}>{t.settings.retry}</button>
+            </div>
           ) : accounts == null ? (
             <div className="usage-stale">{t.account.loading}</div>
           ) : accounts.length === 0 ? (
@@ -283,9 +312,17 @@ export function RemoteUsage({ activeProfiles, provider: only, onOpen }: {
   return (
     <>
       {!only && <div className="remote-settings-group">{t.remote.usageTitle}</div>}
+      {onReturnToSession && (
+        <button type="button" className="remote-usage-back-session" onClick={onReturnToSession}>
+          {t.remote.backToLastSession}
+        </button>
+      )}
       <div className="remote-settings-card remote-usage-card">
         {loadFailed ? (
-          <div className="usage-stale" role="alert">{t.account.accountsLoadFailed}</div>
+          <div className="usage-stale remote-inline-retry">
+            <span role="alert">{t.account.accountsLoadFailed}</span>
+            <button type="button" className="provider-card-action provider-card-action-sm" onClick={() => void load()}>{t.settings.retry}</button>
+          </div>
         ) : accounts == null ? (
           <div className="usage-stale">{t.account.loading}</div>
         ) : !shown || shown.length === 0 ? (
@@ -297,9 +334,11 @@ export function RemoteUsage({ activeProfiles, provider: only, onOpen }: {
             name={agentLabel(account.provider)}
             switchError={switchErrors[account.provider] ?? null}
             switchNotice={switchNotices[account.provider] ?? null}
+            offProfileCount={offProfileCounts[account.provider] ?? 0}
             refreshOnMount={!!refreshOnMount[account.provider]}
             onSwitchStart={() => onSwitchStart(account.provider)}
-            onSwitched={(newId, error, notice) => onSwitched(account.provider, newId, error, notice)}
+            onSwitched={(newId, error, notice, offCount) => onSwitched(account.provider, newId, error, notice, offCount)}
+            onApplyPending={() => void applyPending(account.provider)}
           />
         ))}
       </div>
@@ -335,17 +374,19 @@ export function SettingsNavRow({ icon, label, value, onClick }: {
   );
 }
 
-function ProviderUsageSection({ account, name, switchError, switchNotice, refreshOnMount, onSwitchStart, onSwitched }: {
+function ProviderUsageSection({ account, name, switchError, switchNotice, offProfileCount, refreshOnMount, onSwitchStart, onSwitched, onApplyPending }: {
   account: ProviderAccountPayload;
   /** 这家的显示名。 */
   name: string;
   switchError: string | null;
   switchNotice: string | null;
+  offProfileCount: number;
   /** 刚换过账号：挂载即拉一次新账号的用量。 */
   refreshOnMount: boolean;
   onSwitchStart: () => void;
   /** 账号已切到 newId（error 非空 = 切了但重启会话失败）。由父级重载这一家。 */
-  onSwitched: (newId: string | null, error: string | null, notice?: string | null) => void;
+  onSwitched: (newId: string | null, error: string | null, notice?: string | null, offCount?: number) => void;
+  onApplyPending: () => void;
 }) {
   const t = useT();
   const provider = account.provider;
@@ -367,7 +408,7 @@ function ProviderUsageSection({ account, name, switchError, switchNotice, refres
   // 账号列表：只读本地文件。多于一条才出列表（antigravity 这类单账号家恒为一条）。
   const [profiles, setProfiles] = useState<ProfileView[] | null>(null);
   const [profilesFailed, setProfilesFailed] = useState(false);
-  useEffect(() => {
+  const loadProfiles = useCallback(() => {
     listProfiles(provider)
       .then((rows) => {
         if (!mounted.current) return;
@@ -378,6 +419,9 @@ function ProviderUsageSection({ account, name, switchError, switchNotice, refres
         if (mounted.current) setProfilesFailed(true);
       });
   }, [provider]);
+  useEffect(() => {
+    loadProfiles();
+  }, [loadProfiles]);
 
   // 正在看的非当前账号（null = 看当前账号）。它的用量只住在这一节，不写当前账号缓存。
   const [viewing, setViewing] = useState<ProfileView | null>(null);
@@ -479,14 +523,16 @@ function ProviderUsageSection({ account, name, switchError, switchNotice, refres
     }
     let restartError: string | null = null;
     let notice: string | null = null;
+    let offCount = 0;
     try {
-      // 与桌面同一份设置「切换后运行中的会话」：留在原账号 → 不碰；直接重启 → 不问。
+      // 与桌面同一份设置「切换后运行中的会话」：留在原账号 → 不碰但记下待切数；直接重启 → 不问。
       // 读不到设置按「每次问」，最保守。
       const mode = (await getSettings().catch(() => null))?.profile_switch_running ?? "ask";
       // 必须切完再问：判据是「和当前活跃账号不同」。
-      const running = mode === "keep" ? 0 : await sessionsOffActiveProfileCount(provider);
-      // 切换途中离开了设置页：不在别的页面上凭空弹「要不要重启」，按不重启收场（账号已切）。
-      if (running > 0 && mounted.current) {
+      const running = await sessionsOffActiveProfileCount(provider);
+      if (mode === "keep") {
+        offCount = running;
+      } else if (running > 0 && mounted.current) {
         const ok =
           mode === "restart" ||
           (await appConfirm(t.account.switchRestartConfirm(running), {
@@ -498,12 +544,16 @@ function ProviderUsageSection({ account, name, switchError, switchNotice, refres
         if (ok) {
           const moved = await applyActiveProfileToSessions(provider);
           if (moved.deferred > 0) notice = t.account.switchDeferred(moved.deferred);
+        } else {
+          offCount = running;
         }
+      } else if (running > 0) {
+        offCount = running;
       }
     } catch (e) {
       restartError = formatBackendError(e, t.locale);
     }
-    onSwitched(profile.id, restartError, notice);
+    onSwitched(profile.id, restartError, notice, offCount);
   };
 
   const multi = profiles != null && profiles.length > 1;
@@ -529,12 +579,20 @@ function ProviderUsageSection({ account, name, switchError, switchNotice, refres
     ) : viewUsage ? (
       <>
         <UsageLanes usage={viewUsage} />
-        {viewError === "error" && <div className="usage-stale" role="alert">{t.account.refreshFailed}</div>}
+        {viewError === "error" && (
+          <div className="usage-stale remote-inline-retry">
+            <span role="alert">{t.account.refreshFailed}</span>
+            <button type="button" className="provider-card-action provider-card-action-sm" onClick={() => loadViewUsage(viewing)}>{t.settings.retry}</button>
+          </div>
+        )}
       </>
     ) : viewError === "unsupported" ? (
       <div className="usage-stale">{t.account.usageUnsupported}</div>
     ) : viewError === "error" ? (
-      <div className="usage-stale" role="alert">{t.account.usageUnavailable}</div>
+      <div className="usage-stale remote-inline-retry">
+        <span role="alert">{t.account.usageUnavailable}</span>
+        <button type="button" className="provider-card-action provider-card-action-sm" onClick={() => loadViewUsage(viewing)}>{t.settings.retry}</button>
+      </div>
     ) : (
       <div className="usage-stale">{t.account.loading}</div>
     );
@@ -550,12 +608,20 @@ function ProviderUsageSection({ account, name, switchError, switchNotice, refres
     ) : usage ? (
       <>
         <UsageLanes usage={usage} />
-        {error === "error" && <div className="usage-stale" role="alert">{t.account.refreshFailed}</div>}
+        {error === "error" && (
+          <div className="usage-stale remote-inline-retry">
+            <span role="alert">{t.account.refreshFailed}</span>
+            <button type="button" className="provider-card-action provider-card-action-sm" onClick={refreshActive}>{t.settings.retry}</button>
+          </div>
+        )}
       </>
     ) : !account.usage_supported || error === "unsupported" ? (
       <div className="usage-stale">{t.account.usageUnsupported}</div>
     ) : error === "error" ? (
-      <div className="usage-stale" role="alert">{t.account.usageUnavailable}</div>
+      <div className="usage-stale remote-inline-retry">
+        <span role="alert">{t.account.usageUnavailable}</span>
+        <button type="button" className="provider-card-action provider-card-action-sm" onClick={refreshActive}>{t.settings.retry}</button>
+      </div>
     ) : (
       <div className="usage-stale">{t.remote.usageNoCache}</div>
     );
@@ -571,7 +637,7 @@ function ProviderUsageSection({ account, name, switchError, switchNotice, refres
             type="button"
             className="remote-usage-refresh"
             aria-label={t.remote.usageRefreshProvider(name)}
-            title={t.remote.usageRefreshProvider(name)}
+            data-tip={t.remote.usageRefreshProvider(name)}
             disabled={refreshDisabled}
             {...busyProps(isRefreshing, () => (viewing ? loadViewUsage(viewing) : refreshActive()))}
           >
@@ -627,9 +693,20 @@ function ProviderUsageSection({ account, name, switchError, switchNotice, refres
           })}
         </div>
       )}
-      {profilesFailed && <div className="usage-stale" role="alert">{t.remote.profilesLoadFailed}</div>}
+      {profilesFailed && (
+        <div className="usage-stale remote-inline-retry">
+          <span role="alert">{t.remote.profilesLoadFailed}</span>
+          <button type="button" className="provider-card-action provider-card-action-sm" onClick={loadProfiles}>{t.settings.retry}</button>
+        </div>
+      )}
       {shownSwitchError && <div className="remote-settings-error" role="alert">{shownSwitchError}</div>}
       {switchNotice && !shownSwitchError && <div className="remote-settings-note" role="status">{switchNotice}</div>}
+      {offProfileCount > 0 && (
+        <div className="remote-settings-note remote-inline-retry" role="status">
+          <span>{t.remote.sessionsOffProfileNotice(offProfileCount)}</span>
+          <button type="button" className="provider-card-action provider-card-action-sm" onClick={onApplyPending}>{t.remote.sessionsOffProfileApply}</button>
+        </div>
+      )}
       {multi && (
         <div className="remote-usage-for">
           {t.account.usageFor(viewing ? profileLabel(viewing, t) : activeProfile ? profileLabel(activeProfile, t) : t.account.systemDefault)}

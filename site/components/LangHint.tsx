@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
+import { switchLangPath } from "@/lib/i18n";
 
 // 英文浏览器访问中文页时给一条可关闭的切换提示，替代过去的整页自动跳转
 // （旧方案会先下载并闪现整页中文 HTML 再 location.replace，且与 hreflang「/ = zh-CN」的
@@ -24,7 +25,7 @@ export default function LangHint() {
   }, []);
 
   if (!show) return null;
-  const enHref = `/en${pathname === "/" ? "/" : pathname}`;
+  const enHref = switchLangPath(pathname, "en");
   const remember = (lang: string) => {
     try {
       localStorage.setItem("meowo-lang", lang);

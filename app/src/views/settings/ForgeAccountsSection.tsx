@@ -35,7 +35,9 @@ import { busyProps } from "../../busyButton";
 import { Icon, type Glyph } from "../../icons/Icon";
 import { icForgeBitbucket, icForgeGitea, icForgeGitee, icForgeGithub, icForgeGitlab } from "../../icons/glyphs.settings";
 import { GitToolCard } from "./GitToolCard";
+import { SecretInput } from "./SecretInput";
 import { SettingsError } from "./widgets";
+import type { RegisterDirtyGuard } from "./SharedRules";
 
 const IS_MAC = typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent);
 const PLATFORMS: ForgePlatform[] = ["github", "gitlab", "gitea", "bitbucket", "gitee"];
@@ -84,12 +86,12 @@ export function tokenPage(platform: ForgePlatform, host: string): string | null 
 type Draft = { platform: ForgePlatform; host: string; token: string; user: string; method: "token" | "device" };
 
 /** 设置 › 代码托管：Git 组 + 平台账号组。 */
-export function CodeHostingSection() {
+export function CodeHostingSection({ registerDirtyGuard }: { registerDirtyGuard?: RegisterDirtyGuard } = {}) {
   const t = useT();
   return (
     <>
       <div className="sec-caption forge-first-caption">{t.codeHosting.gitCaption}</div>
-      <GitToolCard />
+      <GitToolCard registerDirtyGuard={registerDirtyGuard} />
       <div className="sec-caption">{t.codeHosting.accountsCaption}</div>
       <ForgeAccountList />
     </>
@@ -102,8 +104,13 @@ export function ForgeAccountList() {
   const [status, setStatus] = useState<ForgeAccountsDto | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [retryDevice, setRetryDevice] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState<"add" | "device" | "remove" | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const addStartBtnRef = useRef<HTMLButtonElement>(null);
+  const deviceBtnRef = useRef<HTMLButtonElement>(null);
+  const lastDeviceCodeRef = useRef<string | null>(null);
   const { shown: copied, flash: flashCopied, fx: copiedFx } = useFlash();
   const alive = useRef(true);
   // 挂载时要重置为 true：dev 下 StrictMode 会「挂载→卸载→再挂载」，只在卸载里置 false 的话
@@ -116,6 +123,10 @@ export function ForgeAccountList() {
       .catch((e) => { if (alive.current) setError(formatBackendError(e, t.locale)); });
   }, [t.locale]);
 
+  const restoreFocus = () => window.requestAnimationFrame(() => addStartBtnRef.current?.focus());
+  const addedHint = t.forgeAccounts.addedNotice;
+  const reloginLabel = t.forgeAccounts.relogin;
+
   // 依赖保持 [reload, t]：与订阅拆开前同一个 effect 的重跑时机一致。
   useEffect(() => { reload(); }, [reload, t]);
   useTauriEvent(GITHUB_CHANGED_EVENT, () => reload());
@@ -123,15 +134,37 @@ export function ForgeAccountList() {
     const { state, error: reason } = event.payload;
     // 结束了就收起表单：过期、拒绝的说明显示在列表底下（表单开着时看不到）。
     if (state !== "error") setDraft(null);
-    if (state === "expired") setNotice(t.forgeAccounts.expired);
-    else if (state === "denied") setNotice(t.forgeAccounts.denied);
-    else if (state === "error") setError(t.forgeAccounts.loginFailed(formatBackendError(reason ?? "", t.locale)));
+    if (state === "expired") {
+      setRetryDevice(true);
+      setNotice(t.forgeAccounts.expired);
+    } else if (state === "denied") {
+      setRetryDevice(true);
+      setNotice(t.forgeAccounts.denied);
+    } else if (state === "ok") {
+      setRetryDevice(false);
+      setNotice(addedHint("github.com"));
+      restoreFocus();
+    } else if (state === "error") {
+      setRetryDevice(false);
+      setError(t.forgeAccounts.loginFailed(formatBackendError(reason ?? "", t.locale)));
+    }
     reload();
   });
 
   const accounts = status?.accounts ?? [];
   const pending = status?.pending ?? null;
   const vault = IS_MAC ? f.vaultMac : f.vaultWindows;
+  // 设备码显示期间每 30 秒刷新一次剩余分钟数，并把焦点放到「复制代码并打开」。
+  useEffect(() => {
+    if (!pending) { lastDeviceCodeRef.current = null; return; }
+    setNow(Date.now());
+    if (lastDeviceCodeRef.current !== pending.userCode) {
+      lastDeviceCodeRef.current = pending.userCode;
+      window.requestAnimationFrame(() => deviceBtnRef.current?.focus());
+    }
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [pending]);
 
   const draftFor = (platform: ForgePlatform, host: string): Draft => ({
     platform, host, token: "", user: "", method: deviceLogin(platform, host) ? "device" : "token",
@@ -140,6 +173,7 @@ export function ForgeAccountList() {
   const startAdd = (platform: ForgePlatform = "github", host?: string) => {
     setError(null);
     setNotice(null);
+    setRetryDevice(false);
     setDraft(draftFor(platform, host ?? DEFAULT_HOST[platform]));
   };
 
@@ -150,13 +184,18 @@ export function ForgeAccountList() {
 
   const verify = () => {
     if (!draft || busy) return;
-    if (!cleanHost(draft.host) || !draft.token.trim()) return;
+    const host = cleanHost(draft.host);
+    if (!host || !draft.token.trim()) return;
     setBusy("add");
     setError(null);
-    forgeAccountAdd(draft.platform, cleanHost(draft.host), draft.token.trim(), draft.platform === "bitbucket" ? draft.user.trim() || null : null)
+    setRetryDevice(false);
+    forgeAccountAdd(draft.platform, host, draft.token.trim(), draft.platform === "bitbucket" ? draft.user.trim() || null : null)
       .then((s) => {
         setStatus(s);
+        const added = s.accounts.find((a) => a.platform === draft.platform && a.host === host);
         setDraft(null);
+        setNotice(addedHint(host, added?.login));
+        restoreFocus();
       })
       .catch((e) => setError(formatBackendError(e, t.locale)))
       .finally(() => setBusy(null));
@@ -167,6 +206,7 @@ export function ForgeAccountList() {
     setBusy("device");
     setError(null);
     setNotice(null);
+    setRetryDevice(false);
     forgeLoginStart()
       .then((code) => setStatus((s) => (s ? { ...s, pending: code } : s)))
       .catch((e) => { if (String(e) !== "github/cancelled") setError(f.loginFailed(formatBackendError(e, t.locale))); })
@@ -217,9 +257,9 @@ export function ForgeAccountList() {
       <div className="row-text">
         <div className="row-label">{f.codeLabel}</div>
         <div className="github-code" data-testid="forge-code">{code.userCode}</div>
-        <div className="row-desc is-full">{f.codeHint(minutesLeft(code.expiresAt, Date.now()))}</div>
+        <div className="row-desc is-full">{f.codeHint(minutesLeft(code.expiresAt, now))}</div>
         <div className="github-actions">
-          <button type="button" className="sbtn btn-primary" onClick={() => { void copy(code); void openLink(code.verificationUriComplete ?? code.verificationUri).catch(() => {}); }}>{f.copyAndOpen}</button>
+          <button ref={deviceBtnRef} type="button" className="sbtn btn-primary" onClick={() => { void copy(code); void openLink(code.verificationUriComplete ?? code.verificationUri).catch(() => {}); }}>{f.copyAndOpen}</button>
           <button type="button" className={"sbtn fb-press" + copiedFx} onClick={() => void copy(code)}>{copied ? f.copied : f.copyCode}</button>
           <button type="button" className="sbtn" onClick={cancelDevice}>{f.cancel}</button>
         </div>
@@ -243,7 +283,15 @@ export function ForgeAccountList() {
           <label className="row-label" htmlFor="forge-host">{f.host}</label>
           <input id="forge-host" className="ns-input" type="text" autoComplete="off" spellCheck={false}
             value={d.host} placeholder={f.hostPlaceholder[d.platform]} disabled={FIXED_HOST.has(d.platform)}
-            onChange={(e) => setDraft({ ...d, host: e.target.value, method: deviceLogin(d.platform, e.target.value) ? d.method : "token" })} />
+            onChange={(e) => setDraft({ ...d, host: e.target.value, method: deviceLogin(d.platform, e.target.value) ? d.method : "token" })}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+              e.preventDefault();
+              const nextEl = device
+                ? document.querySelector<HTMLElement>("[data-testid='forge-device-start']")
+                : document.getElementById(d.platform === "bitbucket" ? "forge-user" : "forge-token");
+              nextEl?.focus();
+            }} />
           {(FIXED_HOST.has(d.platform) || d.platform === "github") && <div className="row-desc is-full forge-field-note">{f.hostFixed[d.platform]}</div>}
         </div>
         {device ? (
@@ -264,15 +312,20 @@ export function ForgeAccountList() {
               <div className="row forge-field">
                 <label className="row-label" htmlFor="forge-user">{f.email}</label>
                 <input id="forge-user" className="ns-input" type="email" autoComplete="off" spellCheck={false}
-                  value={d.user} placeholder={f.emailPlaceholder} onChange={(e) => setDraft({ ...d, user: e.target.value })} />
+                  value={d.user} placeholder={f.emailPlaceholder} onChange={(e) => setDraft({ ...d, user: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+                    e.preventDefault();
+                    document.getElementById("forge-token")?.focus();
+                  }} />
               </div>
             )}
             <div className="row forge-field">
               <label className="row-label" htmlFor="forge-token">{f.token}</label>
-              <input id="forge-token" className="ns-input" type="password" autoComplete="off" spellCheck={false}
+              <SecretInput id="forge-token" className="ns-input" autoComplete="off" spellCheck={false}
                 value={d.token} placeholder={f.tokenPlaceholder} data-testid="forge-token"
                 onChange={(e) => setDraft({ ...d, token: e.target.value })}
-                onKeyDown={(e) => { if (e.key === "Enter") verify(); }} />
+                onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) verify(); }} />
               <div className="row-desc is-full forge-field-note">
                 {f.scopes[d.platform]}
                 {page && (
@@ -305,15 +358,31 @@ export function ForgeAccountList() {
           <div className="row" data-testid="forge-empty">
             <div className="row-text">
               <div className="row-label">{f.empty}</div>
-              <div className="row-desc is-full">{notice ?? (supported ? f.emptyDesc : f.unsupported)}</div>
+              <div className="row-desc is-full" role={notice ? "status" : undefined}>{notice ?? (supported ? f.emptyDesc : f.unsupported)}</div>
             </div>
-            {supported && <button type="button" className="sbtn btn-primary" data-testid="forge-add-start" onClick={() => startAdd()}>{f.add}</button>}
+            <div className="github-row-actions">
+              {retryDevice && supported && (
+                <button type="button" className="sbtn btn-primary" onClick={() => startAdd("github", "github.com")}>{reloginLabel}</button>
+              )}
+              {supported && (
+                <button ref={addStartBtnRef} type="button" className={retryDevice ? "sbtn" : "sbtn btn-primary"} data-testid="forge-add-start" onClick={() => startAdd()}>{f.add}</button>
+              )}
+            </div>
           </div>
         )}
         {!pending && !draft && accounts.length > 0 && supported && (
           <div className="row forge-add-row">
-            {notice && <div className="row-text"><div className="row-desc is-full">{notice}</div></div>}
-            <button type="button" className="sbtn" data-testid="forge-add-start" onClick={() => startAdd()}>{f.add}</button>
+            {notice && (
+              <div className="row-text">
+                <div className="row-desc is-full" role="status">{notice}</div>
+              </div>
+            )}
+            <div className="github-row-actions">
+              {retryDevice && (
+                <button type="button" className="sbtn btn-primary" onClick={() => startAdd("github", "github.com")}>{reloginLabel}</button>
+              )}
+              <button ref={addStartBtnRef} type="button" className="sbtn" data-testid="forge-add-start" onClick={() => startAdd()}>{f.add}</button>
+            </div>
           </div>
         )}
       </div>

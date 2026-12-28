@@ -47,6 +47,8 @@ export type SidePanelHostDeps = {
   onMention: (rel: string) => void;
   /** 「更改」失败提示里的「交给 agent」（桌面）。 */
   onInsertPrompt: (text: string) => void;
+  /** diff 详情工具栏「插入评论并回到对话」（桌面与手机）。 */
+  onInsertCommentsAndReveal?: (() => void) | null;
   /** 当前会话归属的事项数据（进展页签用）；null = 普通会话。 */
   itemData?: SessionItemPanelData | null;
   /** 会话的子任务；null = 没有。 */
@@ -77,7 +79,7 @@ export type PanelTitleBarProps = {
 export function useSidePanelHost(deps: SidePanelHostDeps) {
   const {
     sessionId, cwd, liveCwd, sessionEnded, dirGone, setSendError, journalSteps, journalList, items,
-    chatShown, ccSessionId, settingsOpen, pageCovered, compact, onMention, onInsertPrompt, itemData = null, tasks,
+    chatShown, ccSessionId, settingsOpen, pageCovered, compact, onMention, onInsertPrompt, onInsertCommentsAndReveal = null, itemData = null, tasks,
   } = deps;
   // 右侧面板：改动、文件、终端、浏览器同一排页签，按会话各存一份（照 Kimi Code，
   // 模型见 chat/panelTabs.ts，状态与动作见 chat/usePanel.ts）。
@@ -114,14 +116,15 @@ export function useSidePanelHost(deps: SidePanelHostDeps) {
   // （正在看就收起），Ctrl+T 新浏览器，Ctrl+` 面板终端，Ctrl+W 关当前页签，Ctrl+(Shift+)Tab 切换。
   // 焦点在终端里时这些键 xterm 自己吃掉（Ctrl+W 是删词、Ctrl+T 是换字），只有 Ctrl+` 被放行。
   // 设置页开着、页签状态、是否仓库都在按下那一刻经 ref 读最新值。
-  const settingsOpenRef = useRef(settingsOpen);
-  settingsOpenRef.current = settingsOpen;
+  // 设置页、新建页或会话管理页盖在上面时都拦截面板快捷键，避免暗地里开关隐藏会话的页签。
+  const pageCoveredRef = useRef(settingsOpen || pageCovered);
+  pageCoveredRef.current = settingsOpen || pageCovered;
   const panelStateRef = useRef(panelState);
   panelStateRef.current = panelState;
   useEffect(() => {
     if (remoteUi()) return;
     const onKey = (e: KeyboardEvent) => {
-      if (settingsOpenRef.current) return;
+      if (pageCoveredRef.current) return;
       if (!(e.ctrlKey || e.metaKey) || e.altKey || imeComposing(e)) return;
       const visible = panelStateRef.current.visible;
       const hasActive = panelStateRef.current.active !== null;
@@ -243,7 +246,8 @@ export function useSidePanelHost(deps: SidePanelHostDeps) {
     browserSuggestions: changesHost.browserSuggestions,
     onMention: remoteUi() ? null : onMention,
     onInsertPrompt: remoteUi() ? null : onInsertPrompt,
-    lead: remoteUi() ? null : lead.leadState,
+    onInsertCommentsAndReveal,
+    lead: remoteUi() && compact ? null : lead.leadState,
     itemData,
     tasks,
   });
@@ -257,8 +261,8 @@ export function useSidePanelHost(deps: SidePanelHostDeps) {
   // 手机面板切页（RemotePanel 的 onTabChange）。RemotePanel 是 memo 的，这里给内联函数的话每次击键都是
   // 新引用，memo 失效、整棵文件树跟着重新比对；panelActions 本身由 usePanel 的 useMemo 稳住。
   const onRemoteTabChange = useCallback(
-    (tab: "changes" | "files" | "item") => (
-      tab === "item" ? panelActions.openItem() : tab === "files" ? panelActions.openFiles() : panelActions.openDiff()
+    (tab: "changes" | "files" | "item" | "lead") => (
+      tab === "lead" ? panelActions.openLead() : tab === "item" ? panelActions.openItem() : tab === "files" ? panelActions.openFiles() : panelActions.openDiff()
     ),
     [panelActions],
   );

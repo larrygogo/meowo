@@ -8,7 +8,7 @@ import type { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import { remoteUi } from "../../remoteMode";
 import type { AttentionGrammar, TerminalAttentionOption } from "../../terminalAttention";
-import type { ApprovalFold } from "../../views/chat/ApprovalCard";
+import { markApprovalSettled, type ApprovalFold } from "../../views/chat/ApprovalCard";
 import { answersRepresentable, composeAnswers, matchFocusedQuestion, matchOptionByLabel, parseAskUserQuestions, planQueuedChoiceWrites } from "../../views/chat/askUserQuestion";
 import { approvalChoiceForKey, digitKeysOwnedElsewhere } from "../../views/chat/BrokerApprovalCard";
 import { logChatEvent, maskScreenLine } from "../../views/chat/chatDiag";
@@ -79,7 +79,7 @@ export function useRequestCards({
     // 仍有效的请求，hook 已结束则保持消失。
     answeringApprovalIdRef.current = approval.requestId;
     const result = await broker.respond(approval.requestId, choice);
-    if (result?.ok) setApproval(null);
+    if (result?.ok) { markApprovalSettled(); setApproval(null); }
     else answeringApprovalIdRef.current = null;
   };
   // 「仅收起」：零副作用地把卡收走（不向 PTY 写任何字节），同时留一条可再展开的折叠条。

@@ -7,7 +7,7 @@
 // `[Choices: {JSON}]` 是题面与方案（image 是引用行的下标，view 是 HTML 预览的快照指纹）。界面只认统一工具名，不按 Provider 分支。
 // HTML 预览（任务 20261124-html-cards）：缩略图位置放一块不接收点击的页面缩略，点 ⤢ 进放大层，
 // 放大层里页面能点能试，也能「选这个」。
-import { memo, useContext, useMemo, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { memo, useContext, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { isRemotePath, safeFileSrc } from "../../assetSrc";
 import { useT } from "../../i18n";
 import { busyProps } from "../../busyButton";
@@ -122,6 +122,10 @@ function ChoiceCard({ cardId, receipt, followUps }: { cardId: string; receipt: C
   const [expanded, setExpanded] = useState(false);
   const [gallery, setGallery] = useState<number | null>(null);
   const [viewZoom, setViewZoom] = useState<number | null>(null);
+  const sendBtnRef = useRef<HTMLButtonElement>(null);
+  const focusSend = () => {
+    requestAnimationFrame(() => sendBtnRef.current?.focus({ preventScroll: true }));
+  };
 
   const card = useMemo(() => ({ question, labels: options.map((option) => option.label) }), [question, options]);
   // 往后看用户消息：是这张卡发的就是答案；是别的卡发的（同一轮两张卡）就跳过接着看；
@@ -157,11 +161,19 @@ function ChoiceCard({ cardId, receipt, followUps }: { cardId: string; receipt: C
     if (selected !== null) void send({ kind: "picked", index: selected, note: note.trim() || null });
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (!open || event.target instanceof HTMLInputElement || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (!open || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
     const digit = Number(event.key);
     if (Number.isInteger(digit) && digit >= 1 && digit <= options.length) {
       event.preventDefault();
       setSelected(digit - 1);
+      focusSend();
+      return;
+    }
+    if (event.key === "Enter" && selected !== null && gallery === null && viewZoom === null && !imeComposing(event)) {
+      if (event.target instanceof HTMLButtonElement || event.target instanceof HTMLAnchorElement) return;
+      event.preventDefault();
+      submit();
     }
   };
   const zoom = (index: number) => {
@@ -181,7 +193,7 @@ function ChoiceCard({ cardId, receipt, followUps }: { cardId: string; receipt: C
         <ChoiceTile key={index} index={index} option={option}
           interactive={interactive}
           selected={interactive ? selected === index : answer?.kind === "picked" && answer.index === index}
-          onSelect={() => setSelected(index)}
+          onSelect={() => { setSelected(index); focusSend(); }}
           onZoom={option.view || gallerySources.some((entry) => entry.index === index) ? () => zoom(index) : null} />
       ))}
     </div>
@@ -194,7 +206,7 @@ function ChoiceCard({ cardId, receipt, followUps }: { cardId: string; receipt: C
         if (index === undefined) return null;
         return (
           <button type="button" className="chat-lightbox-action is-pick" aria-pressed={selected === index}
-            onClick={() => { setSelected(index); setGallery(null); }}>
+            onClick={() => { setSelected(index); setGallery(null); focusSend(); }}>
             <span>{t.chat.choicesPickThis(index + 1)}</span>
           </button>
         );
@@ -205,7 +217,7 @@ function ChoiceCard({ cardId, receipt, followUps }: { cardId: string; receipt: C
     <ViewZoom id={zoomed.view} title={`${viewZoom + 1} · ${zoomed.label}`} caption={zoomed.description} onClose={() => setViewZoom(null)}
       action={open ? (
         <button type="button" className="chat-lightbox-action is-pick" aria-pressed={selected === viewZoom}
-          onClick={() => { setSelected(viewZoom); setViewZoom(null); }}>
+          onClick={() => { setSelected(viewZoom); setViewZoom(null); focusSend(); }}>
           <span>{t.chat.choicesPickThis(viewZoom + 1)}</span>
         </button>
       ) : null} />
@@ -258,7 +270,7 @@ function ChoiceCard({ cardId, receipt, followUps }: { cardId: string; receipt: C
           <button type="button" className="chat-choices-none"
             {...busyProps(sending, () => void send({ kind: "none", note: note.trim() || null }))}>{t.chat.choicesNone}</button>
           {/* 没选方案是表单校验型的不可用（可以 disabled）；发送中走 busyProps，焦点不丢。 */}
-          <button type="button" className="chat-choices-send" disabled={selected === null} {...busyProps(sending, submit)}>
+          <button ref={sendBtnRef} type="button" className="chat-choices-send" disabled={selected === null} {...busyProps(sending, submit)}>
             {selected === null ? t.chat.choicesSendIdle : t.chat.choicesSend(selected + 1)}
           </button>
         </div>

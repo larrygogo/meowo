@@ -106,6 +106,7 @@ export function ChangesTab({ model, repos, escOverrideRef, visible, live, reveal
       turnTouchedPaths={model.turnTouchedPaths}
       onAddComment={model.onAddComment}
       onRemoveComment={model.onRemoveComment}
+      onInsertCommentsAndReveal={model.onInsertCommentsAndReveal ?? undefined}
       escOverrideRef={escOverrideRef}
       live={live}
       sessionId={model.sessionId}

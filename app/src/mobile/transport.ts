@@ -18,6 +18,7 @@ import { FILE_TOKEN_REFRESHED_EVENT, IMAGE_LOAD_FAILED_EVENT, NEW_SESSION_EVENT,
 
 const TOKEN_KEY = "meowo.remote.token";
 const AUTH_LOST_EVENT = "meowo:remote-auth-lost";
+const UNPAIRED_EVENT = "meowo:remote-unpaired";
 export { NEW_SESSION_EVENT };
 
 let memoryToken: string | null | undefined;
@@ -191,6 +192,18 @@ export function onAuthLost(fn: () => void): () => void {
   return () => window.removeEventListener(AUTH_LOST_EVENT, fn);
 }
 
+export function onUnpaired(fn: () => void): () => void {
+  window.addEventListener(UNPAIRED_EVENT, fn);
+  return () => window.removeEventListener(UNPAIRED_EVENT, fn);
+}
+
+/** 主动退出配对（与 401 失效区分）：卸载已挂载的应用态，不留旧会话草稿。 */
+export function unpairRemote(): void {
+  authLostAnnounced = false;
+  clearToken();
+  window.dispatchEvent(new CustomEvent(UNPAIRED_EVENT));
+}
+
 // 假订阅 id 计数器:plugin:event|listen 的返回值只用于后续 unlisten 配对,远程无真事件源,
 // 给个自增数即可满足 @tauri-apps/api/event 的类型契约(它会 await 这个 Promise<number>)。
 let fakeListenerId = 0;
@@ -212,6 +225,8 @@ const SLOW_COMMANDS = new Set([
   "attach_background_session",
   "search_chat_transcripts",
   "get_chat_history",
+  "remote_update_check",
+  "remote_update_start",
 ]);
 
 /// 每条命令等多久算超时。

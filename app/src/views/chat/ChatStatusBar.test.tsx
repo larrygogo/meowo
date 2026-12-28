@@ -18,7 +18,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   },
 }));
 
-vi.mock("../../settingsNav", () => ({ openSettingsAt: vi.fn() }));
+vi.mock("../../settingsNav", () => ({ openSettingsAt: vi.fn(), openAgentUsage: vi.fn() }));
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
   checkAgentUpdates: vi.fn(async () => []),
@@ -188,7 +188,7 @@ describe("ChatStatusBar 底部状态条", () => {
     expect(profileTokenUsage).toHaveBeenCalledWith("claude", "relay");
     expect(refreshProfileUsage).not.toHaveBeenCalled();
     fireEvent.click(chip);
-    expect(screen.getByRole("menu").textContent).toContain("155 tokens");
+    expect(screen.getByRole("dialog").textContent).toContain("155 tokens");
   });
 
   it("切到 API 账号后不再挂着上一个账号的官方额度", async () => {

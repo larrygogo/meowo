@@ -197,7 +197,7 @@ describe("#34 长文本与圆点", () => {
     expect(document.querySelector(".isl-focus-title")!.getAttribute("title")).toBe(long);
     cleanup();
     renderPanel([item]);
-    expect(document.querySelector(".isl-row-title")!.getAttribute("title")).toBe(long);
+    expect(document.querySelector(".isl-row-title")!.getAttribute("data-tip")).toBe(long);
     cleanup();
     renderIsland({ sessions: [item], alert: { sessionId: item.session.id, kind: "approval", title: long, project: "p", detail: null } });
     expect(document.querySelector(".isl-alert-title")!.getAttribute("title")).toBe(long);

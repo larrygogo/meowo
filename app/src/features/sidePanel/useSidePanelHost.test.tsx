@@ -159,7 +159,7 @@ describe("面板快捷键", () => {
 
   it("手机远程只给会话内文件预览，不给面板快捷键、改动跳转与 Lead 页签", () => {
     remote.on = true;
-    const { result } = renderHook(() => useSidePanelHost(base));
+    const { result } = renderHook(() => useSidePanelHost({ ...base, compact: true }));
     press("KeyB", { shift: true });
     press("KeyE", { shift: true });
     expect(result.current.panelState).toEqual(EMPTY_PANEL);

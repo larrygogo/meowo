@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { REPO } from "@/lib/site";
 import { getDict, langFromPath, switchLangPath, withLang } from "@/lib/i18n";
-import { GitHubIcon, MenuIcon } from "./icons";
+import { CloseIcon, GitHubIcon, MenuIcon } from "./icons";
 
 export default function Nav() {
   const pathname = usePathname();
@@ -116,7 +116,7 @@ export default function Nav() {
             aria-controls="nav-mobile"
             onClick={() => setOpen((v) => !v)}
           >
-            <MenuIcon />
+            {open ? <CloseIcon /> : <MenuIcon />}
           </button>
         </div>
       </div>

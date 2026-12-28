@@ -17,6 +17,7 @@ import { busyProps } from "../../busyButton";
 import { Icon } from "../../icons/Icon";
 import { icCheck, icChevronDown, icCircleCheck, icPlus } from "../../icons/glyphs";
 import { ItemMergeModal } from "./ItemMergeModal";
+import { formatItemProvider } from "./itemPrompt";
 
 export type ItemProgressPanelActions = {
   /** 「提意见」：把引用与前缀塞进对话输入框并聚焦，用户敲完直接发给当前 Agent。 */
@@ -25,8 +26,14 @@ export type ItemProgressPanelActions = {
   onSpawnChild: (item: ItemDto, entry?: ItemLedgerEntryDto | null) => void;
   /** 切到该事项下的任意会话（主线或子会话）。 */
   onSelectSession: (sessionId: number) => void;
-  /** 切到另一条事项（如拆出独立事项后一键跳转）。 */
+  /** 切到另一条事项（如拆出独立事项、合并或完成后跳转下一条）。 */
   onOpenItem?: (itemId: number) => void;
+  /** 合并完成后通知宿主立即刷新或选中合并后的主线事项。 */
+  onMerged?: (merged: ItemDto) => void;
+  /** 把当前子会话沉淀的结论回填到主线输入框。 */
+  onInsertResultToParent?: (text: string) => void;
+  /** 手动触发事项列表刷新。 */
+  onRefresh?: () => void;
 };
 
 /**
@@ -51,7 +58,7 @@ export const ItemProgressPanel = memo(function ItemProgressPanel({
   const [contextOpen, setContextOpen] = useState(false);
   const [mergeOpen, setMergeOpen] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{ text: string; openItemId?: number } | null>(null);
+  const [notice, setNotice] = useState<{ text: string; openItemId?: number; undo?: () => void } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const mergeCandidates = useMemo(() => {
@@ -96,11 +103,38 @@ export const ItemProgressPanel = memo(function ItemProgressPanel({
     }
   };
 
-  const toggleDone = async () => {
+  const undoDone = async (id: number, prevDone: boolean, conclusion: string | null) => {
     setBusyKey("done");
     setError(null);
     try {
-      await itemSetDone(item.id, !item.done, item.conclusion || null);
+      await itemSetDone(id, prevDone, conclusion);
+      setNotice(null);
+      actions.onRefresh?.();
+    } catch (err) {
+      setError(formatBackendError(err, t.locale));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const toggleDone = async () => {
+    setBusyKey("done");
+    setError(null);
+    setNotice(null);
+    const prevDone = item.done;
+    const conclusion = item.conclusion || null;
+    try {
+      await itemSetDone(item.id, !prevDone, conclusion);
+      const nextOpen = !prevDone
+        ? (allItems.find((other) => other.id !== item.id && !other.done && pathKey(other.workspaceCwd) === pathKey(item.workspaceCwd))
+          ?? allItems.find((other) => other.id !== item.id && !other.done))
+        : undefined;
+      setNotice({
+        text: !prevDone ? t.items.eventFinished(item.title) : t.items.reopen,
+        openItemId: nextOpen?.id,
+        undo: () => void undoDone(item.id, prevDone, conclusion),
+      });
+      actions.onRefresh?.();
     } catch (err) {
       setError(formatBackendError(err, t.locale));
     } finally {
@@ -163,6 +197,11 @@ export const ItemProgressPanel = memo(function ItemProgressPanel({
       {notice && (
         <div className="item-progress-notice" role="status">
           <span>{notice.text}</span>
+          {notice.undo && (
+            <button type="button" className="item-link-btn" onClick={notice.undo}>
+              {t.admin.undo}
+            </button>
+          )}
           {notice.openItemId && actions.onOpenItem && (
             <button type="button" className="item-link-btn" onClick={() => actions.onOpenItem?.(notice.openItemId!)}>
               {t.items.eventOpen}
@@ -241,6 +280,16 @@ export const ItemProgressPanel = memo(function ItemProgressPanel({
         <section className="item-progress-section">
           <div className="item-section-head">
             <h4>{t.items.conclusionSection}</h4>
+            {actions.onInsertResultToParent && item.sessions.length > 1 && (
+              <button
+                type="button"
+                className="item-link-btn"
+                data-tip={t.items.conclusionSection}
+                onClick={() => actions.onInsertResultToParent?.(item.conclusion.trim())}
+              >
+                {t.delegation.event.result}
+              </button>
+            )}
           </div>
           <div className="item-plan-box is-conclusion">{item.conclusion}</div>
         </section>
@@ -273,7 +322,7 @@ export const ItemProgressPanel = memo(function ItemProgressPanel({
                     className={"item-ledger-glyph is-" + entry.status}
                     role="img"
                     aria-label={statusLabel(entry.status)}
-                    title={statusLabel(entry.status)}
+                    data-tip={statusLabel(entry.status)}
                   >
                     {statusGlyph(entry.status)}
                   </span>
@@ -357,9 +406,9 @@ export const ItemProgressPanel = memo(function ItemProgressPanel({
                   {link.role === "main" ? t.items.mainRoleTag : t.items.childRoleTag}
                 </span>
                 <span className="item-session-name">
-                  {sess?.task_title || link.summary || `#${link.sessionId}`}
+                  {sess?.task_title || link.summary || t.sticker.waitingFirstInput}
                 </span>
-                {sess?.provider && <span className="item-session-provider">{sess.provider}</span>}
+                {sess?.provider && <span className="item-session-provider">{formatItemProvider(sess.provider)}</span>}
               </button>
             );
           })}
@@ -370,7 +419,14 @@ export const ItemProgressPanel = memo(function ItemProgressPanel({
         <ItemMergeModal
           target={item}
           candidates={mergeCandidates}
-          onMerged={() => {}}
+          onMerged={(merged) => {
+            setNotice({
+              text: `${t.items.mergeConfirm} · ${merged.title}`,
+              openItemId: merged.id !== item.id ? merged.id : undefined,
+            });
+            actions.onMerged?.(merged);
+            actions.onRefresh?.();
+          }}
           onClose={() => setMergeOpen(false)}
         />
       )}

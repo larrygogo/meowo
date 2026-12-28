@@ -184,7 +184,14 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
   // 打开方式（对话 / CLI）：默认按设置（这家单独选的 > 全局默认），新建时可以临时改，只管这一次。
   // 换 agent 时清掉临时选的，回到那家的默认（做法取自 Orca 新建选择器的「以对话打开 / 在终端打开」）。
   const [surfaceSettings, setSurfaceSettings] = useState<Pick<Settings, "agent_ui" | "agent_default_ui"> | null>(null);
-  const [surfacePick, setSurfacePick] = useState<{ provider: AgentId; surface: SessionSurface } | null>(draft?.surfacePick ?? null);
+  // 按 provider 分桶暂存临时打开方式，来回切换 Agent 时不会冲掉各自的选择。
+  const [surfacePicks, setSurfacePicks] = useState<Record<string, SessionSurface>>(() =>
+    draft?.surfacePick ? { [draft.surfacePick.provider]: draft.surfacePick.surface } : {},
+  );
+  const [loginTick, setLoginTick] = useState(0);
+  const [loginFocusTick, setLoginFocusTick] = useState(0);
+  const lastFocusReloadRef = useRef(0);
+  const prevCatalogProviderRef = useRef<string>(provider);
   // 本机各家 CLI 的版本：版本不够用对话界面的那家只能 CLI，和设置页同一判定（redteam-1：新建页默认选中「对话」，
   // 建出来却是 CLI，界面上没有原因）。纯本地探测，取不到时按够算（与后端同一规则）。
   const [installedVersions, setInstalledVersions] = useState<Record<string, string | null>>({});
@@ -201,6 +208,12 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
     // 取消时后端也会再查一次账号——用户可能已经在终端里登完了，只是嫌等得慢。
     if (event.outcome === "success") {
       setLoggedIn((m) => ({ ...(m ?? {}), [p]: true }));
+      setLoginTick((n) => n + 1);
+      if (p === provider) setLoginFocusTick((n) => n + 1);
+      // 登录后重查 hook 与账号信息，避免状态栏滞留在旧结果。
+      checkProviderHooks(p)
+        .then((st) => setHooks((h) => ({ ...h, [p]: st })))
+        .catch(() => {});
     }
     // 提示只对当前看着的那个 agent 显示，免得用户莫名看到别人的报错。
     if (p !== provider) return;
@@ -215,6 +228,7 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
     listAgents()
       .then((list) => {
         setAgents(list);
+        const installedIds = list.filter((a) => a.installed).map((a) => a.id);
         for (const { id } of list) {
           checkProviderHooks(id)
             .then((st) => setHooks((h) => ({ ...h, [id]: st })))
@@ -228,6 +242,13 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
         // 后端 `login_argv()` 却是 None，只能报「拉起登录失败」。留 undefined，needLogin 即为 false。
         Promise.all([getAccounts(), getSettings()])
           .then(([rows, settings]) => {
+            // 设置未就绪或失败时优先取首个已装 Agent，避免未装 Claude 的机器也被硬编码替换。
+            setProviderState((current) => {
+              if (current) return current;
+              const preferred = settings?.default_agent;
+              if (preferred && installedIds.includes(preferred)) return preferred;
+              return installedIds[0] ?? preferred ?? list[0]?.id ?? "";
+            });
             const m: Record<string, boolean> = {};
             const ap: Record<string, string | null> = {};
             for (const { id } of list) {
@@ -251,20 +272,30 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
             setHooksOff(settings.hooks_off ?? []);
             setSurfaceSettings({ agent_ui: settings.agent_ui ?? {}, agent_default_ui: settings.agent_default_ui });
           })
-          .catch(() => setLoggedIn(null));
+          .catch(() => {
+            setProviderState((current) => current || installedIds[0] || list[0]?.id || "");
+            setLoggedIn(null);
+          });
       })
       .catch(() => {});
   };
 
   useEffect(() => {
-    if (!provider) {
-      getSettings()
-        .then((settings) => setProviderState((current) => current || settings?.default_agent || "claude"))
-        .catch(() => setProviderState((current) => current || "claude"));
-    }
     loadRecent();
     reloadAgents();
   // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在打开新建页时初始化一次；startProvider 与 draft 都是打开时的快照，之后不变
+  }, []);
+  // 兑现「切回自动更新登录状态」：带节流的窗口聚焦重查，避免高频切窗扇出 IPC。
+  useEffect(() => {
+    const onFocus = () => {
+      const now = Date.now();
+      if (now - lastFocusReloadRef.current < 3_000) return;
+      lastFocusReloadRef.current = now;
+      reloadAgents();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reloadAgents 每次渲染新建但只调稳定 setter
   }, []);
   // 「显示外部会话」切换后，最近文件夹的口径跟着变（后端只列 Meowo 会话用过的目录）：开着的新建页当场重拉。
   const [launchConfigs, setLaunchConfigs] = useState<Settings["agent_launch"]>();
@@ -397,12 +428,16 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
       }).catch(() => {});
     }, 400);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [provider, descriptor, cwd, refresh]);
+  }, [provider, descriptor, cwd, refresh, loginTick]);
   useEffect(() => {
     let cancelled = false;
-    setCliDefaults(null);
-    setModelCatalog([]);
-    setDynamicChoices([]);
+    // 同一 provider 仅切换 cwd 时保留旧模型目录占位，避免胶囊闪跳；换 provider 再清空。
+    if (prevCatalogProviderRef.current !== provider) {
+      prevCatalogProviderRef.current = provider;
+      setCliDefaults(null);
+      setModelCatalog([]);
+      setDynamicChoices([]);
+    }
     const dir = cwd.trim() ? unquotePath(cwd) : null;
     // 目录框逐字输入时不每个字起一次进程（opencode agent list 约 1~2 秒）：停手 400ms 再读（做空 L6）。
     const timer = window.setTimeout(() => {
@@ -411,7 +446,7 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
       agentDynamicModeChoices(provider, dir).then((value) => { if (!cancelled) setDynamicChoices(value); }).catch(() => {});
     }, 400);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [provider, cwd, profile]);
+  }, [provider, cwd, profile, loginTick]);
   // 7T-6：Enter 与「启动」钮此前各判各的——按钮 disabled 含「一个 agent 都没装/还在
   // 检测」，Enter 路径只看目录和 busy，于是在没装 CLI 的机器上回车照样发 newSession，
   // 拿一条后端错误回来。守卫抽出来，两条路径共用。
@@ -442,7 +477,7 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
       // 打开方式随启动选项一起传，键与后端的对话会话标记相同（后端取出后不落进终端会话的启动选择）。
       // 设置还没读回来、用户也没改选时不替用户做主：不传，交给后端按设置定（redteam-1：全局选了 CLI 的人
       // 在设置回来之前点启动，会拿到对话会话）。
-      if (surfaceSettings || surfacePick?.provider === provider) sent[CHAT_SESSION_MARKER] = surface;
+      if (surfaceSettings || surfacePicks[provider] !== undefined) sent[CHAT_SESSION_MARKER] = surface;
       // 旧版保存的角色不能替普通会话授权或改变它的启动方式。
       delete sent["meowo.coordinator"];
       delete sent["meowo.coordinatorWrite"];
@@ -526,11 +561,10 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
     && chatVersionOk(descriptor?.chat_ui_min_version, installedVersions[provider]);
   const surface: SessionSurface = !supportsChat
     ? "terminal"
-    : surfacePick?.provider === provider ? surfacePick.surface : agentSurface(surfaceSettings, provider, supportsChat);
+    : surfacePicks[provider] ?? agentSurface(surfaceSettings, provider, supportsChat);
   const setSurface = (next: SessionSurface) => {
-    const pick = { provider, surface: next };
-    setSurfacePick(pick);
-    saveStoredNewSessionDraft({ surfacePick: pick });
+    setSurfacePicks((prev) => ({ ...prev, [provider]: next }));
+    saveStoredNewSessionDraft({ surfacePick: { provider, surface: next } });
   };
   // 新建页里换 API 账号的模型：改的是账号的模型，写成功了才换按钮上的字。
   const pickApiModel = async (model: string) => {
@@ -552,6 +586,9 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
   // 已装但未登录才提示（loggedIn 为 null = 拿不到账号，不打扰）。
   const needLogin = !chosen && loggedIn?.[provider] === false;
 
+  const otherLoggedInProvider = (avail ?? []).find((id) => id !== provider && loggedIn?.[id] === true) ?? null;
+  const hasOtherAccount = sourceRows.some((s) => !s.current && s.models.length > 0) || otherLoggedInProvider !== null;
+
   return {
     cwd, setCwd, provider, setProvider, recent, hooks, busy, phase, repairing, error, setError,
     agents, avail, opts, setOpts, loggedIn, activeProfiles, relaySwitch, pickApiModel, loginOperations, switcher,
@@ -562,6 +599,9 @@ export function useNewSessionForm(startCwd: string, startProvider: AgentId | nul
     uncertainModels: modelCatalog.filter((entry) => entry.uncertain).map((entry) => entry.id),
     modelCatalogReady: modelCatalog.length > 0,
     surface, setSurface, supportsChat,
+    loginFocusTick,
+    otherLoggedInProvider,
+    hasOtherAccount,
   };
 }
 import { lastAgent, rememberAgent } from "./lastAgent";

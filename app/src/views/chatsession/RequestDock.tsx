@@ -6,7 +6,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffec
 import { hasEscLayers } from "../../escLayers";
 import type { JournalItem } from "../../generated/contracts/JournalItem";
 import { useT } from "../../i18n";
-import { ApprovalCard } from "../chat/ApprovalCard";
+import { ApprovalCard, markApprovalSettled } from "../chat/ApprovalCard";
 import { ApprovalRequestCard } from "../chat/ApprovalRequestCard";
 import { approvalChoiceForKey, digitKeysOwnedElsewhere, useBrokerResolver } from "../chat/BrokerApprovalCard";
 import { QuestionPanels } from "../chat/QuestionPanels";
@@ -42,10 +42,12 @@ type Props = {
   onState?: (state: RequestDockState) => void;
   /** 从别的会话里代看时，读屏念卡片会说明属于谁。不接数字键和 Esc，那些归正在看的主会话，这里只认按钮。 */
   owner?: string;
+  /** 审批或提问成功作答后的钩子（供外壳提示「下一条待处理」等）。 */
+  onAfterSettle?: () => void;
 };
 
 export const RequestDock = forwardRef<RequestDockHandle, Props>(function RequestDock(
-  { sessionId, journal, returnFocusTo, active, dirs, onError, onState, owner },
+  { sessionId, journal, returnFocusTo, active, dirs, onError, onState, owner, onAfterSettle },
   ref,
 ) {
   const t = useT();
@@ -85,8 +87,11 @@ export const RequestDock = forwardRef<RequestDockHandle, Props>(function Request
     if (!approval || resolving || !approvalModel?.live || approvalModel.state !== "pending") return;
     answeringApprovalIdRef.current = approval.requestId;
     const result = await broker.respond(approval.requestId, choice);
-    if (result?.ok) setApproval((current) => current?.requestId === approval.requestId ? null : current);
-    else answeringApprovalIdRef.current = null;
+    if (result?.ok) {
+      markApprovalSettled();
+      setApproval((current) => current?.requestId === approval.requestId ? null : current);
+      onAfterSettle?.();
+    } else answeringApprovalIdRef.current = null;
   };
 
   // Esc 拒绝两段式：第一下点亮卡上的确认，3 秒内第二下才拒；换了卡就撤下。
@@ -163,8 +168,11 @@ export const RequestDock = forwardRef<RequestDockHandle, Props>(function Request
   const submit = async () => {
     if (!answerable || !question || resolving || !answerMap) return;
     const result = await broker.respond(question.requestId, `answers:${JSON.stringify(answerMap)}`);
-    if (result?.ok) setStructuredQuestion((current) => current?.requestId === question.requestId ? null : current);
-    else if (result) onError(result.message);
+    if (result?.ok) {
+      markApprovalSettled();
+      setStructuredQuestion((current) => current?.requestId === question.requestId ? null : current);
+      onAfterSettle?.();
+    } else if (result) onError(result.message);
   };
 
   const showQuestion = questions.length > 0 && !approval && answerable;

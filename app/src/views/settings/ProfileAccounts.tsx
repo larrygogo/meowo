@@ -96,11 +96,20 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [newRowId, setNewRowId] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<ProfileView | null>(null);
   // 「添加账号」刚建出、正等着登录的账号 id。ref 是事件回调里的同步真相，state 只管渲染。
   const addingRef = useRef<string | null>(null);
   const [addingId, setAddingId] = useState<string | null>(null);
   const alive = useRef(true);
+  const msgKept = t.account.switchKeptNewOnly;
+  const msgRestarted = t.account.switchRestartedCount;
+  const msgAdded = t.account.profileAddedSwitchHint;
+  const focusNewRow = (id: string) => {
+    setNewRowId(id);
+    setNotice(msgAdded);
+    window.setTimeout(() => document.querySelector(`[data-testid="profile-${provider}-${id}"]`)?.scrollIntoView?.({ block: "nearest" }), 0);
+  };
   // 挂载时要重置为 true：dev 下 StrictMode 会「挂载→卸载→再挂载」，只在卸载里置 false 的话
   // 再挂载后它一直是 false，异步结果全被丢掉（2026-11-27 dev 实例里账号列表一直不出来）。
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -124,12 +133,17 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
       const latest = await listProfiles(provider);
       const row = latest.find((p) => p.id === id);
       if (row && !row.account) await deleteProfile(provider, id);
-      if (alive.current) setNotice(row && !row.account ? a.addRolledBack : null);
+      if (alive.current) {
+        if (row && !row.account) setNotice(a.addRolledBack);
+        else if (row?.account) focusNewRow(id);
+        else setNotice(null);
+      }
     } catch (e) {
       if (alive.current) setErr(formatBackendError(e, t.locale));
     } finally {
       reload();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- focusNewRow 依赖当前语言文案与 provider
   }, [provider, a.addRolledBack, t.locale, reload]);
 
   useTauriEvent<LoginDone>("login-done", ({ payload }) => {
@@ -224,9 +238,14 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
    */
   const switchTo = (p: ProfileView) => {
     if (busy || p.active) return;
+    setNewRowId(null);
     void run(async () => {
       await setActiveProfile(provider, p.id);
-      if (!movesSessionsAcrossAccounts || switchRunning === "keep") return;
+      if (!movesSessionsAcrossAccounts) return;
+      if (switchRunning === "keep") {
+        setNotice(msgKept);
+        return;
+      }
       const running = await sessionsOffActiveProfileCount(provider);
       if (running === 0) return;
       const ok =
@@ -236,14 +255,19 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
           danger: true,
           confirmLabel: a.switchRestartConfirmLabel,
         }));
-      if (!ok) return;
+      if (!ok) {
+        setNotice(msgKept);
+        return;
+      }
       // 重启失败不连累切换：设置已经写进去了，错误就地显示。
       const moved = await applyActiveProfileToSessions(provider).catch((e) => {
         setErr(formatBackendError(e, t.locale));
         return null;
       });
+      if (!moved) return;
       // 还在干活的会话不打断，等它完成当前任务再换，告诉用户为什么它们还没换过去。
-      if (moved && moved.deferred > 0) setNotice(a.switchDeferred(moved.deferred));
+      if (moved.deferred > 0) setNotice(a.switchDeferred(moved.deferred));
+      else if (moved.restarted > 0) setNotice(msgRestarted(moved.restarted));
     });
   };
 
@@ -318,7 +342,7 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
     return (
       <div
         key={key}
-        className={"acct-card" + (p.active ? " is-active" : "") + (viewingKey === key ? " is-viewing" : "") + (usable ? "" : " needs-sign-in")}
+        className={"acct-card" + (p.active ? " is-active" : "") + (viewingKey === key ? " is-viewing" : "") + (newRowId === key ? " is-new" : "") + (usable ? "" : " needs-sign-in")}
         data-testid={"profile-" + provider + "-" + key}
       >
         <button
@@ -375,7 +399,7 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
     return (
       <Fragment key={key}>
         <div
-          className={"acct-card" + (p.active ? " is-active" : "") + (viewingKey === key ? " is-viewing" : "") + (needsSignIn ? " needs-sign-in" : "")}
+          className={"acct-card" + (p.active ? " is-active" : "") + (viewingKey === key ? " is-viewing" : "") + (newRowId === key ? " is-new" : "") + (needsSignIn ? " needs-sign-in" : "")}
           data-testid={"profile-" + provider + "-" + key}
         >
           <button
@@ -539,10 +563,12 @@ export function ProfileList({ provider, agentName, highlightLogin = false, moves
           modelOptional={apiModelOptional}
           profile={apiEditing}
           onClose={() => setApiEditing(undefined)}
-          onSaved={() => {
+          onSaved={(savedId) => {
+            const created = apiEditing === null;
             setApiEditing(undefined);
             reload();
             onChanged();
+            if (created) focusNewRow(savedId);
           }}
         />
       )}

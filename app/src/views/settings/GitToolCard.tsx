@@ -8,10 +8,11 @@ import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import { busyProps } from "../../busyButton";
 import { SettingsError } from "./widgets";
+import type { RegisterDirtyGuard } from "./SharedRules";
 
 export const GIT_DOWNLOAD_URL = "https://git-scm.com/downloads";
 
-export function GitToolCard() {
+export function GitToolCard({ registerDirtyGuard }: { registerDirtyGuard?: RegisterDirtyGuard } = {}) {
   const t = useT();
   const g = t.codeHosting;
   const [status, setStatus] = useState<GitToolDto | null>(null);
@@ -42,6 +43,15 @@ export function GitToolCard() {
   useEffect(() => { check(); }, [check]);
 
   const dirty = !!status && (name.trim() !== (status.userName ?? "") || email.trim() !== (status.userEmail ?? ""));
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
+  useEffect(() => {
+    if (!registerDirtyGuard) return;
+    return registerDirtyGuard("git-tool", {
+      isDirty: () => dirtyRef.current,
+      hold: () => document.getElementById("git-user-name")?.focus(),
+    });
+  }, [registerDirtyGuard]);
   const save = () => {
     if (busy || !dirty) return;
     setBusy("save");

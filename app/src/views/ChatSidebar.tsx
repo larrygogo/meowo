@@ -249,6 +249,9 @@ function SidebarEmptyNext({ newSessionActive, t }: { newSessionActive: boolean; 
   if (noCli && !remoteUi()) {
     return <button type="button" className="chat-sidebar-retry" onClick={() => openSettingsAt("account")}>{t.newSession.goInstall}</button>;
   }
+  if (noCli && remoteUi()) {
+    return <p className="chat-sidebar-empty-hint">{t.newSession.installOnHost}</p>;
+  }
   if (newSessionActive || noCli) return null;
   return (
     <button
@@ -259,7 +262,7 @@ function SidebarEmptyNext({ newSessionActive, t }: { newSessionActive: boolean; 
   );
 }
 
-function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSessionActive, approvalAwaitingIds, visibleOrderRef, attentionIdsRef, searchInputRef, width, remoteSettings = false, statusBar, onSelect, onSelectItem, onPrefetch, onCollapse, onOpenAdmin, onOpenSettings }: {
+function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSessionActive, approvalAwaitingIds, visibleOrderRef, attentionIdsRef, searchInputRef, width, remoteSettings = false, statusBar, onSelect, onSearchSelect, onSelectItem, onPrefetch, onCollapse, onOpenAdmin, onOpenSettings }: {
   statusBar?: React.ReactNode;
   activeId: number;
   /** 主区正开着未开始草稿时的高亮 id。 */
@@ -286,6 +289,8 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
    *  宽屏走停靠侧栏、不进列表页，主题和保持唤醒找不到入口（调研 m7）。 */
   remoteSettings?: boolean;
   onSelect: (id: number) => void;
+  /** 搜索框按 Enter 选中会话后回调（供外壳移焦到输入框）。 */
+  onSearchSelect?: (id: number) => void;
   /** 选中未开始的草稿：直接带着草稿正文和截图打开新建页，按发送即原地开聊。 */
   onSelectItem?: (itemId: number) => void;
   /** 预取首屏（父层 historyCache）：手指按下、鼠标悬停片刻即触发，点进去时多半已有快照。 */
@@ -303,6 +308,7 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
   useEffect(() => () => window.clearTimeout(prefetchTimerRef.current), []);
   // null = 首次加载尚未完成：与「真空」区分，避免首帧误闪「暂无会话」。
   const [sessions, setSessions] = useState<LiveSession[] | null>(null);
+  const [foldedItemGroups, setFoldedItemGroups] = useState<Set<string>>(() => new Set());
   // 子会话归属由一次侧栏层级索引补齐。不要逐行读取 delegation_get，避免长列表把
   // IPC 放大成 N+1。旧后端没有该命令时回退为空索引，所有会话仍保留为可进入的普通行。
   const [delegationLinks, setDelegationLinks] = useState<DelegationSessionLink[]>([]);
@@ -794,7 +800,6 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
     || markDoneEndsWork(liveSessionTone(item));
   // 用户眼前的行序（折叠组里没画出来的不算）：连选、标记完成后的焦点去向都按它。
   const visibleIds = () => (renderedGroups ? renderedGroups.flatMap((entry) => entry.shown) : (ordered ?? []))
-    .flatMap((item) => [item, ...(childrenByParent.get(item.session.id) ?? [])])
     .map((item) => item.session.id);
   // 批量标记完成:Ctrl/Cmd+点击(或右键菜单)进入多选,多选态下点整行即增删,
   // 底部「取消」或 Esc 清空退出。选中集按 id,刷新/翻页不受影响。
@@ -884,6 +889,7 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
     if (!mountedRef.current) return;
     setActionError(null);
     const ids = list.map((item) => item.session.id);
+    const focusNext = ids.includes(activeId) ? null : pickNextAfterArchive(visibleIds(), ids, ids[0]);
     setSessions((prev) => prev?.filter((s) => !ids.includes(s.session.id)) ?? prev);
     void archiveSessions({
       ids,
@@ -892,6 +898,7 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
       onFailure: () => void loadRef.current("refresh"),
       errorMessage: (reason) => formatBackendError(reason, t.locale),
     });
+    if (!ids.includes(activeId)) focusRow(focusNext);
   };
   const toggleArchived = async (item: LiveSession) => {
     const target = !item.archived;
@@ -977,20 +984,15 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
     const childParent = new Map<number, number>();
     for (const link of delegationLinks) {
       // orphanChild 是明确的孤立入口，必须保留在普通列表中。只有后端确认
-      // delegatedChild 且给出父会话时才缩进，并且父会话未加载时也不吞掉它。
+      // delegatedChild 且给出父会话时才收起（执行者在主会话的任务栏里管理，不在侧栏占行）。
       if (link.kind !== "delegatedChild" || link.parentId == null) continue;
       const list = byParent.get(link.parentId) ?? [];
       if (!list.includes(link.sessionId)) list.push(link.sessionId);
       byParent.set(link.parentId, list);
       childParent.set(link.sessionId, link.parentId);
     }
-    // delegatedChild 永远不回到普通顶层。父会话未出现在当前搜索/分页页时，暂不
-    // 渲染这条子项，任务栏仍可进入它。这样翻页或只命中 child 的搜索不会把它伪装成
-    // 独立会话。orphanChild 不会写入 childParent，仍保留普通入口。
-    const topLevel = (orderedAll ?? []).filter((item) => {
-      const parent = childParent.get(item.session.id);
-      return parent == null;
-    });
+    // delegatedChild 一律不进侧栏列表和搜索结果（执行者在主会话的任务栏里管理）。
+    const topLevel = (orderedAll ?? []).filter((item) => !childParent.has(item.session.id));
     return { byParent, childParent, topLevel };
   }, [orderedAll, delegationLinks]);
   const ordered = useMemo(() => {
@@ -1009,37 +1011,18 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
     setGrowing(true);
     setLimit((n) => n + PAGE_LIMIT);
   }, [agentFilter, ordered, reachedEnd, sessions]);
-  const childrenByParent = useMemo(() => {
-    const rows = new Map<number, LiveSession[]>();
-    const links = new Map(delegationLinks.map((link) => [link.sessionId, link]));
-    // 索引按创建时间倒序，同一件任务第一次出现的就是最近一次派发。
-    const latest = new Map<string, number>();
-    for (const link of delegationLinks) {
-      if (link.taskId && !latest.has(link.taskId)) latest.set(link.taskId, link.sessionId);
-    }
-    // 子会话结束后不再占位，旧记录从子任务面板的「历史」进入。失败的要用户看到，
-    // 留到这件任务重派或停止为止，不受其他任务影响。正打开或等审批的照常显示。
-    const shown = (item: LiveSession) => {
-      const id = item.session.id;
-      if (id === activeId || approvalAwaitingIds.has(id)) return true;
-      if (item.archived && !archivedView) return false;
-      const link = links.get(id);
-      if (link?.state === "failed" && link.taskId) return latest.get(link.taskId) === id;
-      return link?.state !== "stopped" && link?.state !== "accepted";
-    };
-    const byId = new Map((sessions ?? []).map((item) => [item.session.id, item]));
+  // 执行者不在侧栏占行，但子会话待授权会一直停等用户决策；把状态冒泡到主会话，避免默默卡死。
+  const parentsWithChildApproval = useMemo(() => {
+    const parents = new Set<number>();
     for (const [parentId, childIds] of hierarchy.byParent) {
-      const children = childIds
-        .map((childId) => byId.get(childId))
-        .filter((item): item is LiveSession => !!item && shown(item));
-      if (children.length > 0) rows.set(parentId, [...new Map(children.map((item) => [item.session.id, item])).values()]);
+      if (childIds.some((childId) => approvalAwaitingIds.has(childId))) parents.add(parentId);
     }
-    return rows;
-  }, [hierarchy.byParent, sessions, delegationLinks, activeId, approvalAwaitingIds, archivedView]);
-  const visibleDeepHits = useMemo(
-    () => deepHits?.filter((hit) => !hierarchy.childParent.has(hit.sessionId)) ?? null,
-    [deepHits, hierarchy.childParent],
-  );
+    return parents;
+  }, [hierarchy.byParent, approvalAwaitingIds]);
+  const visibleDeepHits = useMemo(() => {
+    if (!deepHits) return null;
+    return deepHits.filter((hit) => !hierarchy.childParent.has(hit.sessionId));
+  }, [deepHits, hierarchy.childParent]);
   // 「继续」：与对话页门卡同一个接管（结束外部进程、在 Meowo 的终端里恢复），同一个确认框。
   // 成功后后端把它当托管会话，下一次刷新它就回到正常列表、恢复提醒；随即打开它。
   const [continuingId, setContinuingId] = useState<number | null>(null);
@@ -1112,7 +1095,7 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
   });
   // 组头 / 收起的节标题上的汇总点：折起来时它是唯一的状态出口，取里面最强的召唤。
   const summaryDot = (items: readonly LiveSession[]) => {
-    const approval = items.some((item) => approvalAwaitingIds.has(item.session.id));
+    const approval = items.some((item) => approvalAwaitingIds.has(item.session.id) || parentsWithChildApproval.has(item.session.id));
     const tone = items
       .map((item) => liveSessionTone(item))
       .reduce<SessionTone | null>((best, cur) => (best && TONE_RANK[best] >= TONE_RANK[cur] ? best : cur), null);
@@ -1210,9 +1193,10 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
     if (!attentionIdsRef) return;
     attentionIdsRef.current = new Set((ordered ?? [])
       .filter((item) => approvalAwaitingIds.has(item.session.id)
+        || parentsWithChildApproval.has(item.session.id)
         || attentionTone(liveSessionTone(item)))
       .map((item) => item.session.id));
-  }, [ordered, approvalAwaitingIds, attentionIdsRef]);
+  }, [ordered, approvalAwaitingIds, parentsWithChildApproval, attentionIdsRef]);
   useEffect(() => () => { if (attentionIdsRef) attentionIdsRef.current = new Set(); }, [attentionIdsRef]);
 
   // 滚到底前 120px 就预取下一页。
@@ -1263,16 +1247,15 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
   // C-17：侧栏列表 roving tabindex——上百条会话只占一个 Tab 停靠点，↑↓/Home/End 在
   // 条目间搬 DOM 焦点。可停靠条目取当前选中的那条（没被渲染出来时退回首条渲染项）。
   const tabbableId = useMemo(() => {
-    const visible = (renderedGroups
+    const visible = renderedGroups
       ? renderedGroups.flatMap((entry) => entry.shown)
-      : (ordered ?? [])).flatMap((item) => [item, ...(childrenByParent.get(item.session.id) ?? [])]);
+      : (ordered ?? []);
     if (visible.length === 0) return null;
     return visible.some((item) => item.session.id === activeId) ? activeId : visible[0].session.id;
-  }, [renderedGroups, ordered, activeId, childrenByParent]);
+  }, [renderedGroups, ordered, activeId]);
 
   const selectRange = (id: number) => {
     const visible = (renderedGroups ? renderedGroups.flatMap((entry) => entry.shown) : (ordered ?? []))
-      .flatMap((item) => [item, ...(childrenByParent.get(item.session.id) ?? [])])
       .map((item) => item.session.id);
     const to = visible.indexOf(id);
     const from = visible.indexOf(selectAnchorRef.current ?? activeId ?? id);
@@ -1319,17 +1302,17 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
     if (!ordered || ordered.length === 0) return "";
     let approval = 0, waiting = 0, error = 0;
     for (const item of ordered) {
-      if (approvalAwaitingIds.has(item.session.id)) approval += 1;
+      if (approvalAwaitingIds.has(item.session.id) || parentsWithChildApproval.has(item.session.id)) approval += 1;
       const tone = liveSessionTone(item);
       if (tone === "waiting") waiting += 1;
       else if (tone === "error") error += 1;
     }
     return t.chat.sidebarLiveSummary(approval, waiting, error);
-  }, [ordered, approvalAwaitingIds, t]);
+  }, [ordered, approvalAwaitingIds, parentsWithChildApproval, t]);
 
   // 平铺与分组共用同一份条目渲染:两套 JSX 会各自漂移(状态点口径、标题回退文案),
   // 那正是「贴纸报错、侧栏亮绿点」那类不一致的来源。
-  const renderItem = (item: LiveSession, child = false) => {
+  const renderItem = (item: LiveSession) => {
     const dir = folderName(item.cwd);
     // 与对话窗标题栏同一套口径(sessionTone,含 errored——贴纸的错误优先级由此
     // 对齐,不再出现「贴纸报错、侧栏亮绿点」)。offline/ended 不加点——图标置灰
@@ -1342,7 +1325,7 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
     const retryLabel = retry ? (retry.kind === "stalled" ? t.chat.sidebarRetryStalled : t.chat.workingRetry(retry.attempt, retry.max)) : null;
     // 待授权徽标优先于状态点：授权在等用户决策，比「在跑/待处理」都紧急；
     // 且不依附 connected——离线会话恢复的 agent 同样可能来要权限。
-    const awaitingApproval = approvalAwaitingIds.has(item.session.id);
+    const awaitingApproval = approvalAwaitingIds.has(item.session.id) || parentsWithChildApproval.has(item.session.id);
     const editing = editingId === item.session.id;
     // 目录已删的会话不挂（点进去也恢复不了，下面另有「目录已删除」）。
     const badgeCwd = item.cwd && !item.cwd_missing ? item.cwd : null;
@@ -1383,7 +1366,7 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
         role="button"
         tabIndex={item.session.id === tabbableId ? 0 : -1}
         data-session-id={item.session.id}
-        className={"chat-sidebar-item" + (child ? " chat-sidebar-child-item" : "") + (item.session.id === activeId ? " is-active" : "") + (selectedIds.has(item.session.id) ? " is-checked" : "")
+        className={"chat-sidebar-item" + (item.session.id === activeId ? " is-active" : "") + (selectedIds.has(item.session.id) ? " is-checked" : "")
           + (drag.dragId === item.session.id ? " is-dragging" : "")
           + (drag.dropAt?.id === item.session.id && drag.dragId !== item.session.id ? (drag.dropAt.after ? " is-drop-after" : " is-drop-before") : "")}
         aria-current={item.session.id === activeId ? "true" : undefined}
@@ -1399,7 +1382,7 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
         onPointerDown={(event) => {
           if (selectedIds.size === 0 && !editing) onPrefetch?.(item.session.id);
           // 手动排序下按住拖动即调位置（行内按钮、编辑框不起拖）。
-          if (!child && !editing && !(event.target as HTMLElement).closest("button, input, textarea, .chat-sidebar-item-menu, .chat-sidebar-check-btn")) drag.onPointerDown(event, item.session.id);
+          if (!editing && !(event.target as HTMLElement).closest("button, input, textarea, .chat-sidebar-item-menu, .chat-sidebar-check-btn")) drag.onPointerDown(event, item.session.id);
         }}
         onPointerEnter={(event) => {
           if (event.pointerType !== "mouse" || !onPrefetch) return;
@@ -1571,22 +1554,37 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
           {/* 副行只在不按工作区分组时出现（对照 Kimi：平铺列表才在标题下写工作区名）。 */}
           {/* PR / CI 与改动数跟在工作区名（或 worktree 标）后面；分组视图没有副行时跟在标题行末尾（见上）。 */}
           {/* 摘要位自己订阅结果（SidebarGitBadgeSlot），回来时不重渲染整张列表。 */}
-          {(dir && groupMode !== "dir" ? (
-            <span className="chat-sidebar-metaline">
-              {statusInMeta && <>{statusWord}<span className="chat-sidebar-meta chat-sidebar-status-sep" aria-hidden="true">·</span></>}
-              <span className="chat-sidebar-meta" data-tip={item.cwd ?? undefined}>{dir}</span>
-              {badgeCwd && <SidebarGitBadgeSlot store={gitBadges} cwd={badgeCwd} />}
-              {goneTag}
-            </span>
-          ) : groupMode === "dir" && worktreeNameOf(item) ? (
-            /* 包 5：按工作区分组时 worktree 会话归在原项目的组里，组内标出它开在哪个 worktree。 */
-            <span className="chat-sidebar-metaline">
-              {statusInMeta && <>{statusWord}<span className="chat-sidebar-meta chat-sidebar-status-sep" aria-hidden="true">·</span></>}
-              <span className="chat-sidebar-wt" data-testid="sidebar-worktree-tag" data-tip={t.wtnew.tagTip(worktreeNameOf(item)!)}>{worktreeNameOf(item)}</span>
-              {badgeCwd && <SidebarGitBadgeSlot store={gitBadges} cwd={badgeCwd} />}
-              {goneTag}
-            </span>
-          ) : goneTag && <span className="chat-sidebar-metaline">{statusInMeta && <>{statusWord}<span className="chat-sidebar-meta chat-sidebar-status-sep" aria-hidden="true">·</span></>}{goneTag}</span>)}
+          {(() => {
+            if (dir && groupMode !== "dir") {
+              return (
+                <span className="chat-sidebar-metaline">
+                  {statusInMeta && <>{statusWord}<span className="chat-sidebar-meta chat-sidebar-status-sep" aria-hidden="true">·</span></>}
+                  <span className="chat-sidebar-meta" data-tip={item.cwd ?? undefined}>{dir}</span>
+                  {badgeCwd && <SidebarGitBadgeSlot store={gitBadges} cwd={badgeCwd} />}
+                  {goneTag}
+                </span>
+              );
+            }
+            if (groupMode === "dir" && worktreeNameOf(item)) {
+              return (
+                <span className="chat-sidebar-metaline">
+                  {statusInMeta && <>{statusWord}<span className="chat-sidebar-meta chat-sidebar-status-sep" aria-hidden="true">·</span></>}
+                  <span className="chat-sidebar-wt" data-testid="sidebar-worktree-tag" data-tip={t.wtnew.tagTip(worktreeNameOf(item)!)}>{worktreeNameOf(item)}</span>
+                  {badgeCwd && <SidebarGitBadgeSlot store={gitBadges} cwd={badgeCwd} />}
+                  {goneTag}
+                </span>
+              );
+            }
+            if (goneTag) {
+              return (
+                <span className="chat-sidebar-metaline">
+                  {statusInMeta && <>{statusWord}<span className="chat-sidebar-meta chat-sidebar-status-sep" aria-hidden="true">·</span></>}
+                  {goneTag}
+                </span>
+              );
+            }
+            return null;
+          })()}
         </span>
         {/* 右侧：时间（对照 Kimi 的紧凑「3d」），等待中换成「已等待 X」警示色；悬停时让位给「⋯」。
             旧库/合成数据可能缺 last_event_at：NaN 会让 Intl 直接抛错炸掉整棵侧栏，缺失时不显示。 */}
@@ -1661,15 +1659,7 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
   const renderItemWithChildren = (item: LiveSession) => {
     const link = itemsState?.bySessionId.get(item.session.id);
     const isMainWithChildren = link && link.mainSessionId === item.session.id && link.item.sessions.length > 1;
-    const children = childrenByParent.get(item.session.id) ?? [];
-    const row = children.length === 0 ? renderItem(item) : (
-      <div key={item.session.id} className="chat-sidebar-hierarchy" data-parent-session-id={item.session.id}>
-        {renderItem(item)}
-        <div className="chat-sidebar-child-list" aria-label={item.task_title || t.sticker.waitingFirstInput}>
-          {children.map((child) => renderItem(child, true))}
-        </div>
-      </div>
-    );
+    const row = renderItem(item);
     if (!isMainWithChildren) return row;
     return (
       <Fragment key={`tree-${item.session.id}`}>
@@ -1756,7 +1746,14 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
             } else if (e.key === "Enter" && search.trim() && first && ready) {
               e.preventDefault();
               const id = Number(first.dataset.sessionId);
-              if (Number.isFinite(id)) onSelect(id);
+              if (Number.isFinite(id)) {
+                e.currentTarget.blur();
+                onSearchSelect?.(id);
+                onSelect(id);
+                window.setTimeout(() => {
+                  window.dispatchEvent(new CustomEvent("meowo-focus-composer", { detail: { sessionId: id } }));
+                }, 0);
+              }
             }
           }}
         />
@@ -1900,6 +1897,7 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
               const groupDot = summaryDot(group.items);
               // 目录分组的组头汇总「N 项待处理」（对照 Kimi 的 attentionTitle）：组折起来也知道里面有几件要你决定。
               const attention = group.items.filter((item) => approvalAwaitingIds.has(item.session.id)
+                || parentsWithChildApproval.has(item.session.id)
                 || liveSessionTone(item) === "pending").length;
               // 小节标题：同时存在工作区与普通会话（或至少有一个工作区）时分两节标出；
               // 全是普通会话时上方已有「会话」标题，不再重复出一行「会话」。
@@ -1939,13 +1937,15 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
                     >
                       <Icon glyph={sectionFolded ? icChevronsUpDown : icChevronsDownUp} size={remoteUi() ? 20 : 14} />
                     </button>}
-                    <SidebarFilterMenu
-                      sortMode={sortMode}
-                      sortLabels={{ manual: t.chat.sortManual, recent: t.chat.sortRecent }}
-                      onSort={changeSortMode}
-                      onAdmin={onOpenAdmin}
-                      t={t}
-                    />
+                    {index === 0 && (
+                      <SidebarFilterMenu
+                        sortMode={sortMode}
+                        sortLabels={{ manual: t.chat.sortManual, recent: t.chat.sortRecent }}
+                        onSort={changeSortMode}
+                        onAdmin={onOpenAdmin}
+                        t={t}
+                      />
+                    )}
                   </div>
                 )}
                 {!sectionHidden && (
@@ -2017,27 +2017,35 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
           if (orphanEntries.length === 0) return null;
           return orphanEntries.map(([wsKey, list]) => {
             const wsCwd = list[0]?.workspaceCwd ?? "";
+            const itemFolded = foldedItemGroups.has(wsKey);
             return (
               <div key={`item-only-${wsKey}`} className="chat-sidebar-group">
                 <WorkspaceHeader
                   cwd={wsCwd}
                   count={list.length}
-                  folded={false}
-                  onToggle={() => {}}
-                  leading={<Icon glyph={workspaceOf(wsCwd) ? icFoldersOpen : icFolderOpen} size={16} className="chat-workspace-folder" />}
+                  folded={itemFolded}
+                  onToggle={() => setFoldedItemGroups((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(wsKey)) next.delete(wsKey);
+                    else next.add(wsKey);
+                    return next;
+                  })}
+                  leading={<Icon glyph={workspaceOf(wsCwd) ? (itemFolded ? icFolders : icFoldersOpen) : (itemFolded ? icFolder : icFolderOpen)} size={16} className="chat-workspace-folder" />}
                 />
-                <div className="chat-sidebar-group-card">
-                  <SidebarWorkspaceItems
-                    items={list}
-                    archivedView={archivedView}
-                    activeItemId={activeItemId}
-                    activeSessionId={activeId}
-                    sessionMap={sessionMap}
-                    approvalAwaitingIds={approvalAwaitingIds}
-                    onSelectItem={onSelectItem}
-                    onSelectSession={onSelect}
-                  />
-                </div>
+                {!itemFolded && (
+                  <div className="chat-sidebar-group-card">
+                    <SidebarWorkspaceItems
+                      items={list}
+                      archivedView={archivedView}
+                      activeItemId={activeItemId}
+                      activeSessionId={activeId}
+                      sessionMap={sessionMap}
+                      approvalAwaitingIds={approvalAwaitingIds}
+                      onSelectItem={onSelectItem}
+                      onSelectSession={onSelect}
+                    />
+                  </div>
+                )}
               </div>
             );
           });

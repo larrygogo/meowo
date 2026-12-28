@@ -19,6 +19,7 @@ export function ConfirmWindow() {
   const t = useT();
   const [payload, setPayload] = useState<Payload | null>(null);
   const messageRef = useRef<HTMLSpanElement>(null);
+  const decidingRef = useRef(false);
   const titleId = useId();
   // 非 Tauri 环境(测试/浏览器预览)getCurrentWindow 在渲染期就会抛:id 置 null,
   // 组件渲染空壳并跳过所有窗口调用(与下方 fit 的降级同一口径),不能整棵树崩掉。
@@ -30,7 +31,9 @@ export function ConfirmWindow() {
     }
   })();
   const decide = (ok: boolean) => {
-    if (id === null) return;
+    // 防止双击或 Enter + 点击并发提交两次确认结果。
+    if (id === null || decidingRef.current) return;
+    decidingRef.current = true;
     // 结果送回请求方;窗口由后端在收到结果后关闭。失败也不留悬窗:自关兜底。
     void invoke("confirm_dialog_result", { id, ok }).catch(() => {
       void getCurrentWindow().close().catch(() => {});

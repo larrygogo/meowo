@@ -108,12 +108,21 @@
 .task-head { flex: none; display: flex; align-items: center; gap: var(--sp-8); height: 44px; padding: 0 var(--sp-8); border-bottom: var(--hairline) solid var(--line-subtle); }
 .task-head h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-base); font-weight: var(--fw-semibold); }
 .task-head h2:first-child { padding-left: var(--sp-4); }
-.task-chat { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.task-chat { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: clip; }
 .task-chat.is-record { flex: none; max-height: 60%; }
 .chat-scroll.task-transcript { --chat-side-padding: var(--sp-16); }
-.task-chat > .task-requests { flex: 0 1 auto; min-height: 0; overflow-y: auto; padding-inline: var(--sp-12); }
+/* 对话态复用主对话的底部浮层几何与淡出渐变，但不用 .chat-approval-overlay 以免触发手机端
+   body.remote-ui:has(.chat-approval-overlay.is-active) 误缩主会话输入框和胶囊栏。 */
+.task-requests-overlay { position: relative; z-index: calc(var(--z-sticky) + 3); flex: 0 0 auto; height: 0; display: flex; flex-direction: column; justify-content: flex-end; }
+.task-requests-overlay.is-active::before { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 72px; background: linear-gradient(to top, var(--cc-bg) 30%, transparent); pointer-events: none; }
+.task-requests-overlay > .task-requests { display: flex; flex-direction: column; justify-content: flex-end; min-height: 0; overflow: visible; }
+.task-requests-overlay .chat-approval { width: min(var(--chat-col), calc(100% - 24px)); }
+.task-requests-record { flex: 0 1 auto; min-height: 0; overflow-y: auto; padding-inline: var(--sp-12); }
+.task-requests-record .chat-approval { width: 100%; max-height: none; margin-block: var(--sp-8); }
 .task-requests:empty { display: none; }
-.task-chat > .task-requests > .chat-approval { width: 100%; max-height: none; margin-block: var(--sp-8); }
+.task-chat > .chat-dock[hidden] { display: none; }
+.task-chat .dock-workbar { width: min(var(--chat-col), calc(100% - 24px)); padding: 0 var(--sp-4); }
+.task-chat .dock-work-panel { width: min(var(--chat-col), calc(100% - 24px)); }
 /* 列表里卡片就长在这一件下面：外框、标题和徽章都由任务行说过了。 */
 .task-act > .task-requests > .chat-approval { width: 100%; max-height: none; margin: 0; padding: 0; overflow: visible; border-radius: 0; background: none; box-shadow: none; animation: none; }
 .task-act > .task-requests .chat-approval-head { display: none; }
@@ -174,11 +183,3 @@ body.remote-ui .delegation-strip > button { min-height: 44px; }
 .task-page :is(.task-buttons, .delegation-events li) > button { height: 44px; border-radius: 12px; font-size: 15px; }
 .task-page .task-buttons > button { flex: 1; justify-content: center; }
 .task-page .task-requests .chat-approval-actions > button { flex: 1 1 auto; min-height: 44px; justify-content: center; border-radius: 12px; }
-
-/* 侧栏的父子层级与任务栏共用一组轻量样式。子会话仍是可点的真实会话行，
-   只在父会话下收进缩进列，避免刷新或搜索后又回到普通分组。 */
-.chat-sidebar-hierarchy { display: flex; flex-direction: column; min-width: 0; }
-.chat-sidebar-child-list { position: relative; display: flex; flex-direction: column; gap: 1px; margin-left: var(--sp-16); padding-left: var(--sp-8); }
-.chat-sidebar-child-list::before { content: ""; position: absolute; inset-block: var(--sp-4); left: 0; width: var(--hairline); background: var(--line-subtle); }
-.chat-sidebar-child-item { color: var(--cc-text-dim); }
-.chat-sidebar-child-item::before { content: ""; position: absolute; left: calc(-1 * var(--sp-8)); top: 50%; width: var(--sp-8); height: var(--hairline); background: var(--line-subtle); }

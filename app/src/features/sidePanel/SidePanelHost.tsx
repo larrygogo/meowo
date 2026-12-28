@@ -37,7 +37,10 @@ function RemoteImagePreview({ root, rel, cwd, onClose }: {
     });
     return () => { active = false; };
   }, [root, rel, cwd, t.chat.imageErrors, t.locale]);
-  return <Lightbox items={[{ name: rel.split("/").pop() || rel, src }]} loadError={error} onClose={onClose} />;
+  const absPath = /^[a-zA-Z]:[\\/]|^\//.test(rel)
+    ? rel
+    : root.replace(/[\\/]+$/, "") + (root.includes("\\") ? "\\" : "/") + rel.replace(/^[\\/]+/, "").replace(/[\\/]+/g, root.includes("\\") ? "\\" : "/");
+  return <Lightbox items={[{ name: rel.split("/").pop() || rel, src, path: absPath }]} loadError={error} onClose={onClose} />;
 }
 
 /**
@@ -105,7 +108,7 @@ export function SidePanelHost({ host, width, sessionPrUrls }: {
                 maximized={panelState.expanded || compact}
                 onCollapse={panelActions.hide}
                 onToggleMaximize={panelActions.toggleExpanded}
-                activeTab={panel.active?.type === "item" ? "item" : panel.active?.type === "files" ? "files" : "changes"}
+                activeTab={panel.active?.type === "lead" ? "lead" : panel.active?.type === "item" ? "item" : panel.active?.type === "files" ? "files" : "changes"}
                 onTabChange={onRemoteTabChange}
                 reveal={panelState.reveal}
                 onRevealed={panelActions.consumeReveal}

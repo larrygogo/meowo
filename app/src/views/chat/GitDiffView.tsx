@@ -80,8 +80,15 @@ function estimateMaxColumns(lines: string[]): number {
   return max;
 }
 
+function joinPanelPath(base: string, rel: string): string {
+  if (!base) return rel;
+  if (/^[a-zA-Z]:[\\/]|^\//.test(rel)) return rel;
+  const sep = base.includes("\\") ? "\\" : "/";
+  return base.replace(/[\\/]+$/, "") + sep + rel.replace(/^[\\/]+/, "").replace(/[\\/]+/g, sep);
+}
+
 /** 复用面板已读到的图片，关掉大图时文件树和预览位置都留在原处。 */
-function PanelImage({ src, path }: { src: string; path: string }) {
+function PanelImage({ src, path, fullPath }: { src: string; path: string; fullPath?: string }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const image = useRef<HTMLImageElement>(null);
@@ -99,7 +106,7 @@ function PanelImage({ src, path }: { src: string; path: string }) {
           setOpen(true);
         }}
       />
-      {open && <Lightbox items={[{ src, name: path }]} onClose={() => {
+      {open && <Lightbox items={[{ src, name: path, path: fullPath ?? path }]} onClose={() => {
         setOpen(false);
         image.current?.focus({ preventScroll: true });
       }} />}
@@ -312,7 +319,7 @@ function clampTreeWidth(width: number): number {
 }
 
 /** 「更改」页签：可搜索的变更目录树 + 单文件 diff（返回行 + 着色行）。 */
-export function ChangesView({ cwd, summary, comments, touchedPaths, turnTouchedPaths, onAddComment, onRemoveComment, escOverrideRef, live = false, diffBase = null, staged, sessionCwd = null, initialPath = null, onBack, onSelectPath, fetchDiff = null, readOnly = false }: {
+export function ChangesView({ cwd, summary, comments, touchedPaths, turnTouchedPaths, onAddComment, onRemoveComment, onInsertCommentsAndReveal, escOverrideRef, live = false, diffBase = null, staged, sessionCwd = null, initialPath = null, onBack, onSelectPath, fetchDiff = null, readOnly = false }: {
   readOnly?: boolean;
   cwd: string;
   summary: GitDiffSummaryDto;
@@ -321,6 +328,8 @@ export function ChangesView({ cwd, summary, comments, touchedPaths, turnTouchedP
   turnTouchedPaths: readonly string[];
   onAddComment: (comment: Omit<ReviewComment, "id" | "dir">) => void;
   onRemoveComment: (id: string) => void;
+  /** 面板工具栏上的「N 条评论 · 插入对话」出口（最大化或手机全屏时也能一步回到对话发送）。 */
+  onInsertCommentsAndReveal?: () => void;
   escOverrideRef: MutableRefObject<(() => void) | null>;
   /** 面板正显示着：这时才在后台查打开的文件过期没有。 */
   live?: boolean;
@@ -566,6 +575,16 @@ export function ChangesView({ cwd, summary, comments, touchedPaths, turnTouchedP
   // 存下的评论旁有 × 可删，等于可撤销。兄弟场景：同一文件换行、换文件（selectedPath 变）、Esc、组件卸载（返回、切页签）。
   const [editing, setEditing] = useState<(DiffLineAnchor & { path: string }) | null>(null);
   const [commentDraft, setCommentDraft] = useState("");
+  const diffPreRef = useRef<HTMLPreElement>(null);
+  const editingLineRef = useRef<number | null>(null);
+  const restoreCommentFocus = () => {
+    const line = editingLineRef.current;
+    editingLineRef.current = null;
+    if (line == null) return;
+    requestAnimationFrame(() => {
+      diffPreRef.current?.querySelector<HTMLButtonElement>(`.chat-diff-cmt-add[data-line="${line}"]`)?.focus({ preventScroll: true });
+    });
+  };
   const draftRef = useRef({ editing, commentDraft, onAddComment });
   draftRef.current = { editing, commentDraft, onAddComment };
   const keepDraft = () => {
@@ -598,6 +617,7 @@ export function ChangesView({ cwd, summary, comments, touchedPaths, turnTouchedP
     onAddComment({ path: editing.path, side: editing.side, line: editing.line, code: editing.code, text });
     setEditing(null);
     setCommentDraft("");
+    restoreCommentFocus();
   };
   // 「+」做成一个 Tab 停靠点（walkthrough P-9：27 行的 diff 就有 17 个停靠点，键盘走不出 diff）。
   // 只有 rovingLine 那一行的「+」tabIndex=0，↑↓ 在各行的「+」之间移动，Enter 写评论。
@@ -664,7 +684,7 @@ export function ChangesView({ cwd, summary, comments, touchedPaths, turnTouchedP
         if (!entry || entry.loading) return <div className="chat-diff-empty">{t.chat.diffLoading}</div>;
         if (entry.error) return <div className="chat-diff-empty is-error">{entry.error}</div>;
         if (!entry.data?.dataUrl) return <div className="chat-diff-empty">{t.chat.diffImageTooLarge}</div>;
-        return <PanelImage key={selectedPath} path={selectedPath} src={entry.data.dataUrl} />;
+        return <PanelImage key={selectedPath} path={selectedPath} fullPath={joinPanelPath(cwd, selectedPath)} src={entry.data.dataUrl} />;
       }
       return <div className="chat-diff-empty">{t.chat.diffBinary}</div>;
     }
@@ -679,6 +699,7 @@ export function ChangesView({ cwd, summary, comments, touchedPaths, turnTouchedP
           {/* min-width 钉住横向宽度（符号列、两列行号和内边距另加），理由见 estimateMaxColumns。
               换行时不钉，宽度跟着面板走。 */}
           <pre
+            ref={diffPreRef}
             onKeyDown={(event) => {
               // 「+」之间用 ↑↓ 移动（P-9）。焦点在评论输入框里时不管。
               const target = event.target instanceof HTMLElement ? event.target : null;
@@ -721,6 +742,7 @@ export function ChangesView({ cwd, summary, comments, touchedPaths, turnTouchedP
                           if (isEditing) return;
                           // 换到另一行：手上那条草稿先存下（P-6），再开新框。
                           keepDraft();
+                          editingLineRef.current = index;
                           setEditing({ ...anchor, path: selectedPath ?? "" });
                           setCommentDraft("");
                         }}
@@ -755,7 +777,7 @@ export function ChangesView({ cwd, summary, comments, touchedPaths, turnTouchedP
                       />
                       <div className="chat-diff-cmt-actions">
                         {/* 只有「取消」是明说不要了：丢掉草稿。 */}
-                        <button type="button" onClick={() => { setEditing(null); setCommentDraft(""); }}>{t.chat.diffCommentCancel}</button>
+                        <button type="button" onClick={() => { setEditing(null); setCommentDraft(""); restoreCommentFocus(); }}>{t.chat.diffCommentCancel}</button>
                         <button type="button" className="btn-primary" disabled={!commentDraft.trim()} onClick={saveComment}>{t.chat.diffCommentSave}</button>
                       </div>
                     </div>
@@ -790,6 +812,11 @@ export function ChangesView({ cwd, summary, comments, touchedPaths, turnTouchedP
           {selected && <StatusBadge status={selected.status} />}
           <span className="chat-diff-path" data-tip={selectedPath}>{selectedPath}</span>
           <span className="chat-diff-tools">
+            {comments.length > 0 && onInsertCommentsAndReveal && (
+              <button type="button" className="chat-diff-cmt-insert" onClick={onInsertCommentsAndReveal}>
+                {t.chat.reviewComments(comments.length)} · {t.chat.reviewCommentsInsert}
+              </button>
+            )}
             {activeDiff && activeDiff.diff.trim() !== BINARY_PLACEHOLDER && <WrapButton wrap={wrap} onToggle={toggleWrap} />}
             <RefreshButton stale={!!staleDiff} onClick={refreshSelected} />
           </span>
@@ -812,6 +839,11 @@ export function ChangesView({ cwd, summary, comments, touchedPaths, turnTouchedP
             {!!summary.behind && <em className="chat-diff-divergence" data-tip={t.chat.diffBehindTip(summary.behind)}>↓{summary.behind}</em>}
           </>}
           <LineCounts file={totals ?? undefined} />
+          {comments.length > 0 && onInsertCommentsAndReveal && (
+            <button type="button" className="chat-diff-cmt-insert" onClick={onInsertCommentsAndReveal}>
+              {t.chat.reviewComments(comments.length)} · {t.chat.reviewCommentsInsert}
+            </button>
+          )}
           <span className="chat-diff-filecount">{t.chat.diffFileCount(listedFiles.length)}</span>
           <div className="chat-diff-layout" role="group" aria-label={t.chat.diffLayoutLabel}>
             <button type="button" aria-pressed={layout === "list"} onClick={() => setLayout("list")}>
@@ -1405,7 +1437,7 @@ export function FilesView({ cwd, rootPicker, sessionCwd = null, live = false, re
         if (entry.error) return <div className="chat-diff-empty is-error">{entry.error}</div>;
         const image = entry.data;
         if (!image?.dataUrl) return <div className="chat-diff-empty">{t.chat.diffImageTooLarge}</div>;
-        return <PanelImage key={selectedPath} path={selectedPath} src={image.dataUrl} />;
+        return <PanelImage key={selectedPath} path={selectedPath} fullPath={joinPanelPath(cwd, selectedPath)} src={image.dataUrl} />;
       }
       const entry = files.get(selectedPath);
       if (!entry || entry.loading) return <div className="chat-diff-empty">{t.chat.diffLoading}</div>;

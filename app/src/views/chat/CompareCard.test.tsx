@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatItem } from "../../api";
+import { zh } from "../../i18n/zh";
 import { focusShift, parseCompareReceipt } from "./CompareCard";
 import { ToolActivity } from "./ToolActivity";
 import { TurnLiveContext } from "./toolState";
@@ -100,7 +101,8 @@ describe("对照卡", () => {
     fireEvent.pointerUp(stage, { pointerId: 2, clientX: 90 });
     expect(screen.getByRole("slider").getAttribute("aria-valuenow")).toBe("0");
     expect((document.querySelector(".chat-compare-after") as HTMLElement).style.clipPath).toBe("inset(0 0 0 0%)");
-    fireEvent.click(stage, { clientX: 10 });
+    fireEvent.pointerDown(stage, { button: 0, pointerId: 3, clientX: 10 });
+    fireEvent.pointerUp(stage, { pointerId: 3, clientX: 10 });
     expect(screen.getByRole("slider").getAttribute("aria-valuenow")).toBe("100");
     fireEvent.doubleClick(stage);
     expect(document.querySelector(".chat-lightbox")).toBeTruthy();
@@ -138,7 +140,7 @@ describe("对照卡", () => {
     render(<ToolActivity item={call("c9")} result={result("c9", receipt(CHANGED))} />);
     loadAll();
     fireEvent.click(screen.getByRole("button", { name: "差异" }));
-    fireEvent.keyDown(screen.getByRole("slider"), { key: "Enter" });
+    fireEvent.keyDown(screen.getByRole("button", { name: zh.chat.compareSlider }), { key: "Enter" });
     expect(document.querySelector(".chat-lightbox-caption")?.textContent).toBe("差异");
     fireEvent.keyDown(window, { key: "Escape" });
     fireEvent.error(document.querySelector(".chat-compare-img")!);

@@ -54,6 +54,18 @@ export function BottomSheet({ title, onClose, children, ownsEscape = true, dim =
   // M-2（走查 2026-11-12）：手机右滑/返回键先关底部面板，而不是把整个对话退掉。只在远程页接历史。
   useHistoryLayer(true, () => onCloseRef.current(), remoteUi());
 
+  // 挂载时把焦点请进面板（不抢子控件的 autoFocus），关闭时归还触发按钮。
+  useEffect(() => {
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const panel = panelRef.current;
+    if (panel && !panel.contains(document.activeElement)) {
+      panel.focus({ preventScroll: true });
+    }
+    return () => {
+      if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
+    };
+  }, []);
+
   useEffect(() => {
     if (!ownsEscape) return;
     const popLayer = pushEscLayer();
@@ -155,7 +167,7 @@ export function BottomSheet({ title, onClose, children, ownsEscape = true, dim =
   return (
     <div className={"chat-sheet" + (aboveModal ? " is-above-modal" : "") + (className ? ` ${className}` : "")}>
       <div className={"chat-sheet-scrim" + (dim ? "" : " is-clear")} ref={scrimRef} onClick={onClose} />
-      <div className="chat-sheet-panel" role="dialog" aria-label={title} ref={panelRef}>
+      <div className="chat-sheet-panel" role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={panelRef}>
         <button type="button" className="chat-sheet-grab" aria-label={t.chat.close} onClick={onClose} />
         <div className="chat-sheet-head"><span className="chat-sheet-title">{title}</span></div>
         <div className={"chat-sheet-body" + (footer ? " has-foot" : "")} ref={bodyRef}>{children}</div>

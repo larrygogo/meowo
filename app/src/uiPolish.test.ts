@@ -62,7 +62,7 @@ describe("U2 断行", () => {
     expect(styles).not.toMatch(/text-wrap-style:\s*pretty/);
     expect(styles).toMatch(/:where\(h1, h2, h3, h4, h5, h6[^)]*\) \{ text-wrap-style: balance; \}/);
     const added = [...styles.matchAll(/text-wrap:\s*(pretty|balance)/g)].length;
-    expect(added).toBe(2); // 改版前就有的两处 balance，不再新增简写
+    expect(added).toBe(1); // .ob-desc 已改成 text-wrap-style: balance，不再新增简写
   });
   const reset = (styles.match(/:where\(([^)]*)\) \{ text-wrap-style: auto; \}/)?.[1] ?? "").split(/,\s*/);
   it("代码、终端、表格、输入框退回 auto", () => {

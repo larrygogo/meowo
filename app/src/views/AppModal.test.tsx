@@ -68,9 +68,37 @@ describe("AppModal（页内 modal 统一壳，G-3）", () => {
       );
       return { bg: screen.getByTestId("bg"), unmount: r.unmount };
     })();
-    expect(bg.getAttribute("inert")).not.toBeNull();
+    // portal 到 document.body 后，inert 挂在 bg 所在容器上，祖先链带 [inert] 即不可交互。
+    expect(bg.closest("[inert]")).not.toBeNull();
     unmount();
-    expect(bg.getAttribute("inert")).toBeNull();
+    expect(bg.closest("[inert]")).toBeNull();
+  });
+
+  it("多层弹层叠开时对背景 inert 引用计数，关内层不提前解锁外层背景", () => {
+    const r = render(
+      <div>
+        <button type="button" data-testid="bg">背景按钮</button>
+        <AppModal label="外层" onClose={() => {}}>
+          <button type="button">外</button>
+        </AppModal>
+        <AppModal label="内层" onClose={() => {}}>
+          <button type="button">内</button>
+        </AppModal>
+      </div>,
+    );
+    const bg = screen.getByTestId("bg");
+    expect(bg.closest("[inert]")).not.toBeNull();
+    r.rerender(
+      <div>
+        <button type="button" data-testid="bg">背景按钮</button>
+        <AppModal label="外层" onClose={() => {}}>
+          <button type="button">外</button>
+        </AppModal>
+      </div>,
+    );
+    expect(bg.closest("[inert]")).not.toBeNull();
+    r.unmount();
+    expect(bg.closest("[inert]")).toBeNull();
   });
 
   it("关闭时焦点仍在弹层内则归还给打开前的元素", () => {

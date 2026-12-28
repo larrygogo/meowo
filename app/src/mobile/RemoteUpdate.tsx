@@ -1,9 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import logoUrl from "../../src-tauri/icons/128x128.png";
+import logoUrl from "../../src-tauri/icons/128x128@2x.png";
 import { remoteHostAlive, remoteUpdateCheck, remoteUpdateStart, remoteUpdateStatus, type RemoteUpdateStatus } from "../api";
 import { appConfirm } from "../confirm";
 import { busyProps } from "../busyButton";
 import { useT } from "../i18n";
+import { formatBackendError } from "../i18n/errors";
 import { updateKind } from "../updateChannel";
 import { sessionsInterruptedByRestart } from "../updateRestart";
 
@@ -27,14 +28,16 @@ type View =
   | { kind: "done"; version: string }
   | { kind: "failed"; message: string; retry: "check" | "start" };
 
-/** 后端失败原因 → 手机上的一句话。update/* 是 remote_update.rs 自己的代码，其余（网络、签名）原样带上。 */
+/** 后端失败原因 → 手机上的一句话。已知代码走专门文案，未知原因走映射或中性提示，不直拼原始错误串。 */
 function failMessage(error: string | null | undefined, t: ReturnType<typeof useT>): string {
   if (!error) return t.remote.updateFailed;
   if (error.includes("update/rollback_in_progress")) return t.remote.updateRollbackBusy;
   if (error.includes("update/download_available")) return t.remote.updateCancelled;
   if (error.includes("update/download_superseded")) return t.remote.updateGone;
   if (error.includes("update/stalled")) return t.updater.downloadFailed;
-  return `${t.remote.updateFailed}：${error}`;
+  const formatted = formatBackendError(error, t.locale);
+  if (formatted && formatted !== error && !/Error:/i.test(formatted)) return formatted;
+  return t.remote.updateFailed;
 }
 
 /**
@@ -75,6 +78,9 @@ export function RemoteUpdatePanel({ reload = reloadPage }: { reload?: () => void
       stopPolling();
       learnCurrent(version);
       setView({ kind: "done", version });
+      try {
+        sessionStorage.setItem("meowo.remote.updated", JSON.stringify({ updatedTo: version, returnTo: "update" }));
+      } catch { /* 隐私模式忽略 */ }
       window.setTimeout(() => reloadRef.current(), RELOAD_DELAY_MS);
     };
     const tick = async () => {

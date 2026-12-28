@@ -103,7 +103,7 @@ export function pickRepo(repos: readonly RepoChangesDto[], selected: string | nu
     ?? null;
 }
 
-export function SourceControl({ cwd, repos, selectedRoot, onSelectRoot, onChanged, comments, touchedPaths, turnTouchedPaths, onAddComment, onRemoveComment, escOverrideRef, live = false, sessionId = null, visible = true, reveal = null, onRevealed }: {
+export function SourceControl({ cwd, repos, selectedRoot, onSelectRoot, onChanged, comments, touchedPaths, turnTouchedPaths, onAddComment, onRemoveComment, onInsertCommentsAndReveal, escOverrideRef, live = false, sessionId = null, visible = true, reveal = null, onRevealed }: {
   /** 会话工作目录（手机桥按它收口）。 */
   cwd: string;
   repos: readonly RepoChangesDto[];
@@ -117,6 +117,7 @@ export function SourceControl({ cwd, repos, selectedRoot, onSelectRoot, onChange
   turnTouchedPaths: readonly string[];
   onAddComment: (comment: Omit<ReviewComment, "id" | "dir">, dir: string) => void;
   onRemoveComment: (id: string) => void;
+  onInsertCommentsAndReveal?: () => void;
   escOverrideRef: MutableRefObject<(() => void) | null>;
   live?: boolean;
   /** 会话 id：PR 合并后查它的 worktree 能不能清理。 */
@@ -305,6 +306,7 @@ export function SourceControl({ cwd, repos, selectedRoot, onSelectRoot, onChange
         turnTouchedPaths={turnTouchedPaths}
         onAddComment={(comment) => onAddComment(comment, root)}
         onRemoveComment={onRemoveComment}
+        onInsertCommentsAndReveal={onInsertCommentsAndReveal}
         escOverrideRef={escOverrideRef}
         live={live}
       />

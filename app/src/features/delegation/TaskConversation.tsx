@@ -1,16 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getChatHistory, historyTurnTone, type ChatHistory } from "../../api";
+import { COMPACTING_ACTIVITY } from "../../activity";
+import { getChatHistory, historyTone, historyTurnTone, type ChatHistory } from "../../api";
+import type { TaskUpdateCache } from "../../chat/transcriptTodos";
 import type { JournalItem } from "../../generated/contracts/JournalItem";
 import { useVisibleInterval } from "../../hooks/useVisibleInterval";
 import { useT } from "../../i18n";
 import { ChatCwdContext } from "../../views/chat/chatCwd";
+import { DockWork } from "../../views/chat/DockWork";
 import { JumpToLatest } from "../../views/chat/JumpToLatest";
 import { ChatSessionContext } from "../../views/chat/remoteImageGate";
-import { RunningBar, useCliStatusStore } from "../../views/chat/RunningBar";
+import { runningActivityView, RunningBar, SnakeSpinner, useCliStatusStore } from "../../views/chat/RunningBar";
 import { SessionAliveContext, turnActivityOf } from "../../views/chat/toolState";
+import { useOverlayMetrics } from "../../views/chat/useOverlayMetrics";
 import { useStickToBottom } from "../../views/chat/useStickToBottom";
 import { JournalTranscript } from "../../views/chatsession/JournalTranscript";
-import { journalHasOutput, journalLiveTool, journalTurnStartedAt, journalUnseenKind } from "../../views/chatsession/journalFacts";
+import {
+  journalCompacting, journalDockFacts, journalHasOutput, journalLiveTool, journalTurnStartedAt, journalUnseenKind,
+} from "../../views/chatsession/journalFacts";
 import { useJournal } from "../../views/chatsession/useJournal";
 import { useEarlierSentinel } from "../timeline/useEarlierSentinel";
 import { TaskRequests } from "./TaskRequests";
@@ -72,8 +78,17 @@ export function TaskConversation({ sessionId, owner, visible, onRequest }: {
   const running = tone === "running" || journal.turnRunning;
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
   const view = useMemo(() => ({ items: entries, idOf: rowId, kind: journalUnseenKind }), [entries]);
-  const { followRef, atBottom, onScroll, jumpToLatest, unseenCount } = useStickToBottom({ scrollRef, visible, view });
+  const { followRef, touchingRef, atBottom, onScroll, jumpToLatest, unseenCount } = useStickToBottom({ scrollRef, visible, view });
+  useOverlayMetrics({ overlayRef, scrollRef, followRef, touchingRef });
+  const [requestShown, setRequestShown] = useState(false);
+  const onRequestRef = useRef(onRequest);
+  onRequestRef.current = onRequest;
+  const handleRequest = useCallback((shown: boolean) => {
+    setRequestShown(shown);
+    onRequestRef.current(shown);
+  }, []);
   const [earlier, setEarlier] = useState<"idle" | "loading" | "failed">("idle");
   const loadEarlier = async () => {
     const el = scrollRef.current;
@@ -97,8 +112,27 @@ export function TaskConversation({ sessionId, owner, visible, onRequest }: {
   };
   const sentinelRef = useEarlierSentinel({ scrollRef, followRef, loadEarlier, enabled: visible && journal.hasMore && earlier === "idle" });
 
+  // 与主对话页共用同一套运行条、后台态和停靠栏口径（子任务 / 后台命令 / 计划 / 待办），
+  // 但不传 cwd/ccSessionId，避免执行者面板误拉主会话的 Lead 状态。
   const status = useCliStatusStore();
-  const activity = useMemo(() => journalLiveTool(entries, t), [entries, t]);
+  const compacting = useMemo(() => journalCompacting(entries), [entries]) || history?.currentActivity === COMPACTING_ACTIVITY;
+  const liveTool = useMemo(() => journalLiveTool(entries, t), [entries, t]);
+  const runningActivity = compacting ? null
+    : liveTool ?? (history?.currentActivity ? runningActivityView(history.currentActivity, t.chat.compacting, t.chat.running) : null);
+  const sessionWideTone = historyTone(history);
+  const shellOnly = sessionWideTone === "background" && tone === "waiting";
+  const backgroundOnly = !running && ((sessionWideTone === "running" && tone === "waiting") || shellOnly);
+  const runningSinceRef = useRef<number | null>(null);
+  if (!running) runningSinceRef.current = null;
+  else runningSinceRef.current ??= Date.now();
+  const turnStartedAt = useMemo(() => journalTurnStartedAt(entries), [entries]);
+  const dockActivity = turnActivityOf(tone);
+  const dockAlive = history?.connected ?? false;
+  const dockLive = useMemo(() => ({ activity: dockActivity, alive: dockAlive }), [dockActivity, dockAlive]);
+  const taskUpdateCacheRef = useRef<TaskUpdateCache>(new Map());
+  useEffect(() => { taskUpdateCacheRef.current = new Map(); }, [sessionId]);
+  const dockEntries = journal.dockList ?? entries;
+  const dockFacts = useMemo(() => journalDockFacts(dockEntries, dockLive, taskUpdateCacheRef.current), [dockEntries, dockLive]);
   const dirs = useMemo(() => (history?.cwd ? [history.cwd] : []), [history?.cwd]);
   return (
     <ChatSessionContext.Provider value={sessionId}>
@@ -118,14 +152,43 @@ export function TaskConversation({ sessionId, owner, visible, onRequest }: {
               <button type="button" onClick={() => void loadEarlier()}>{t.chat.retryNow}</button>
             </div>}
             <SessionAliveContext.Provider value={history.connected}>
-              <JournalTranscript sessionId={sessionId} items={entries} activity={turnActivityOf(tone)} foldTurns />
+              <JournalTranscript sessionId={sessionId} items={entries} activity={dockActivity} foldTurns={false} />
             </SessionAliveContext.Provider>
             <JumpToLatest atBottom={atBottom} running={running} unseenCount={unseenCount} onJump={jumpToLatest} />
           </>}
-        {ready && running && <RunningBar store={status} turnStartedAt={journalTurnStartedAt(entries)} override={null}
-          fallbackVerb={journalHasOutput(entries) ? t.chat.working : t.chat.requesting} activity={activity} />}
+        {ready && running && <RunningBar store={status} turnStartedAt={turnStartedAt ?? runningSinceRef.current}
+          override={compacting ? t.chat.compacting : null}
+          fallbackVerb={journalHasOutput(entries) ? t.chat.working : t.chat.requesting} activity={runningActivity} />}
+        {ready && backgroundOnly && (
+          <div className="chat-running is-background">
+            <div className="chat-running-line">
+              {!shellOnly && <SnakeSpinner />}
+              <span className="chat-running-verb">{shellOnly ? t.chat.backgroundShellOnlyRunning : t.chat.backgroundOnlyRunning}</span>
+            </div>
+          </div>
+        )}
+        <div className="chat-overlay-spacer" aria-hidden="true" />
       </div>
-      <TaskRequests sessionId={sessionId} owner={owner} journal={journal.list} dirs={dirs} onShown={onRequest} />
+      {/* 对话态走与主对话一致的底部浮层；记录态退回流内滚动，避免高度为 0 的浮层向上盖住面板标题栏。 */}
+      <div
+        ref={overlayRef}
+        className={visible ? ("task-requests-overlay" + (requestShown ? " is-active" : "")) : "task-requests-record"}
+      >
+        <TaskRequests sessionId={sessionId} owner={owner} journal={journal.list} dirs={dirs} onShown={handleRequest} />
+      </div>
+      <div className="chat-dock" hidden={!visible}>
+        <DockWork
+          sessionId={sessionId}
+          cwd={null}
+          ccSessionId={null}
+          facts={dockFacts}
+          history={history}
+          loading={!ready}
+          live={dockLive}
+          workers={null}
+          onOpenWorker={null}
+        />
+      </div>
     </ChatCwdContext.Provider>
     </ChatSessionContext.Provider>
   );

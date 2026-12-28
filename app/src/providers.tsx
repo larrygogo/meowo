@@ -233,6 +233,29 @@ export function tintStyle(id: string, enabled = true): { color?: string } {
   return enabled && tint ? { color: `var(${tint})` } : {};
 }
 
+/** 已知 Agent 展示名大小写兜底表：纯展示，传入后端描述时优先用后端下发名称。 */
+const PROVIDER_DISPLAY_LABELS: Record<string, string> = {
+  claude: "Claude",
+  codex: "Codex",
+  kimi: "Kimi",
+  antigravity: "Antigravity",
+  opencode: "OpenCode",
+  opencode2: "OpenCode",
+  pi: "Pi",
+  omp: "OMP",
+  kilo: "Kilo",
+  aider: "Aider",
+  copilot: "Copilot",
+  droid: "Droid",
+};
+
+/** 格式化 Agent 展示名：优先使用后端下发描述符名称，兜底走大小写表。 */
+export function providerDisplayName(provider: string, agents?: readonly { id: string; name: string }[] | null): string {
+  const fromAgents = agents?.find((a) => a.id === provider)?.name?.trim();
+  if (fromAgents) return fromAgents;
+  return PROVIDER_DISPLAY_LABELS[provider] ?? (provider ? provider[0].toUpperCase() + provider.slice(1) : provider);
+}
+
 /** 取 agent 的视觉资产；未知 id → 中性兜底（不回退成 claude 的图标）。 */
 export function agentAssets(id: string): AgentAssets {
   const known = ASSETS[id];
