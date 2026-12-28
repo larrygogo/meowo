@@ -228,8 +228,9 @@ export function useChatSend({ sessionId, history, running, turnRunningRef, turnR
   // Kimi 自己的「ctrl-s 立即插入」也是把排着的一次性全部插进去（包内 steer(promptIds)）。
   // 停止本会把排着的扣下（redteam-4 N6），这里用户要的正是接着发，停完立刻放行再全部领走；领取期间占住
   // queueBusy，免得自动续发抢先领走一条单发。新回合排在被停的回合后面发出，由后端发送队列保证先后。
-  const interruptAndRelease = useCallback(async () => {
-    if (interrupting || queueBusy) return;
+  const interruptAndReleaseRef = useRef<() => Promise<boolean>>(async () => false);
+  const interruptAndRelease = useCallback(async (): Promise<boolean> => {
+    if (interrupting || queueBusy) return false;
     const sid = sessionRef.current;
     setInterrupting(true);
     setQueueBusy(true);
@@ -238,26 +239,34 @@ export function useChatSend({ sessionId, history, running, turnRunningRef, turnR
     let dispatched = false;
     try {
       await cancelAcpTurn(sid);
-      if (sessionRef.current !== sid) return;
+      if (sessionRef.current !== sid) return false;
       if (hostDispatch) {
         await dispatchQueued(sid, null);
-        return;
+        return true;
       }
       await promptQueueRelease(sid);
-      if (sessionRef.current !== sid) return;
+      if (sessionRef.current !== sid) return false;
       const drafts = [];
       for (const item of await promptQueueClaimBatch(sid)) {
         claimed.push(item);
         drafts.push(item.draft);
       }
-      if (claimed.length === 0) return;
-      if (sessionRef.current !== sid) return;
+      if (claimed.length === 0) return true;
+      if (sessionRef.current !== sid) return false;
       handedOff = await send({
         prompt: drafts.map((draft) => draft.prompt.trim()).filter(Boolean).join("\n\n"),
         attachments: drafts.flatMap(queueAttachments),
       }, claimed[0].id, sid, () => { dispatched = true; });
+      return handedOff;
     } catch (error) {
-      if (sessionRef.current === sid) fail(error);
+      if (sessionRef.current === sid) {
+        // 失败仍留在这一次 onError 里并附重试动作：既不静默吞错、也不额外多报一次错误。
+        onErrorRef.current(formatBackendError(error, t.locale), {
+          label: t.chat.errorRetry,
+          run: () => { void interruptAndReleaseRef.current(); },
+        });
+      }
+      return false;
     } finally {
       // 停止键的「正在中断」在这里收：新回合紧接着开跑，「回合停下」那一下前端常常赶不上，靠 running
       // 变假来收会一直转圈、停止键点不动（2026-12-06 dev 实测）。
@@ -268,7 +277,8 @@ export function useChatSend({ sessionId, history, running, turnRunningRef, turnR
         await refreshQueue().catch(() => {});
       }
     }
-  }, [interrupting, queueBusy, hostDispatch, dispatchQueued, send, fail, refreshQueue, finishClaims]);
+  }, [interrupting, queueBusy, hostDispatch, dispatchQueued, send, refreshQueue, finishClaims, t.locale, t.chat.errorRetry]);
+  interruptAndReleaseRef.current = interruptAndRelease;
 
   /** 中断并发送（Ctrl+Enter）：这句先排到队尾，再中断并处理。返回 true 表示已交出去。 */
   const interruptAndSend = useCallback(async (draft: ChatDraft): Promise<boolean> => {

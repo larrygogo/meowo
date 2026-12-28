@@ -45,7 +45,7 @@ import { WINDOW_CLOSE_CANCELLED_EVENT } from "./chat/windowClose";
 import { isTerminalAppNavKey } from "./terminalKeys";
 import { Icon } from "../icons/Icon";
 import { icChevronUp } from "../icons/glyphs.chat";
-import { icChevronDown } from "../icons/glyphs";
+import { icChevronDown, icClose } from "../icons/glyphs";
 import { busyProps } from "../busyButton";
 
 /** 远程模式补查周期（ms）。手机端收不到 pty-output 事件,靠定时补查增量快照喂满屏幕识别
@@ -337,9 +337,11 @@ type ManagedTerminalProps = {
   /// 父层拿它打开终端搜索：终端视图里焦点不在 xterm 上（点过标题栏等）时，窗口级 Ctrl+F
   /// 也要在终端里找字（二期 #8：Ctrl+F 两种视图都是在当前内容里找字）。
   findRef?: MutableRefObject<(() => void) | null>;
+  /// 目录已删时封面「打开会话管理」按钮回调（不传就不显示该按钮）。
+  onOpenAdmin?: () => void;
 };
 
-export function ManagedTerminal({ sessionId, status, reviewPending = false, background = false, onBackgroundInput, visible = true, onUserSubmit, attentionMarkers = [], interactivePrompt = false, expectMenu = false, grammar, newlineInput = null, imagePasteInput = "\x16", onAttention, onScreen, rearmRef: externalRearmRef, gridRef: externalGridRef, resumeOptions, takeoverExtra, dirGone = false, cwd = null, onExternalViewers, findRef }: ManagedTerminalProps) {
+export function ManagedTerminal({ sessionId, status, reviewPending = false, background = false, onBackgroundInput, visible = true, onUserSubmit, attentionMarkers = [], interactivePrompt = false, expectMenu = false, grammar, newlineInput = null, imagePasteInput = "\x16", onAttention, onScreen, rearmRef: externalRearmRef, gridRef: externalGridRef, resumeOptions, takeoverExtra, dirGone = false, cwd = null, onExternalViewers, findRef, onOpenAdmin }: ManagedTerminalProps) {
   const t = useT();
   const hostRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
@@ -442,6 +444,11 @@ export function ManagedTerminal({ sessionId, status, reviewPending = false, back
   // proposed API,选区高亮已足够表达「当前命中在哪」)。
   const searchAddonRef = useRef<SearchAddon | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const searchOpenRef = useRef(false);
+  searchOpenRef.current = searchOpen;
+  const wasAtBottomRef = useRef(true);
+  const wasSearchOpenRef = useRef(false);
+  const lastVisibleSessionRef = useRef(sessionId);
   if (findRef) findRef.current = () => setSearchOpen(true);
   // 右键菜单（U0-11：复制/粘贴/全选/搜索）：生产构建的 WebView 默认菜单被
   // devtools-guard 整个封死，应用内必须补一份。canCopy/canPaste 在打开那一刻定格
@@ -451,13 +458,32 @@ export function ManagedTerminal({ sessionId, status, reviewPending = false, back
   const copySelectionRef = useRef<(() => void) | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchMiss, setSearchMiss] = useState(false);
+  const [searchCount, setSearchCount] = useState(0);
   // 回绕提示:addon-search 的 findNext/findPrevious 不回绕,到底/到顶落空与「根本没匹配」
   // 此前都是同一句「无匹配」,用户不知道是该回头还是真没有。落空时自动朝反方向找一次,
   // 找到了就明说「已回绕」;两头都落空才是真正的无匹配。
   const [searchWrapped, setSearchWrapped] = useState<"next" | "prev" | null>(null);
+  // 直接扫缓冲区计数：addon-search 仅在传 decorations 时才派发 onDidChangeResults，而部分 xterm
+  // 版本里 decorations 走 proposed API，不能为了计数去开它。
+  const countMatches = (query: string): number => {
+    const buf = terminalRef.current?.buffer?.active;
+    if (!buf || !query || typeof buf.getLine !== "function") return 0;
+    const needle = query.toLowerCase();
+    let count = 0;
+    const total = buf.length ?? 0;
+    for (let i = 0; i < total; i += 1) {
+      const text = buf.getLine(i)?.translateToString(true).toLowerCase() ?? "";
+      let from = 0;
+      while ((from = text.indexOf(needle, from)) >= 0) {
+        count += 1;
+        from += needle.length;
+      }
+    }
+    return count;
+  };
   const runSearch = (query: string, direction: "next" | "prev", incremental = false) => {
     const addon = searchAddonRef.current;
-    if (!addon || !query) { setSearchMiss(false); setSearchWrapped(null); return; }
+    if (!addon || !query) { setSearchMiss(false); setSearchWrapped(null); setSearchCount(0); return; }
     // incremental:逐字输入时在当前选区上扩展匹配,而不是每敲一个字往后跳一个命中。
     // 逐字期不回绕:输入中的落空大概率是「还没打完」,回绕跳动反而吓人。
     let found = direction === "next"
@@ -470,12 +496,14 @@ export function ManagedTerminal({ sessionId, status, reviewPending = false, back
     }
     setSearchMiss(!found);
     setSearchWrapped(wrapped);
+    setSearchCount(found ? countMatches(query) : 0);
   };
   const closeSearch = () => {
     setSearchOpen(false);
     setSearchQuery("");
     setSearchMiss(false);
     setSearchWrapped(null);
+    setSearchCount(0);
     // 清掉命中选区,焦点还给终端——搜索完下一步几乎总是回去打字。
     terminalRef.current?.clearSelection();
     terminalRef.current?.focus();
@@ -1685,9 +1713,26 @@ export function ManagedTerminal({ sessionId, status, reviewPending = false, back
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 标记与文法按值指纹入依赖，回调走 ref
   }, [attentionMarkerKey, grammarKey, interactivePrompt, expectMenu]);
 
+  // 在隐藏触发 DOM 改写前先记下是否贴底与搜索框状态，避免 display:none 把 viewportY 清零。
+  useLayoutEffect(() => {
+    if (!visible) return;
+    return () => {
+      const buf = terminalRef.current?.buffer?.active;
+      if (buf && typeof buf.viewportY === "number" && typeof buf.baseY === "number") {
+        wasAtBottomRef.current = buf.viewportY >= buf.baseY;
+      }
+      wasSearchOpenRef.current = searchOpenRef.current;
+    };
+  }, [visible, sessionId]);
+
   // 隐藏期间容器尺寸为 0，xterm 会按 0 列算布局。切回来立刻 fit 一次并聚焦——
   // ResizeObserver 虽然也会触发，但带 80ms 防抖，中间会闪一帧错位的画面。
   useEffect(() => {
+    if (lastVisibleSessionRef.current !== sessionId) {
+      lastVisibleSessionRef.current = sessionId;
+      wasAtBottomRef.current = true;
+      wasSearchOpenRef.current = false;
+    }
     if (!visible) return;
     const terminal = terminalRef.current;
     const fit = fitRef.current;
@@ -1709,9 +1754,8 @@ export function ManagedTerminal({ sessionId, status, reviewPending = false, back
           });
         }
       }
-      // 显式滚底：终端是实时视图，切回就该看最新。以前靠「切回必发 resize→TUI 整屏
-      // 重绘」的副作用顺带回底，resize 同值短路后副作用消失，上翻的视口会停在原地。
-      terminal.scrollToBottom();
+      // 仅在隐藏前原本贴底时滚底：上翻读历史切去对话再切回，不强行拉回底部。
+      if (wasAtBottomRef.current) terminal.scrollToBottom();
       // 强制本地重画一遍（实拍反馈：切回终端页后底部的输入框边框与状态行缺一截，
       // 只剩半个字符，拖一下窗口就好）。上面那发 resize 指望的是「TUI 收到 SIGWINCH
       // 整屏重绘」，但**尺寸没变时后端 last_size 同值短路、根本不发信号**，注释里
@@ -1720,7 +1764,11 @@ export function ManagedTerminal({ sessionId, status, reviewPending = false, back
       // 而屏幕上是残帧——清图集 + refresh 正是对着这一种。
       try { webglRef.current?.clearTextureAtlas(); } catch { /* 上下文已丢失，下一句照旧 */ }
       terminal.refresh(0, Math.max(0, terminal.rows - 1));
-      terminal.focus();
+      if (wasSearchOpenRef.current && searchOpenRef.current) {
+        hostRef.current?.closest(".managed-terminal")?.querySelector<HTMLInputElement>(".term-search-input")?.focus();
+      } else {
+        terminal.focus();
+      }
     });
     return () => cancelAnimationFrame(raf);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在显隐或换会话时重画，终端实例走 ref
@@ -1745,6 +1793,16 @@ export function ManagedTerminal({ sessionId, status, reviewPending = false, back
   }, [visible, active, exitCode, sessionId]);
 
   const initializing = !snapshotReady || ((active || sessionId < 0) && !initialized);
+  const [initElapsed, setInitElapsed] = useState(0);
+  useEffect(() => {
+    if (!initializing) { setInitElapsed(0); return; }
+    const startedAt = Date.now();
+    setInitElapsed(0);
+    const timer = window.setInterval(() => {
+      setInitElapsed(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [initializing, sessionId]);
 
   const start = async () => {
     const terminal = terminalRef.current;
@@ -1849,6 +1907,9 @@ export function ManagedTerminal({ sessionId, status, reviewPending = false, back
           {searchMiss && searchQuery.length > 0 && (
             <span className="term-search-miss" role="status">{t.chat.termSearchNoMatch}</span>
           )}
+          {!searchMiss && searchQuery.length > 0 && searchCount > 0 && (
+            <span className="term-search-count" role="status">{searchCount}</span>
+          )}
           {!searchMiss && searchWrapped && searchQuery.length > 0 && (
             <span className="term-search-miss" role="status">{t.chat.termSearchWrapped(searchWrapped)}</span>
           )}
@@ -1858,7 +1919,9 @@ export function ManagedTerminal({ sessionId, status, reviewPending = false, back
           <button type="button" className="term-search-btn" aria-label={t.chat.termSearchNext} data-tip={t.chat.termSearchNext} onClick={() => runSearch(searchQuery, "next")}>
             <Icon glyph={icChevronDown} size={12} />
           </button>
-          <button type="button" className="term-search-btn is-close" aria-label={t.chat.close} onClick={closeSearch}>×</button>
+          <button type="button" className="term-search-btn is-close" aria-label={t.chat.close} onClick={closeSearch}>
+            <Icon glyph={icClose} size={12} />
+          </button>
         </div>
       )}
       {termMenu && (
@@ -1903,7 +1966,12 @@ export function ManagedTerminal({ sessionId, status, reviewPending = false, back
       {initializing && (
         <div className="managed-terminal-cover is-initializing" role="status">
           <i className="managed-terminal-spinner" />
-          <div>{t.chat.terminalInitializing}</div>
+          <div>{initElapsed >= 5 ? t.chat.terminalWaitingReady(initElapsed) : t.chat.terminalInitializing}</div>
+          {initElapsed >= 5 && sessionId > 0 && (
+            <button type="button" {...busyProps(stopping, stopFromBanner)}>
+              {stopping ? t.chat.terminalStopping : t.chat.endSession}
+            </button>
+          )}
         </div>
       )}
       {!initializing && !active && (
@@ -1928,7 +1996,20 @@ export function ManagedTerminal({ sessionId, status, reviewPending = false, back
                 {starting ? t.chat.terminalStarting : t.chat.terminalBackgroundRetry}
               </button>
             )
-            : !dirGone && (
+            : dirGone ? (cwd || onOpenAdmin) && (
+              <div className="managed-terminal-cover-actions">
+                {cwd && (
+                  <button type="button" onClick={() => void navigator.clipboard?.writeText(cwd).catch(() => {})}>
+                    {t.chat.diffCopyPath}
+                  </button>
+                )}
+                {onOpenAdmin && (
+                  <button type="button" onClick={onOpenAdmin}>
+                    {t.settings.archivedOpenAdmin}
+                  </button>
+                )}
+              </div>
+            ) : (
               /* 权限改选（ChatWindow 构造）与动作按钮并排成一行：各自居中堆叠时两个
                  宽度互不相干的方块上下错落，读起来像散落的控件而不是一组操作。 */
               <div className="managed-terminal-cover-actions">
@@ -1963,7 +2044,7 @@ export function ManagedTerminal({ sessionId, status, reviewPending = false, back
         // 界面表达。固定在右下角、pointer-events:none,不挡画面不占交互。
         <div className="managed-terminal-link-hint">{linkHint}</div>
       )}
-      {active && stalled && !stalledDismissed && !error && (
+      {active && stalled && !stalledDismissed && (
         // 输出流停滞(ConPTY 管道疑似内核僵死,判据见 terminalStreamStalled):用户态无法
         // 自愈。「结束并恢复」把文案里的两步合一(此前只有「结束会话」,重启入口在退出
         // 封面上,用户得自己找);误报也要能手动收掉(×),不是只能干等新字节。新字节
@@ -1979,7 +2060,7 @@ export function ManagedTerminal({ sessionId, status, reviewPending = false, back
           <button type="button" aria-label={t.chat.close} onClick={() => setStalledDismissed(true)}>×</button>
         </div>
       )}
-      {active && initTimedOut && !stalled && !error && (
+      {active && initTimedOut && !stalled && (
         // 初始化 25s 仍无可见输出:撤遮罩后的黑屏必须有解释与出口,不能让用户对着
         // 一片黑猜。真画面到达自动收(markPainted),也可手动收。「结束并恢复」与假死
         // 横幅对齐(黑屏再等下去多半也是僵死,一步到位少一次往返);临时负 id 会话

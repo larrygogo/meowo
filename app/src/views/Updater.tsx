@@ -52,15 +52,16 @@ export function Updater() {
   // useEscClose 拿到的是挂载时的闭包，要读最新值只能过 ref。
   const installingRef = useRef(false);
   installingRef.current = installing;
-  const confirmRestart = async (): Promise<boolean> => {
+  const confirmRestart = async (): Promise<number | null> => {
     const running = await sessionsInterruptedByRestart();
-    if (running === 0) return true;
+    if (running === 0) return 0;
     // 保留 danger：重启会当场杀掉这些运行中的会话。主按钮说后果（S-14）。
-    return appConfirm(t.updater.restartConfirm(running), {
+    const ok = await appConfirm(t.updater.restartConfirm(running), {
       title: t.updater.restart,
       danger: true,
       confirmLabel: t.updater.restart,
     });
+    return ok ? running : null;
   };
   const runInstall = async () => {
     setInstalling(true);
@@ -74,7 +75,7 @@ export function Updater() {
     if (installing) return;
     setInstalling(true);
     try {
-      if (await confirmRestart()) await install();
+      if ((await confirmRestart()) !== null) await install();
     } finally {
       setInstalling(false);
     }
@@ -85,11 +86,26 @@ export function Updater() {
   // 下载那几分钟里走开也不会被一个确认框卡住。下载中途取消、失败都撤掉这个意图。
   const [autoInstall, setAutoInstall] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  // 记录下载前用户已经确认过的运行中会话数；下载完成后若会话增多，再确认一次以免静默中断新任务。
+  const confirmedRunningRef = useRef(0);
+  const cancellingRef = useRef(false);
+  useEffect(() => {
+    if (status !== "downloading") cancellingRef.current = false;
+  }, [status]);
+  const handleCancelDownload = () => {
+    if (cancellingRef.current) return;
+    cancellingRef.current = true;
+    void cancelDownload().finally(() => {
+      cancellingRef.current = false;
+    });
+  };
   const updateNow = async () => {
     if (confirming) return;
     setConfirming(true);
     try {
-      if (!(await confirmRestart())) return;
+      const confirmed = await confirmRestart();
+      if (confirmed === null) return;
+      confirmedRunningRef.current = confirmed;
     } finally {
       setConfirming(false);
     }
@@ -100,7 +116,21 @@ export function Updater() {
     if (!autoInstall) return;
     if (status === "ready") {
       setAutoInstall(false);
-      void runInstall();
+      let alive = true;
+      void (async () => {
+        const running = await sessionsInterruptedByRestart();
+        if (!alive) return;
+        if (running > confirmedRunningRef.current) {
+          const ok = await appConfirm(t.updater.restartConfirm(running), {
+            title: t.updater.restart,
+            danger: true,
+            confirmLabel: t.updater.restart,
+          });
+          if (!alive || !ok) return;
+        }
+        await runInstall();
+      })();
+      return () => { alive = false; };
     } else if (status !== "downloading") {
       setAutoInstall(false);
     }
@@ -151,7 +181,12 @@ export function Updater() {
             dev: 切换有更新预览
           </button>
         )}
-        <button className="winclose" data-tip={t.settings.close} aria-label={t.settings.close} onClick={close}>
+        <button
+          className="winclose"
+          data-tip={t.settings.close}
+          aria-label={t.settings.close}
+          {...busyProps(installing, () => { if (!installingRef.current) close(); })}
+        >
           <Icon glyph={icClose} size={14} />
         </button>
       </div>
@@ -192,6 +227,9 @@ export function Updater() {
             ) : (
               <button className="sbtn" onClick={() => void recheck()}>{t.updater.retry}</button>
             )}
+            <button className="up-changelog" onClick={() => void openUrl("https://github.com/larrygogo/meowo/releases").catch(() => {})}>
+              {t.updater.fullChangelog}
+            </button>
           </>
         )}
 
@@ -233,7 +271,7 @@ export function Updater() {
                 {/* 下载可取消（S-13）：取消后回到「发现新版本」，可重新下载。
                     按钮排在最后，和「下载更新」同一个位置（三态按钮不跳）。正因为同位，双击「下载更新」的
                     第二下会落在它上面：连击的后几下（detail > 1）不算取消，免得刚开始下就被自己取消掉。 */}
-                <button className="sbtn" onClick={(event) => { if (event.detail > 1) return; void cancelDownload(); }}>{t.updater.cancelDownload}</button>
+                <button className="sbtn" onClick={(event) => { if (event.detail > 1) return; handleCancelDownload(); }}>{t.updater.cancelDownload}</button>
               </div>
             ) : (
               <>

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { startManagedTerminal } from "../../api";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
@@ -21,6 +21,7 @@ export function RemoteCliView({ sessionId, live, continueInChat, resumeOptions, 
   backgroundNote?: string | null;
 }) {
   const t = useT();
+  const containerRef = useRef<HTMLElement>(null);
   const [resuming, setResuming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const resume = async () => {
@@ -28,8 +29,13 @@ export function RemoteCliView({ sessionId, live, continueInChat, resumeOptions, 
     setResuming(true);
     setError(null);
     try {
-      // 手机上没有真实的终端尺寸，按常见的 100×30 起；电脑上打开时终端会按窗口重排。
-      await startManagedTerminal(sessionId, 100, 30, resumeOptions);
+      // 按当前容器宽高估算初始列行数（手机无 xterm）；电脑端打开时终端会按窗口重排。
+      const rect = containerRef.current?.getBoundingClientRect();
+      const width = rect?.width || window.innerWidth || 390;
+      const height = rect?.height || window.innerHeight || 720;
+      const cols = Math.max(40, Math.min(120, Math.floor((width - 24) / 7.2)));
+      const rows = Math.max(12, Math.min(40, Math.floor((height - 140) / 17)));
+      await startManagedTerminal(sessionId, cols, rows, resumeOptions);
     } catch (e) {
       setError(formatBackendError(e, t.locale));
     } finally {
@@ -37,7 +43,7 @@ export function RemoteCliView({ sessionId, live, continueInChat, resumeOptions, 
     }
   };
   return (
-    <section className="chat-remote-cli" data-testid="remote-cli-view">
+    <section ref={containerRef} className="chat-remote-cli" data-testid="remote-cli-view">
       {/* 按会话换一套：画面、回看区、草稿都是这条会话自己的，切会话不串。 */}
       {live && backgroundNote && (
         <div className="chat-terminal-status" role="status">

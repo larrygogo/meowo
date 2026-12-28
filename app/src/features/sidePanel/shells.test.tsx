@@ -85,13 +85,13 @@ describe("桌面侧栏与手机面板共用一个会话模型", () => {
     const onTabChange = vi.fn();
     const model = testPanelModel({ cwd: "C:/repo", summary, repos });
     const { rerender } = render(<RemotePanel model={model} width={420} collapsed={false} maximized onCollapse={() => {}} onToggleMaximize={() => {}} activeTab="changes" onTabChange={onTabChange} />);
-    expect(document.querySelector(".chat-diff-title")?.textContent).toBe("更改");
+    expect(screen.getByRole("tab", { name: "更改", selected: true })).toBeTruthy();
     expect(screen.queryByTestId("files")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "文件" }));
+    fireEvent.click(screen.getByRole("tab", { name: "文件" }));
     expect(onTabChange).toHaveBeenLastCalledWith("files");
     rerender(<RemotePanel model={model} width={420} collapsed={false} maximized onCollapse={() => {}} onToggleMaximize={() => {}} activeTab="files" onTabChange={onTabChange} />);
     expect(screen.getByTestId("files")).toBeTruthy();
-    expect(document.querySelector(".chat-diff-title")?.textContent).toBe("文件");
+    expect(screen.getByRole("tab", { name: "文件", selected: true })).toBeTruthy();
   });
 
   it("对话里的链接菜单开着时 Esc 不会顺带关闭面板", () => {

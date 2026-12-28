@@ -6,6 +6,7 @@ import type { GitDiffSummaryDto, RepoChangesDto } from "../../api";
 import type { ReviewComment } from "./diffComments";
 import { ChangesView, FilesView, PathMentionContext } from "./GitDiffView";
 import { LegacyRemotePanel as GitDiffView } from "../../features/sidePanel/testing";
+import type { RemotePanelTab } from "../../features/sidePanel/RemotePanel";
 import { markRemoteUi } from "../../remoteMode";
 import type { WorkspaceFileClient } from "../../features/workspace/fileClient";
 
@@ -164,8 +165,8 @@ describe("GitDiffView 远程头行", () => {
     // 只看头行：下面「源代码管理」里有同名的「更改」分组标题。
     const head = within(document.querySelector(".chat-diff-head") as HTMLElement);
     expect(head.queryByRole("button", { name: "收起面板" })).toBeNull();
-    expect(head.queryByRole("button", { name: "更改" })).toBeNull();
-    expect(document.querySelector(".chat-diff-title")?.textContent).toBe("更改");
+    expect(head.getByRole("tab", { name: "更改", selected: true })).toBeTruthy();
+    expect(head.getByRole("tab", { name: "文件", selected: false })).toBeTruthy();
     fireEvent.click(head.getByRole("button", { name: "返回" }));
     expect(onCollapse).toHaveBeenCalled();
   });
@@ -174,18 +175,18 @@ describe("GitDiffView 远程头行", () => {
     markRemoteUi();
     vi.mocked(invoke).mockResolvedValue([]);
     function Controlled() {
-      const [tab, setTab] = useState<"changes" | "files" | "item">("changes");
+      const [tab, setTab] = useState<RemotePanelTab>("changes");
       return <GitDiffView cwd="C:/repo" summary={summary} width={420} collapsed={false} maximized
         onCollapse={() => {}} onToggleMaximize={() => {}} comments={[]} onAddComment={() => {}} onRemoveComment={() => {}}
         touchedPaths={[]} activeTab={tab} onTabChange={setTab} />;
     }
     render(<Controlled />);
-    expect(document.querySelector(".chat-diff-title")?.textContent).toBe("更改");
-    fireEvent.click(screen.getByRole("button", { name: "文件" }));
-    expect(document.querySelector(".chat-diff-title")?.textContent).toBe("文件");
+    expect(screen.getByRole("tab", { name: "更改", selected: true })).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "文件" }));
+    expect(screen.getByRole("tab", { name: "文件", selected: true })).toBeTruthy();
     expect(await screen.findByPlaceholderText("搜索文件名或内容…")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "更改" }));
-    expect(document.querySelector(".chat-diff-title")?.textContent).toBe("更改");
+    fireEvent.click(screen.getByRole("tab", { name: "更改" }));
+    expect(screen.getByRole("tab", { name: "更改", selected: true })).toBeTruthy();
   });
 
   it("手机在非 Git 会话中直接读取并显示当前文件", async () => {

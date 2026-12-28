@@ -460,14 +460,26 @@ export function useSendPipeline({
       }
       if (enqueuing.current.has(sid)) return;
       enqueuing.current.add(sid);
+      let cleared = false;
       try {
         if (!await leaveSubagentViewBeforeWrite()) return;
+        // 乐观清空并防连击重复入队；入队失败或中途切会话时再回填草稿（不覆盖期间新打的字）。
+        clearSubmittedDraft();
+        cleared = true;
         const queued = await promptQueueEnqueue(sid, { prompt, attachments });
         if (!isCurrentOperation()) return;
         upsertPromptQueue(queued);
-        clearSubmittedDraft();
         await refreshPromptQueue();
       } catch (error) {
+        if (cleared && activeSessionRef.current === sid) {
+          setPrompt((cur) => (cur.trim() ? `${prompt}\n\n${cur}` : prompt));
+          if (attachments.length > 0) {
+            setAttachments((cur) => {
+              const seen = new Set(cur.map((entry) => entry.path));
+              return [...attachments.filter((entry) => !seen.has(entry.path)), ...cur];
+            });
+          }
+        }
         if (isCurrentOperation()) setSendError(formatBackendError(error, t.locale));
       } finally {
         enqueuing.current.delete(sid);

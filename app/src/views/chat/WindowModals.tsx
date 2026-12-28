@@ -112,7 +112,13 @@ export function QuickSwitcher({ activeId, commands, onPick, onCommand, onClose }
   }, [commands, query]);
   const pick = (id: number) => {
     onClose();
-    if (id !== activeId) onPick(id);
+    if (id !== activeId) {
+      onPick(id);
+      // AppModal 卸载时会先归还焦点给原触发元素，延后一拍再通知主窗把焦点交给新会话输入框。
+      window.setTimeout(() => {
+        window.dispatchEvent(new CustomEvent("meowo-focus-composer", { detail: { sessionId: id } }));
+      }, 0);
+    }
   };
   // 执行命令与会话跳转同一条收尾路径：先关弹层（AppModal 卸载时把焦点归还给
   // 打开前的元素，通常是 composer），再执行——命令触发的视图切换不抢这拍焦点。

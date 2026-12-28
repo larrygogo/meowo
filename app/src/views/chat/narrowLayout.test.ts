@@ -12,7 +12,7 @@ describe("右侧面板页签：放不下名字时只留图标", () => {
   it("收起后名字仍在无障碍名与悬停提示里", () => {
     const src = read("./SidePanel.tsx");
     expect(src).toContain("aria-label={name}");
-    expect(src).toContain("data-tip={compact ? name : undefined}");
+    expect(src).toContain("data-tip={compact ? name : tab.type === \"browser\" ? tab.url : name}");
     const css = read("../../styles.css");
     expect(css).toContain(".side-panel-tabs.is-compact .side-panel-tab-name { display: none; }");
   });

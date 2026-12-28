@@ -249,6 +249,9 @@ function SidebarEmptyNext({ newSessionActive, t }: { newSessionActive: boolean; 
   if (noCli && !remoteUi()) {
     return <button type="button" className="chat-sidebar-retry" onClick={() => openSettingsAt("account")}>{t.newSession.goInstall}</button>;
   }
+  if (noCli && remoteUi()) {
+    return <p className="chat-sidebar-empty-hint">{t.newSession.installOnHost}</p>;
+  }
   if (newSessionActive || noCli) return null;
   return (
     <button
@@ -259,7 +262,7 @@ function SidebarEmptyNext({ newSessionActive, t }: { newSessionActive: boolean; 
   );
 }
 
-function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSessionActive, approvalAwaitingIds, visibleOrderRef, attentionIdsRef, searchInputRef, width, remoteSettings = false, statusBar, onSelect, onSelectItem, onPrefetch, onCollapse, onOpenAdmin, onOpenSettings }: {
+function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSessionActive, approvalAwaitingIds, visibleOrderRef, attentionIdsRef, searchInputRef, width, remoteSettings = false, statusBar, onSelect, onSearchSelect, onSelectItem, onPrefetch, onCollapse, onOpenAdmin, onOpenSettings }: {
   statusBar?: React.ReactNode;
   activeId: number;
   /** 主区正开着未开始草稿时的高亮 id。 */
@@ -286,6 +289,8 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
    *  宽屏走停靠侧栏、不进列表页，主题和保持唤醒找不到入口（调研 m7）。 */
   remoteSettings?: boolean;
   onSelect: (id: number) => void;
+  /** 搜索框按 Enter 选中会话后回调（供外壳移焦到输入框）。 */
+  onSearchSelect?: (id: number) => void;
   /** 选中未开始的草稿：直接带着草稿正文和截图打开新建页，按发送即原地开聊。 */
   onSelectItem?: (itemId: number) => void;
   /** 预取首屏（父层 historyCache）：手指按下、鼠标悬停片刻即触发，点进去时多半已有快照。 */
@@ -303,6 +308,7 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
   useEffect(() => () => window.clearTimeout(prefetchTimerRef.current), []);
   // null = 首次加载尚未完成：与「真空」区分，避免首帧误闪「暂无会话」。
   const [sessions, setSessions] = useState<LiveSession[] | null>(null);
+  const [foldedItemGroups, setFoldedItemGroups] = useState<Set<string>>(() => new Set());
   // 子会话归属由一次侧栏层级索引补齐。不要逐行读取 delegation_get，避免长列表把
   // IPC 放大成 N+1。旧后端没有该命令时回退为空索引，所有会话仍保留为可进入的普通行。
   const [delegationLinks, setDelegationLinks] = useState<DelegationSessionLink[]>([]);
@@ -884,6 +890,7 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
     if (!mountedRef.current) return;
     setActionError(null);
     const ids = list.map((item) => item.session.id);
+    const focusNext = ids.includes(activeId) ? null : pickNextAfterArchive(visibleIds(), ids, ids[0]);
     setSessions((prev) => prev?.filter((s) => !ids.includes(s.session.id)) ?? prev);
     void archiveSessions({
       ids,
@@ -892,6 +899,7 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
       onFailure: () => void loadRef.current("refresh"),
       errorMessage: (reason) => formatBackendError(reason, t.locale),
     });
+    if (!ids.includes(activeId)) focusRow(focusNext);
   };
   const toggleArchived = async (item: LiveSession) => {
     const target = !item.archived;
@@ -984,15 +992,23 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
       byParent.set(link.parentId, list);
       childParent.set(link.sessionId, link.parentId);
     }
-    // delegatedChild 永远不回到普通顶层。父会话未出现在当前搜索/分页页时，暂不
-    // 渲染这条子项，任务栏仍可进入它。这样翻页或只命中 child 的搜索不会把它伪装成
-    // 独立会话。orphanChild 不会写入 childParent，仍保留普通入口。
+    // 非搜索态 delegatedChild 不回到普通顶层（父会话未加载时暂不提升，避免翻页伪装成独立会话）。
+    // 搜索态若父会话不在当前命中里，保留子会话命中并挂父会话/项目次级标签，避免搜到内容却消失。
+    const searching = !!search.trim();
+    const presentIds = new Set((orderedAll ?? []).map((item) => item.session.id));
+    const detachedParents = new Map<number, string>();
     const topLevel = (orderedAll ?? []).filter((item) => {
       const parent = childParent.get(item.session.id);
-      return parent == null;
+      if (parent == null) return true;
+      if (searching && !presentIds.has(parent)) {
+        const label = sessionMap.get(parent)?.task_title || item.project_name || "";
+        detachedParents.set(item.session.id, label);
+        return true;
+      }
+      return false;
     });
-    return { byParent, childParent, topLevel };
-  }, [orderedAll, delegationLinks]);
+    return { byParent, childParent, topLevel, detachedParents };
+  }, [orderedAll, delegationLinks, search, sessionMap]);
   const ordered = useMemo(() => {
     if (!nestedChildren?.size || search.trim()) return hierarchy.topLevel;
     const loaded = new Set(hierarchy.topLevel.map(row => row.session.id));
@@ -1036,10 +1052,14 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
     }
     return rows;
   }, [hierarchy.byParent, sessions, delegationLinks, activeId, approvalAwaitingIds, archivedView]);
-  const visibleDeepHits = useMemo(
-    () => deepHits?.filter((hit) => !hierarchy.childParent.has(hit.sessionId)) ?? null,
-    [deepHits, hierarchy.childParent],
-  );
+  const visibleDeepHits = useMemo(() => {
+    if (!deepHits) return null;
+    const hitIds = new Set(deepHits.map((hit) => hit.sessionId));
+    return deepHits.filter((hit) => {
+      const parent = hierarchy.childParent.get(hit.sessionId);
+      return parent == null || !hitIds.has(parent);
+    });
+  }, [deepHits, hierarchy.childParent]);
   // 「继续」：与对话页门卡同一个接管（结束外部进程、在 Meowo 的终端里恢复），同一个确认框。
   // 成功后后端把它当托管会话，下一次刷新它就回到正常列表、恢复提醒；随即打开它。
   const [continuingId, setContinuingId] = useState<number | null>(null);
@@ -1571,22 +1591,44 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
           {/* 副行只在不按工作区分组时出现（对照 Kimi：平铺列表才在标题下写工作区名）。 */}
           {/* PR / CI 与改动数跟在工作区名（或 worktree 标）后面；分组视图没有副行时跟在标题行末尾（见上）。 */}
           {/* 摘要位自己订阅结果（SidebarGitBadgeSlot），回来时不重渲染整张列表。 */}
-          {(dir && groupMode !== "dir" ? (
-            <span className="chat-sidebar-metaline">
-              {statusInMeta && <>{statusWord}<span className="chat-sidebar-meta chat-sidebar-status-sep" aria-hidden="true">·</span></>}
-              <span className="chat-sidebar-meta" data-tip={item.cwd ?? undefined}>{dir}</span>
-              {badgeCwd && <SidebarGitBadgeSlot store={gitBadges} cwd={badgeCwd} />}
-              {goneTag}
-            </span>
-          ) : groupMode === "dir" && worktreeNameOf(item) ? (
-            /* 包 5：按工作区分组时 worktree 会话归在原项目的组里，组内标出它开在哪个 worktree。 */
-            <span className="chat-sidebar-metaline">
-              {statusInMeta && <>{statusWord}<span className="chat-sidebar-meta chat-sidebar-status-sep" aria-hidden="true">·</span></>}
-              <span className="chat-sidebar-wt" data-testid="sidebar-worktree-tag" data-tip={t.wtnew.tagTip(worktreeNameOf(item)!)}>{worktreeNameOf(item)}</span>
-              {badgeCwd && <SidebarGitBadgeSlot store={gitBadges} cwd={badgeCwd} />}
-              {goneTag}
-            </span>
-          ) : goneTag && <span className="chat-sidebar-metaline">{statusInMeta && <>{statusWord}<span className="chat-sidebar-meta chat-sidebar-status-sep" aria-hidden="true">·</span></>}{goneTag}</span>)}
+          {(() => {
+            const parentTag = hierarchy.detachedParents.get(item.session.id);
+            const detachedChip = parentTag
+              ? <span className="chat-sidebar-meta" data-testid="sidebar-detached-parent">{parentTag}</span>
+              : null;
+            if (dir && groupMode !== "dir") {
+              return (
+                <span className="chat-sidebar-metaline">
+                  {statusInMeta && <>{statusWord}<span className="chat-sidebar-meta chat-sidebar-status-sep" aria-hidden="true">·</span></>}
+                  <span className="chat-sidebar-meta" data-tip={item.cwd ?? undefined}>{dir}</span>
+                  {detachedChip}
+                  {badgeCwd && <SidebarGitBadgeSlot store={gitBadges} cwd={badgeCwd} />}
+                  {goneTag}
+                </span>
+              );
+            }
+            if (groupMode === "dir" && worktreeNameOf(item)) {
+              return (
+                <span className="chat-sidebar-metaline">
+                  {statusInMeta && <>{statusWord}<span className="chat-sidebar-meta chat-sidebar-status-sep" aria-hidden="true">·</span></>}
+                  <span className="chat-sidebar-wt" data-testid="sidebar-worktree-tag" data-tip={t.wtnew.tagTip(worktreeNameOf(item)!)}>{worktreeNameOf(item)}</span>
+                  {detachedChip}
+                  {badgeCwd && <SidebarGitBadgeSlot store={gitBadges} cwd={badgeCwd} />}
+                  {goneTag}
+                </span>
+              );
+            }
+            if (goneTag || detachedChip) {
+              return (
+                <span className="chat-sidebar-metaline">
+                  {statusInMeta && <>{statusWord}<span className="chat-sidebar-meta chat-sidebar-status-sep" aria-hidden="true">·</span></>}
+                  {detachedChip}
+                  {goneTag}
+                </span>
+              );
+            }
+            return null;
+          })()}
         </span>
         {/* 右侧：时间（对照 Kimi 的紧凑「3d」），等待中换成「已等待 X」警示色；悬停时让位给「⋯」。
             旧库/合成数据可能缺 last_event_at：NaN 会让 Intl 直接抛错炸掉整棵侧栏，缺失时不显示。 */}
@@ -1756,7 +1798,14 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
             } else if (e.key === "Enter" && search.trim() && first && ready) {
               e.preventDefault();
               const id = Number(first.dataset.sessionId);
-              if (Number.isFinite(id)) onSelect(id);
+              if (Number.isFinite(id)) {
+                e.currentTarget.blur();
+                onSearchSelect?.(id);
+                onSelect(id);
+                window.setTimeout(() => {
+                  window.dispatchEvent(new CustomEvent("meowo-focus-composer", { detail: { sessionId: id } }));
+                }, 0);
+              }
             }
           }}
         />
@@ -1939,13 +1988,15 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
                     >
                       <Icon glyph={sectionFolded ? icChevronsUpDown : icChevronsDownUp} size={remoteUi() ? 20 : 14} />
                     </button>}
-                    <SidebarFilterMenu
-                      sortMode={sortMode}
-                      sortLabels={{ manual: t.chat.sortManual, recent: t.chat.sortRecent }}
-                      onSort={changeSortMode}
-                      onAdmin={onOpenAdmin}
-                      t={t}
-                    />
+                    {index === 0 && (
+                      <SidebarFilterMenu
+                        sortMode={sortMode}
+                        sortLabels={{ manual: t.chat.sortManual, recent: t.chat.sortRecent }}
+                        onSort={changeSortMode}
+                        onAdmin={onOpenAdmin}
+                        t={t}
+                      />
+                    )}
                   </div>
                 )}
                 {!sectionHidden && (
@@ -2017,27 +2068,35 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
           if (orphanEntries.length === 0) return null;
           return orphanEntries.map(([wsKey, list]) => {
             const wsCwd = list[0]?.workspaceCwd ?? "";
+            const itemFolded = foldedItemGroups.has(wsKey);
             return (
               <div key={`item-only-${wsKey}`} className="chat-sidebar-group">
                 <WorkspaceHeader
                   cwd={wsCwd}
                   count={list.length}
-                  folded={false}
-                  onToggle={() => {}}
-                  leading={<Icon glyph={workspaceOf(wsCwd) ? icFoldersOpen : icFolderOpen} size={16} className="chat-workspace-folder" />}
+                  folded={itemFolded}
+                  onToggle={() => setFoldedItemGroups((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(wsKey)) next.delete(wsKey);
+                    else next.add(wsKey);
+                    return next;
+                  })}
+                  leading={<Icon glyph={workspaceOf(wsCwd) ? (itemFolded ? icFolders : icFoldersOpen) : (itemFolded ? icFolder : icFolderOpen)} size={16} className="chat-workspace-folder" />}
                 />
-                <div className="chat-sidebar-group-card">
-                  <SidebarWorkspaceItems
-                    items={list}
-                    archivedView={archivedView}
-                    activeItemId={activeItemId}
-                    activeSessionId={activeId}
-                    sessionMap={sessionMap}
-                    approvalAwaitingIds={approvalAwaitingIds}
-                    onSelectItem={onSelectItem}
-                    onSelectSession={onSelect}
-                  />
-                </div>
+                {!itemFolded && (
+                  <div className="chat-sidebar-group-card">
+                    <SidebarWorkspaceItems
+                      items={list}
+                      archivedView={archivedView}
+                      activeItemId={activeItemId}
+                      activeSessionId={activeId}
+                      sessionMap={sessionMap}
+                      approvalAwaitingIds={approvalAwaitingIds}
+                      onSelectItem={onSelectItem}
+                      onSelectSession={onSelect}
+                    />
+                  </div>
+                )}
               </div>
             );
           });
@@ -2061,7 +2120,10 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
               ? <div className="chat-sidebar-empty">{t.chat.searchTranscriptsEmpty}</div>
               : <>
                   <div className="chat-sidebar-deep-head">{t.chat.searchTranscriptsHits}</div>
-                  {visibleDeepHits.map((hit) => (
+                  {visibleDeepHits.map((hit) => {
+                    const parentId = hierarchy.childParent.get(hit.sessionId);
+                    const parentTitle = parentId != null ? sessionMap.get(parentId)?.task_title : null;
+                    return (
                     <button
                       type="button"
                       key={hit.sessionId}
@@ -2070,11 +2132,12 @@ function ChatSidebarImpl({ activeId, activeItemId = null, itemsState, newSession
                     >
                       <span className="chat-sidebar-deep-title">
                         <span className="chat-sidebar-name-text">{hit.title || t.sticker.waitingFirstInput}</span>
-                        <span className="chat-sidebar-meta">{hit.projectName}</span>
+                        <span className="chat-sidebar-meta">{parentTitle ? `${parentTitle} · ${hit.projectName}` : hit.projectName}</span>
                       </span>
                       <span className="chat-sidebar-deep-excerpt">{hit.excerpt}</span>
                     </button>
-                  ))}
+                    );
+                  })}
                 </>)}
           </div>
         )}

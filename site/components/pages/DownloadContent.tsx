@@ -1,112 +1,111 @@
-import { RELEASE_LATEST, RELEASES } from "@/lib/site";
-import { getLatestRelease, formatSize, type Asset } from "@/lib/release";
-import { AppleIcon, WindowsIcon, DownloadIcon } from "@/components/icons";
+import Link from "next/link";
+import type { ReactNode } from "react";
+import { RELEASES } from "@/lib/site";
+import { getLatestRelease } from "@/lib/release";
+import DownloadCards from "@/components/DownloadCards";
 import Reveal from "@/components/Reveal";
-import { type Lang } from "@/lib/i18n";
+import { withLang, type Lang } from "@/lib/i18n";
 
-type Content = {
+type Step = { title: string; body: ReactNode };
+
+function buildContent(lang: Lang): {
   eyebrow: string;
   title: string;
   leadVersion: (tag: string) => string;
   leadRest: string;
-  win: { meta: string; btn: string; fallback: string };
-  mac: {
-    meta: string;
-    btnArm: string;
-    btnIntel: string;
-    fallbackArm: string;
-    fallbackIntel: string;
-    hint: string;
-  };
   allVersions: string;
   stepsEyebrow: string;
   stepsTitle: string;
-  steps: { title: string; body: string }[];
+  steps: Step[];
   reqsEyebrow: string;
   reqsTitle: string;
   reqs: { k: string; v: string }[];
-  macNote: string;
-  winNote: string;
-};
+} {
+  const docs = withLang(lang, "/docs");
+  const faq = withLang(lang, "/faq");
 
-const CONTENT: Record<Lang, Content> = {
-  zh: {
+  if (lang === "en") {
+    return {
+      eyebrow: "Download",
+      title: "Download Meowo",
+      leadVersion: (tag) => `Latest version ${tag}. `,
+      leadRest: "Open source, MIT. You don't need an AI coding CLI beforehand; install and sign in to one from Meowo's Settings after installing Meowo.",
+      allVersions: "See all past releases",
+      stepsEyebrow: "Install",
+      stepsTitle: "Install steps",
+      steps: [
+        { title: "Click a button above to download", body: "Pick your platform above (Windows also supports winget, and macOS provides separate Apple silicon and Intel DMGs)." },
+        { title: "Install and open", body: "On Windows, double-click the -setup.exe installer (click More info → Run anyway if SmartScreen prompts). On macOS, drag Meowo to Applications and open it." },
+        {
+          title: "Install and sign in to an AI CLI",
+          body: (
+            <>
+              In Settings, install or sign in to a CLI (Antigravity CLI signs in inside agy). Existing CLIs are detected automatically. If anything is missing, check <Link href={`${docs}#troubleshoot`}>troubleshooting</Link> or the <Link href={faq}>FAQ</Link>.
+            </>
+          ),
+        },
+        {
+          title: "Start using it",
+          body: (
+            <>
+              New sessions open in the chat window by default. Pick an agent and workspace to start. To pair your phone over LAN, Tailscale or P2P direct connection, see the <Link href={`${docs}#remote`}>phone access docs</Link>.
+            </>
+          ),
+        },
+      ],
+      reqsEyebrow: "Requirements",
+      reqsTitle: "System requirements",
+      reqs: [
+        { k: "Operating system", v: "Windows 10 / 11, or macOS 14 Sonoma and later" },
+        { k: "AI coding CLI", v: "Not needed beforehand. Install Claude Code, Codex, Kimi, Antigravity CLI, OpenCode, Grok, Qwen Code or any of the 36 basic-tier CLIs" },
+        { k: "Windows dependency", v: "WebView2 Runtime (bundled on Windows 11); the installer adds it as needed" },
+        { k: "Disk", v: "Tens of MB. Data lives in ~/.meowo, a local SQLite database." },
+      ],
+    };
+  }
+
+  return {
     eyebrow: "下载",
     title: "下载 Meowo",
     leadVersion: (tag) => `最新版本 ${tag}。`,
     leadRest: "开源，MIT 许可。AI 编程 CLI 不需要提前装，可以在装好 Meowo 之后，从设置里安装和登录。",
-    win: { meta: "x64 安装包 · Windows 10 / 11", btn: "下载 .exe", fallback: "在 GitHub Releases 里选 x64-setup.exe" },
-    mac: {
-      meta: "Apple 芯片与 Intel 各一个 DMG · ≥ Sonoma",
-      btnArm: "下载 .dmg（Apple 芯片）",
-      btnIntel: "下载 .dmg（Intel）",
-      fallbackArm: "在 GitHub Releases 里选 aarch64.dmg",
-      fallbackIntel: "在 GitHub Releases 里选 x64.dmg",
-      hint: "不确定芯片：苹果菜单 → 关于本机，看「芯片」一行",
-    },
     allVersions: "查看全部历史版本",
     stepsEyebrow: "安装",
     stepsTitle: "安装步骤",
     steps: [
-      { title: "下载安装包", body: "在 GitHub Releases 里选择对应平台的安装包。" },
-      { title: "安装并打开", body: "Windows 上双击安装包安装，没有 WebView2 的环境会换成经典安装界面。macOS 上把应用拖进「应用程序」，再双击打开。" },
-      { title: "安装并登录 AI CLI", body: "在设置里选择要用的 CLI，安装后登录账号。Antigravity CLI 在 agy 自己的界面里登录。已经装好的 CLI 会被自动识别。" },
-      { title: "开始使用", body: "Meowo 会自动配置所需的 hooks。在对话窗里选 Agent 和项目目录，输入第一句话就开始了。会话状态显示在屏幕顶部的灵动岛上，没有刘海的 Mac 上点菜单栏图标查看。要在手机上使用，在设置里开启「手机远程」并扫码。" },
+      { title: "点上方按钮下载", body: "直接点上方对应平台的下载按钮即可（Windows 也可使用 winget 安装，macOS 提供 Apple 芯片与 Intel 两个 DMG）。" },
+      { title: "安装并打开", body: "Windows 上双击 -setup.exe 安装包（若 SmartScreen 拦截，点「更多信息」→「仍要运行」）。macOS 上把 Meowo 拖进「应用程序」，再双击打开。" },
+      {
+        title: "安装并登录 AI CLI",
+        body: (
+          <>
+            在设置里选择要用的 CLI，安装后登录账号（Antigravity CLI 在 agy 自己的界面里登录）。已装好的 CLI 会自动识别。遇到问题可查<Link href={`${docs}#troubleshoot`}>首次打开排查</Link>或 <Link href={faq}>FAQ</Link>。
+          </>
+        ),
+      },
+      {
+        title: "开始使用",
+        body: (
+          <>
+            默认在对话窗里选 Agent 和工作区即可开始。要在手机上查看或审批，可在「设置 → 移动端」配对，局域网 / Tailscale 和 P2P 直连步骤见<Link href={`${docs}#remote`}>移动端文档</Link>。
+          </>
+        ),
+      },
     ],
     reqsEyebrow: "环境",
     reqsTitle: "环境要求",
     reqs: [
       { k: "操作系统", v: "Windows 10 / 11，或 macOS 14 Sonoma 及以上" },
-      { k: "AI 编程 CLI", v: "不需要提前安装。可以在 Meowo 里安装 Claude Code、Codex、Kimi、Antigravity CLI 或 OpenCode 中的任意一家" },
+      { k: "AI 编程 CLI", v: "不需要提前安装。支持 Claude Code、Codex、Kimi、Antigravity CLI、OpenCode、Grok、Qwen Code 及 36 款基础档 CLI" },
       { k: "Windows 依赖", v: "WebView2 Runtime（Windows 11 自带），安装包会按需安装" },
       { k: "磁盘占用", v: "几十 MB。数据存在 ~/.meowo，本地 SQLite。" },
     ],
-    macNote: "macOS 上第一次用外部终端（Terminal / iTerm2）打开会话时，系统会请求「自动化」授权，允许即可。",
-    winNote: "Windows 首次运行安装包会提示「Windows 已保护你的电脑」：Windows 安装包暂时没有代码签名，点「更多信息」→「仍要运行」即可。安装包由 GitHub Actions 从公开源码构建，应用内的自动更新另有 minisign 签名校验。",
-  },
-  en: {
-    eyebrow: "Download",
-    title: "Download Meowo",
-    leadVersion: (tag) => `Latest version ${tag}. `,
-    leadRest: "Open source, MIT. You don't need an AI coding CLI beforehand; install and sign in to one from Meowo's Settings after installing Meowo.",
-    win: { meta: "x64 installer · Windows 10 / 11", btn: "Download .exe", fallback: "Pick x64-setup.exe in GitHub Releases" },
-    mac: {
-      meta: "Separate DMG for Apple silicon and Intel · ≥ Sonoma",
-      btnArm: "Download .dmg (Apple silicon)",
-      btnIntel: "Download .dmg (Intel)",
-      fallbackArm: "Pick aarch64.dmg in GitHub Releases",
-      fallbackIntel: "Pick x64.dmg in GitHub Releases",
-      hint: "Not sure which chip? Apple menu → About This Mac, see the Chip line",
-    },
-    allVersions: "See all past releases",
-    stepsEyebrow: "Install",
-    stepsTitle: "Install steps",
-    steps: [
-      { title: "Download the installer", body: "Pick the installer for your platform in GitHub Releases." },
-      { title: "Install and open", body: "On Windows, double-click the installer. Without WebView2, it switches to the classic installer UI. On macOS, drag the app to Applications and double-click it." },
-      { title: "Install and sign in to an AI CLI", body: "In Settings, pick the CLI you want, install it and sign in. For Antigravity CLI, you sign in inside agy itself. CLIs that are already installed are detected automatically." },
-      { title: "Start", body: "Meowo sets up the hooks it needs. In the chat window, pick an agent and a project folder and type the first message. Session status appears on the island at the top of the screen; on a Mac without a notch, click the menu-bar icon. To use Meowo from your phone, turn on Phone access in Settings and scan the QR code." },
-    ],
-    reqsEyebrow: "Requirements",
-    reqsTitle: "System requirements",
-    reqs: [
-      { k: "Operating system", v: "Windows 10 / 11, or macOS 14 Sonoma and later" },
-      { k: "AI coding CLI", v: "Not needed beforehand. You can install Claude Code, Codex, Kimi, Antigravity CLI or OpenCode from Meowo" },
-      { k: "Windows dependency", v: "WebView2 Runtime (bundled on Windows 11); the installer adds it as needed" },
-      { k: "Disk", v: "Tens of MB. Data lives in ~/.meowo, a local SQLite database." },
-    ],
-    macNote: "On macOS, the first time a session opens in an external terminal (Terminal / iTerm2), the system asks for Automation permission. Just allow it.",
-    winNote: "On Windows the installer shows “Windows protected your PC”: the Windows installer isn't code-signed yet. Choose “More info” → “Run anyway” to continue. Installers are built by GitHub Actions from the public source, and in-app updates are verified with a minisign signature.",
-  },
-};
-
-function assetSub(asset: Asset | null, fallback: string) {
-  return asset ? `${asset.name} · ${formatSize(asset.size)}` : fallback;
+  };
 }
 
 export default async function DownloadContent({ lang }: { lang: Lang }) {
   const release = await getLatestRelease();
-  const c = CONTENT[lang];
+  const c = buildContent(lang);
 
   return (
     <main>
@@ -123,42 +122,7 @@ export default async function DownloadContent({ lang }: { lang: Lang }) {
 
       <section className="section-sm">
         <div className="container">
-          <div className="platforms">
-            <Reveal>
-              <div className="platform">
-                <div className="platform-top">
-                  <WindowsIcon />
-                  <h3>Windows</h3>
-                </div>
-                <p className="meta">{c.win.meta}</p>
-                <a className="btn btn-primary btn-lg" href={release?.windows?.url ?? RELEASE_LATEST}>
-                  <DownloadIcon />
-                  {c.win.btn}
-                </a>
-                <p className="sub">{assetSub(release?.windows ?? null, c.win.fallback)}</p>
-              </div>
-            </Reveal>
-            <Reveal>
-              <div className="platform">
-                <div className="platform-top">
-                  <AppleIcon />
-                  <h3>macOS</h3>
-                </div>
-                <p className="meta">{c.mac.meta}</p>
-                <a className="btn btn-primary btn-lg" href={release?.macosArm?.url ?? RELEASE_LATEST}>
-                  <DownloadIcon />
-                  {c.mac.btnArm}
-                </a>
-                <p className="sub">{assetSub(release?.macosArm ?? null, c.mac.fallbackArm)}</p>
-                <a className="btn btn-ghost btn-lg" href={release?.macosIntel?.url ?? RELEASE_LATEST}>
-                  <DownloadIcon />
-                  {c.mac.btnIntel}
-                </a>
-                <p className="sub">{assetSub(release?.macosIntel ?? null, c.mac.fallbackIntel)}</p>
-                <p className="sub sub-hint">{c.mac.hint}</p>
-              </div>
-            </Reveal>
-          </div>
+          <DownloadCards lang={lang} release={release} />
           <p className="more-row">
             <a className="btn btn-ghost" href={RELEASES} target="_blank" rel="noopener noreferrer">
               {c.allVersions}
@@ -201,8 +165,6 @@ export default async function DownloadContent({ lang }: { lang: Lang }) {
               </div>
             ))}
           </div>
-          <p className="faint note-center">{c.winNote}</p>
-          <p className="faint note-center">{c.macNote}</p>
         </div>
       </section>
     </main>

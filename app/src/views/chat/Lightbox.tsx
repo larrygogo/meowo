@@ -1,6 +1,8 @@
 import { useCallback, useContext, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { pushEscLayer } from "../../escLayers";
+import { useHistoryLayer } from "../../hooks/useHistoryLayer";
+import { remoteUi } from "../../remoteMode";
 import { useT } from "../../i18n";
 import { Icon } from "../../icons/Icon";
 import { icAlert, icCheck, icClose, icPencil } from "../../icons/glyphs";
@@ -66,6 +68,8 @@ export function Lightbox({ items, index: startIndex = 0, onClose, renderActions,
 }) {
   const t = useT();
   const reply = useContext(ImageReplyContext);
+  // 手机右滑/返回键先关大图查看层，不直接退出对话。
+  useHistoryLayer(true, onClose, remoteUi());
   const [index, setIndex] = useState(() => Math.min(Math.max(0, startIndex), Math.max(0, items.length - 1)));
   const item = items[index] ?? items[0];
   const multi = items.length > 1;

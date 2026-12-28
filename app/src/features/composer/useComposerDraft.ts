@@ -9,8 +9,13 @@ import { joinComposerQuotes, normalizeQuote, splitComposerQuotes } from "../../v
 
 type T = ReturnType<typeof useT>;
 
-/** 一个会话的输入框草稿：正文 + 附件。按会话存、切会话时换。 */
-export type ComposerDraftValue = { prompt: string; attachments: Attachment[] };
+/** 一个会话的输入框草稿：正文 + 附件 + 光标选区。按会话存、切会话时换。 */
+export type ComposerDraftValue = {
+  prompt: string;
+  attachments: Attachment[];
+  selectionStart?: number;
+  selectionEnd?: number;
+};
 
 export type ComposerDraftDeps = {
   sessionId: number;
@@ -118,23 +123,38 @@ export function useComposerDraft({ sessionId, items, mention, t, promptInputRef 
   /// 换会话时取出要换上的草稿。claim=true：临时负 id 被认领成真 id——同一个 PTY 只是换了编号，
   /// 输入框的字和已粘的图原样跟过去，旧编号那条删掉；否则把当前草稿存进旧会话名下，取出新会话的。
   const takeDraft = useCallback((from: number, to: number, claim: boolean): ComposerDraftValue | undefined => {
+    const input = promptInputRef.current;
+    const selection = input && typeof input.selectionStart === "number" && typeof input.selectionEnd === "number"
+      ? { selectionStart: input.selectionStart, selectionEnd: input.selectionEnd }
+      : {};
     if (claim) {
-      const draft = { prompt: outgoingRef.current, attachments: attachmentsRef.current };
+      const draft: ComposerDraftValue = { prompt: outgoingRef.current, attachments: attachmentsRef.current, ...selection };
       draftsRef.current.delete(from);
       return draft;
     }
     draftsRef.current.set(from, {
       prompt: outgoingRef.current,
       attachments: attachmentsRef.current,
+      ...selection,
     });
     return draftsRef.current.get(to);
-  }, []);
+  }, [promptInputRef]);
   /// 换上取出的草稿（没有就清空），↑ 召回的浏览态一并作废。
   const applyDraft = useCallback((draft: ComposerDraftValue | undefined) => {
     absorb(draft?.prompt ?? "");
     setAttachments(draft?.attachments ?? []);
     leaveRecall();
-  }, [absorb, leaveRecall]);
+    if (draft?.selectionStart != null || draft?.selectionEnd != null) {
+      const start = draft.selectionStart ?? draft.selectionEnd ?? 0;
+      const end = draft.selectionEnd ?? start;
+      requestAnimationFrame(() => {
+        const el = promptInputRef.current;
+        if (!el) return;
+        const max = el.value.length;
+        el.setSelectionRange(Math.max(0, Math.min(start, max)), Math.max(0, Math.min(end, max)));
+      });
+    }
+  }, [absorb, leaveRecall, promptInputRef]);
   /// 往某个会话的草稿表里改正文（终端输入框里的原稿搬进对话页时用，见 chat/nativeDraft）。
   const mergeStoredPrompt = useCallback((sid: number, merge: (prompt: string) => string) => {
     const stored = draftsRef.current.get(sid);

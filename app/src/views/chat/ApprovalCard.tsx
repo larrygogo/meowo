@@ -99,6 +99,17 @@ function useKeyContentInView(copyRef: RefObject<HTMLDivElement | null>) {
 /// 已有「仅收起」（卸卡留折叠条）的屏幕识别卡不用它，免得一张卡上两个意思相近的收起。
 export type ApprovalFold = { folded: boolean; onFold: () => void; onUnfold: () => void };
 
+/// 刚主动处理完一张审批卡的时间戳：同帧或 1.5 秒内顶上下一张时视为「连批衔接」，
+/// 允许新卡接管焦点（保住连续按 1/2 审批的手感），而不与 c3（开窗首次挂卡不抢输入框焦点）冲突。
+let lastApprovalSettledAt = 0;
+const APPROVAL_CHAIN_WINDOW_MS = 1500;
+export function markApprovalSettled(): void {
+  lastApprovalSettledAt = Date.now();
+}
+export function isApprovalChainActive(): boolean {
+  return lastApprovalSettledAt > 0 && Date.now() - lastApprovalSettledAt < APPROVAL_CHAIN_WINDOW_MS;
+}
+
 export function ApprovalCard({ title, label = title, badge, className, children, sideActions, actions, returnFocusTo, fold }: {
   title: string;
   /** 读屏念的名字，要比标题多说一句时才给。 */
@@ -117,16 +128,24 @@ export function ApprovalCard({ title, label = title, badge, className, children,
   const t = useT();
   const ref = useRef<HTMLElement>(null);
   const copyRef = useRef<HTMLDivElement>(null);
+  const chainFocusedRef = useRef(false);
   useKeyContentInView(copyRef);
   // 首焦点规则（UI 优化 c3/m11，取代 G-16 的「出现即把焦点交给第一个动作按钮」）：
   // 卡片挂载不再抢焦点。窗口刚打开时焦点在 body，旧做法把它落到 DOM 序第一个动作钮——实际是
   // 「说明并拒绝」，用户开窗就打字，空格点开理由框、后面的字进了理由框、回车即误拒（chat s13
   // 实测）。现在：焦点无处落脚（body）时交给 composer（returnFocusTo），打字永远进输入框；
   // 焦点已在别处一律不动。读屏/键盘用户用 Tab 进卡，进卡首个落点是「拒绝」（见 onFocus）。
+  // 例外：用户刚主动处理完上一张审批（1.5s 内）同帧顶上下一张时，焦点留在新卡容器自身，
+  // 既不弹回输入框也不改道去「拒绝」钮，保证数字键 1/2 能连批不断拍。
   // 手机远程不做挂载移焦：WebKit 把程序化 focus 画成焦点环，看着像推荐选项；聚焦输入框还会
   // 弹键盘（mobile m11 实拍）。
   useEffect(() => {
     if (remoteUi()) return;
+    if (isApprovalChainActive()) {
+      chainFocusedRef.current = true;
+      ref.current?.focus({ preventScroll: true });
+      return;
+    }
     const active = document.activeElement;
     if (active && active !== document.body) return;
     const composer = returnFocusTo?.current;
@@ -141,6 +160,12 @@ export function ApprovalCard({ title, label = title, badge, className, children,
   const onFocus = (event: FocusEvent<HTMLElement>) => {
     const card = ref.current;
     if (!card) return;
+    // 连批衔接的程序化 focus 落在卡容器上，不转给 .is-deny 按钮，否则 digitKeysOwnedElsewhere
+    // 会把焦点算成「已在按钮上」而吞掉连续的 1/2。
+    if (chainFocusedRef.current && event.target === card) {
+      chainFocusedRef.current = false;
+      return;
+    }
     const from = event.relatedTarget;
     if (from instanceof Node && card.contains(from)) return;
     if (document.documentElement.getAttribute("data-im") !== "kbd") return;
@@ -176,7 +201,7 @@ export function ApprovalCard({ title, label = title, badge, className, children,
     fold?.onFold();
   };
   return (
-    <section ref={ref} className={"chat-approval" + (className ? ` ${className}` : "") + (folded ? " is-folded" : "")} role="alertdialog" aria-modal="false" aria-label={label} onFocus={onFocus}>
+    <section ref={ref} tabIndex={-1} className={"chat-approval" + (className ? ` ${className}` : "") + (folded ? " is-folded" : "")} role="alertdialog" aria-modal="false" aria-label={label} onFocus={onFocus}>
       {folded && (
         <button type="button" className="chat-approval-unfold" aria-expanded={false} onClick={fold?.onUnfold}>
           <strong>{title}</strong>

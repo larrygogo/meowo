@@ -94,11 +94,11 @@ export function useWindowShortcuts(deps: WindowShortcutsDeps) {
         if (!isSidebarToggleKey(e, document.activeElement)) return;
         e.preventDefault();
         toggleSidebarRef.current();
-      } else if (e.code === "Digit1") {
+      } else if (e.code === "Digit1" && !remoteUi()) {
         e.preventDefault();
         rememberViewPref("chat");
         setView("chat");
-      } else if (e.code === "Digit2") {
+      } else if (e.code === "Digit2" && !remoteUi()) {
         e.preventDefault();
         rememberViewPref("terminal");
         setView("terminal");

@@ -9,7 +9,7 @@ body {
   overscroll-behavior: none;
   /* 页面画布与应用同底色:viewport-fit=cover 下状态栏/浏览器工具栏后面的区域由
      html 背景填充,不设的话 dark 配色默认纯黑,和 --cc-window-bg 的深灰撞出上下黑边。 */
-  background: var(--cc-window-bg, #16171b);
+  background: var(--cc-window-bg, #101112);
 }
 
 body.remote-ui {
@@ -41,7 +41,7 @@ body.remote-ui .chat-window:not(.is-remote-compact) .chat-diff-title {
   min-width: 0;
   padding-left: var(--sp-2);
   color: var(--cc-text);
-  font-size: var(--fs-md);
+  font-size: var(--text-base);
   font-weight: var(--fw-medium);
 }
 
@@ -169,9 +169,16 @@ body.remote-ui .is-remote-compact .chat-model-pill-effort { flex: none; }
     -webkit-touch-callout: none;
   }
 
-  /* 输入框/文本域放开选择与缩放,否则手机上无法选中已输入文本、粘贴不便。 */
+  /* 输入框/文本域及报错、审批命令、diff 代码、Lead 摘要与子任务结论放开选中,方便复制排查。 */
   body.remote-ui input,
-  body.remote-ui textarea {
+  body.remote-ui textarea,
+  body.remote-ui [role="alert"],
+  body.remote-ui .remote-update-err,
+  body.remote-ui .remote-settings-error,
+  body.remote-ui .chat-approval-detail pre,
+  body.remote-ui .chat-diff-code,
+  body.remote-ui .lead-gate-summary,
+  body.remote-ui .chat-subagent-conclusion-body {
     -webkit-user-select: text;
     user-select: text;
   }
@@ -744,21 +751,58 @@ body.remote-ui .remote-session-list .chat-sidebar-group-card > .chat-sidebar-mor
   text-align: left;
 }
 .remote-session-list .chat-sidebar-group-card > .chat-sidebar-more:active { background: var(--fill-selected); }
-/* 右列只剩时间和 ⋯，与标题同一行；状态词改写在最后一句回复前面（见 ChatSidebar attentionWord）。 */
-/* 时间和 ⋯ 贴在标题行右上角（绝对定位），下面的回复占满整行宽度，不被右列竖着让出一条空白。
-   标题行右侧留出它们的位置（时间最长约「23h」「刚刚」+ ⋯）。 */
+/* 右列只剩时间和 ⋯（或外部会话的「继续」+ ⋯），改用 grid 与标题同行并排，不写死 padding-right；
+   下面的回复与副行跨满右侧列宽，不被右列竖着让出一条空白。 */
+.remote-session-list .chat-sidebar-group-card > .chat-sidebar-item {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  column-gap: 8px;
+  row-gap: 2px;
+  align-items: start;
+}
+.remote-session-list .chat-sidebar-group-card > .chat-sidebar-item .chat-sidebar-lead {
+  grid-column: 1;
+  grid-row: 1;
+}
+.remote-session-list .chat-sidebar-group-card > .chat-sidebar-item .chat-sidebar-text {
+  display: contents;
+}
+.remote-session-list .chat-sidebar-group-card > .chat-sidebar-item .chat-sidebar-name,
+.remote-session-list .chat-sidebar-group-card > .chat-sidebar-item .chat-sidebar-edit {
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+  padding-right: 0;
+}
+.remote-session-list .chat-sidebar-group-card > .chat-sidebar-item .chat-sidebar-reply,
+.remote-session-list .chat-sidebar-group-card > .chat-sidebar-item .chat-sidebar-metaline {
+  grid-column: 2 / -1;
+  min-width: 0;
+}
 .remote-session-list .chat-sidebar-group-card > .chat-sidebar-item .chat-sidebar-act {
-  position: absolute;
-  top: 12px;
-  right: 16px;
+  position: static;
+  grid-column: 3;
+  grid-row: 1;
+  justify-self: end;
   display: flex;
   align-items: center;
   height: calc(16px * 1.35);
   gap: 2px;
 }
-.remote-session-list .chat-sidebar-group-card > .chat-sidebar-item .chat-sidebar-name { padding-right: 62px; }
-/* 外部会话卡片右上角常显「继续」+ ⋯，宽度约 88~94px，标题行给足右侧让位，避免与文字相撞。 */
-.remote-session-list .chat-sidebar-group-card > .chat-sidebar-item:has(.chat-sidebar-continue) .chat-sidebar-name { padding-right: 100px; }
+.remote-session-list .chat-sidebar-group-card:not(:has(.chat-sidebar-lead > *)) > .chat-sidebar-item {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.remote-session-list .chat-sidebar-group-card:not(:has(.chat-sidebar-lead > *)) > .chat-sidebar-item .chat-sidebar-name,
+.remote-session-list .chat-sidebar-group-card:not(:has(.chat-sidebar-lead > *)) > .chat-sidebar-item .chat-sidebar-edit {
+  grid-column: 1;
+}
+.remote-session-list .chat-sidebar-group-card:not(:has(.chat-sidebar-lead > *)) > .chat-sidebar-item .chat-sidebar-reply,
+.remote-session-list .chat-sidebar-group-card:not(:has(.chat-sidebar-lead > *)) > .chat-sidebar-item .chat-sidebar-metaline {
+  grid-column: 1 / -1;
+}
+.remote-session-list .chat-sidebar-group-card:not(:has(.chat-sidebar-lead > *)) > .chat-sidebar-item .chat-sidebar-act {
+  grid-column: 2;
+}
 .remote-session-list .chat-sidebar-reply { margin-top: 2px; }
 .chat-sidebar-reply-status { font-weight: var(--fw-medium); }
 .chat-sidebar-reply-status.is-waiting,
@@ -892,7 +936,8 @@ body.remote-ui .remote-session-list .chat-sidebar-empty { display: flex; flex-di
 @media (hover: hover) {
   .remote-settings-btn:hover { color: var(--cc-text); background: var(--fill-hover); }
   .remote-settings-panel .remote-settings-nav:hover,
-  .remote-settings-panel .remote-settings-choice:hover { background: var(--fill-hover); border-radius: var(--radius-md); }
+  .remote-settings-panel .remote-settings-choice:hover,
+  .remote-settings-panel .remote-settings-danger:hover { background: var(--fill-hover); border-radius: var(--radius-md); }
   .remote-settings-back:hover { background: var(--fill-hover); }
   .remote-usage-refresh:hover:not(:disabled, [aria-disabled="true"]) { color: var(--cc-text); background: var(--fill-hover); }
   .remote-update-btn:hover:not(:disabled, [aria-disabled="true"]) { background: var(--cc-accent-dim); }
@@ -1019,7 +1064,7 @@ body.remote-ui .remote-session-list .chat-sidebar-empty { display: flex; flex-di
   padding: 32px 0 0;
   text-align: center;
 }
-.remote-update-logo { width: 88px; height: 88px; border-radius: 22px; box-shadow: 0 10px 40px color-mix(in srgb, var(--cc-accent) 18%, transparent); }
+.remote-update-logo { width: 88px; height: 88px; border-radius: 22px; }
 .remote-update-name { margin-top: 18px; font-size: 24px; font-weight: var(--fw-semibold); color: var(--cc-text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .remote-update-ver { margin-top: 4px; font-size: 15px; color: var(--cc-text-faint); font-variant-numeric: tabular-nums; }
 .remote-update-chip { margin-top: 18px; padding: 6px 12px; border-radius: var(--radius-full); background: var(--fill-selected); font-size: 14px; color: var(--cc-text-dim); }
@@ -1114,7 +1159,8 @@ body.remote-ui .remote-session-list .chat-sidebar-empty { display: flex; flex-di
 .remote-settings-icon .remote-usage-logo { width: 18px; height: 18px; }
 .remote-settings-icon .remote-usage-logo svg, .remote-settings-icon .remote-usage-logo img { width: 18px; height: 18px; }
 .remote-settings-nav,
-.remote-settings-choice {
+.remote-settings-choice,
+.remote-settings-danger {
   width: 100%;
   border: 0;
   color: inherit;
@@ -1147,8 +1193,9 @@ body.remote-ui .remote-session-list .chat-sidebar-empty { display: flex; flex-di
 .remote-settings-screen .remote-settings-row:has(> .remote-settings-icon) + .remote-settings-row::before { left: 32px; }
 /* 整行按钮按下的反馈：底色外扩到卡片边（行本身没有左右内边距，文字不跟着动）。 */
 .remote-settings-screen .remote-settings-nav:active,
-.remote-settings-screen .remote-settings-choice:active { background: var(--fill-selected); box-shadow: 0 0 0 16px var(--fill-selected); clip-path: inset(0 -16px); }
-.remote-settings-screen .remote-settings-card:has(.remote-settings-nav, .remote-settings-choice) { overflow: hidden; }
+.remote-settings-screen .remote-settings-choice:active,
+.remote-settings-screen .remote-settings-danger:active { background: var(--fill-selected); box-shadow: 0 0 0 16px var(--fill-selected); clip-path: inset(0 -16px); }
+.remote-settings-screen .remote-settings-card:has(.remote-settings-nav, .remote-settings-choice, .remote-settings-danger) { overflow: hidden; }
 .remote-settings-screen .remote-usage-hint { margin: 10px 4px 0; font-size: 13px; line-height: 1.4; }
 /* 首页「账号与用量」的空态/加载/失败那一句：与行同高、同左边。 */
 .remote-settings-screen .remote-settings-card > .usage-stale { min-height: 56px; display: flex; align-items: center; color: var(--cc-text-faint); font-size: 15px; }
@@ -1237,64 +1284,86 @@ body.remote-ui .remote-session-list .chat-sidebar-empty { display: flex; flex-di
 .direct-shell { display: contents; }
 .direct-resuming {
   position: fixed;
-  inset: env(safe-area-inset-top, 0px) 0 auto;
+  top: env(safe-area-inset-top, 0px);
+  left: 0;
+  right: 0;
   z-index: var(--z-modal);
-  height: 3px;
-  overflow: hidden;
-  background: var(--fill-hover);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   pointer-events: none;
 }
 .direct-resuming::before {
   content: "";
+  align-self: flex-start;
   display: block;
   width: 40%;
-  height: 100%;
+  height: 3px;
   background: var(--cc-accent);
   animation: direct-resume var(--dur-indet) ease-in-out infinite alternate;
+}
+.direct-resuming-pill {
+  margin-top: 56px;
+  padding: 4px 12px;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--cc-panel-raised) 94%, var(--cc-bg));
+  box-shadow: var(--edge-float), var(--shadow-sm);
+  color: var(--cc-text-dim);
+  font-size: 12px;
+  line-height: 1.4;
 }
 @keyframes direct-resume { to { transform: translateX(150%); } }
 @media (prefers-reduced-motion: reduce) {
   .direct-resuming::before { width: 100%; animation: none; }
 }
-  .direct-reconnect {
-    position: fixed;
-    top: calc(env(safe-area-inset-top, 0px) + 10px);
-    left: 50%;
-    z-index: var(--z-modal);
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    width: min(420px, calc(100% - 24px));
-    box-sizing: border-box;
-    padding: 8px 10px 8px 12px;
-    border: var(--hairline) solid color-mix(in srgb, var(--cc-err-vivid) 30%, var(--cc-border));
-    border-radius: var(--radius-full);
-    background: color-mix(in srgb, var(--cc-panel-raised) 94%, var(--cc-err-vivid));
-    box-shadow: var(--shadow-sm);
-    color: var(--cc-text);
-    font-size: 13px;
-    line-height: 1.35;
-    transform: translateX(-50%);
-    pointer-events: none;
-  }
-  .direct-reconnect span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .direct-reconnect button {
-    flex: none;
-    min-height: 30px;
-    padding: 0 10px;
-    border: 0;
-    border-radius: var(--radius-full);
-    background: var(--cc-text);
-    color: var(--cc-l0);
-    font: inherit;
-    font-weight: var(--fw-semibold);
-    cursor: pointer;
-    pointer-events: auto;
-  }
-  .direct-reconnect button:active { transform: scale(0.98); }
-  @media (prefers-reduced-motion: reduce) {
-    .direct-reconnect button:active { transform: none; }
-  }
+.direct-reconnect {
+  position: fixed;
+  /* 落在对话顶栏（52px）下方，避免压住返回按钮和会话标题；外层维持 pointer-events: none 不挡其余点击。 */
+  top: calc(env(safe-area-inset-top, 0px) + 58px);
+  left: 50%;
+  z-index: var(--z-modal);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: min(440px, calc(100% - 24px));
+  box-sizing: border-box;
+  padding: 8px 10px 8px 12px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--cc-panel-raised) 94%, var(--cc-err-vivid));
+  box-shadow: var(--edge-float), var(--shadow-md);
+  color: var(--cc-text);
+  font-size: 13px;
+  line-height: 1.35;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.direct-reconnect span { min-width: 0; flex: 1 1 160px; }
+.direct-reconnect-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.direct-reconnect button {
+  flex: none;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: var(--cc-text);
+  color: var(--cc-l0);
+  font: inherit;
+  font-weight: var(--fw-semibold);
+  cursor: pointer;
+  pointer-events: auto;
+}
+.direct-reconnect button.is-quiet {
+  background: var(--fill-selected);
+  color: var(--cc-text);
+  font-weight: var(--fw-medium);
+}
+.direct-reconnect button:active { transform: scale(0.98); }
+@media (prefers-reduced-motion: reduce) {
+  .direct-reconnect button:active { transform: none; }
+}
 .remote-gate-card {
   width: min(380px, 100%);
   display: flex;
@@ -1312,7 +1381,52 @@ body.remote-ui .remote-session-list .chat-sidebar-empty { display: flex; flex-di
 .remote-gate-card h1 { margin: 0; font-size: 22px; font-weight: var(--fw-semibold); line-height: 1.25; text-align: center; letter-spacing: -0.015em; }
 .remote-gate-card > p { text-align: center; }
 .remote-gate-card p { margin: 0; color: var(--cc-text-dim); font-size: 14px; line-height: 1.55; }
-.remote-gate-card p.direct-steps { font: 11px/1.5 var(--cc-font-mono, ui-monospace, monospace); word-break: break-all; user-select: text; }
+.remote-gate-card p.direct-steps { font: 11px/1.5 var(--cc-mono); word-break: break-all; user-select: text; }
+.remote-gate-form { display: flex; flex-direction: column; gap: 12px; }
+.remote-gate-form > p { text-align: center; }
+.remote-gate-field { position: relative; display: flex; align-items: center; margin-top: 4px; }
+.remote-gate-field input { flex: 1; min-width: 0; margin-top: 0; padding-right: 60px; }
+.remote-gate-card .remote-gate-toggle {
+  position: absolute;
+  right: 6px;
+  height: 36px;
+  min-width: 44px;
+  padding: 0 8px;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--cc-text-dim);
+  font-size: 13px;
+  font-weight: var(--fw-medium);
+}
+.direct-diag {
+  border-radius: var(--radius-md);
+  background: var(--fill-hover);
+  font-size: 13px;
+}
+.direct-diag summary {
+  padding: 10px 12px;
+  color: var(--cc-text-dim);
+  cursor: pointer;
+  user-select: none;
+}
+.direct-diag-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 12px 12px;
+  user-select: text;
+}
+.direct-diag-body p { font-size: 12px; text-align: left; }
+.remote-gate-card .direct-diag-copy {
+  align-self: flex-start;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: var(--radius-md);
+  background: var(--fill-selected);
+  color: var(--cc-text);
+  font-size: 13px;
+  font-weight: var(--fw-medium);
+}
 /* 出错提示：错误色字 + 同色淡底，是这一屏里最重的元素。 */
 .remote-gate-card .remote-gate-err {
   margin-top: 4px;
@@ -1700,9 +1814,8 @@ body.remote-ui .chat-remote-type button:not(.chat-remote-attach) { padding: 0 14
 }
 
 /* 手机对话页顶栏（2026-12-04，结构取自 Orca 手机端会话页顶栏 NavBar）：
-   52 高，左返回、右最多两枚 36 圆钮（结束会话、改动），标题块两行居中（标题 16/600 + 项目 · 分支 12），
-   整块点开会话菜单。原先标题挤在返回钮右边，右侧四样东西把它压成「重构登录页表单…」，
-   改动胶囊「+33 -23」还被屏幕右缘截掉（用户实拍）。标题块绝对居中，左右按钮多少不影响它的位置。 */
+   52 高，左返回、右最多两枚 36 圆钮（结束会话、改动），标题块紧跟返回钮左对齐（标题 16/600 + 项目 · 分支 12），
+   右侧按按钮数量让位，整块点开会话菜单（2026-12-06 定案）。 */
 @media (max-width: 699px) {
   body.remote-ui .chat-window.is-remote-compact .chat-bar {
     position: sticky;
@@ -2380,18 +2493,111 @@ body.remote-ui .chat-sidebar:not(.remote-session-list *) .chat-workspace-actions
 .remote-usage-provider .tok-legend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 16px; }
 .remote-usage-provider .tok-legend-row { justify-content: space-between; }
 
-/* 手机端事项触控热区（≥ 44px）与安全区适配 */
-body.remote-ui .item-btn,
-body.remote-ui .item-mini-btn {
+/* 手机列表顶部：待批准直达条、更新完成轻提示；设置/用量页内联重试与返回会话入口。 */
+.remote-approval-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 40px;
+  margin: 0 16px 8px;
+  padding: 6px 14px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--cc-warn-vivid) 14%, var(--cc-panel-raised));
+  color: var(--cc-warn-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: var(--fw-medium);
+  text-align: left;
+  cursor: pointer;
+}
+.remote-update-toast {
+  flex: none;
+  margin: 0 16px 8px;
+  padding: 8px 14px;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--cc-ok-vivid) 14%, var(--cc-panel-raised));
+  color: var(--cc-ok-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: var(--fw-medium);
+  text-align: left;
+  cursor: pointer;
+}
+.remote-inline-retry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.remote-usage-back-session {
+  align-self: flex-start;
   min-height: 36px;
+  margin: 0 0 10px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: var(--fill-selected);
+  color: var(--cc-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+.remote-settings-danger .remote-settings-icon,
+.remote-settings-danger .remote-settings-label {
+  color: var(--cc-fail-text);
+}
+/* 手机端面板顶栏短文字分段切换：任意两页 1 跳可达。 */
+body.remote-ui .chat-window.is-remote-compact .chat-diff-tabs.is-phone {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-full);
+  background: var(--fill-hover);
+}
+body.remote-ui .chat-window.is-remote-compact .chat-diff-tabs.is-phone button {
+  min-height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--cc-text-dim);
+  font: inherit;
+  font-size: 13px;
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+}
+body.remote-ui .chat-window.is-remote-compact .chat-diff-tabs.is-phone button.is-active {
+  background: var(--cc-panel-raised);
+  box-shadow: var(--shadow-sm);
+  color: var(--cc-text);
+}
+
+/* 手机端事项触控热区（≥ 44px，不重叠）与安全区适配 */
+@media (pointer: coarse) {
+  body.remote-ui .item-btn,
+  body.remote-ui .item-mini-btn,
+  body.remote-ui .item-ledger-act {
+    position: relative;
+    min-height: 44px;
+    padding: 4px 10px;
+  }
+  body.remote-ui .item-btn::after,
+  body.remote-ui .item-mini-btn::after,
+  body.remote-ui .item-ledger-act::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+  }
 }
 body.remote-ui .item-modal-close {
   width: 44px;
   height: 44px;
-}
-body.remote-ui .item-ledger-act {
-  min-height: 32px;
-  padding: 4px 6px;
 }
 body.remote-ui .item-modal-foot {
   padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));

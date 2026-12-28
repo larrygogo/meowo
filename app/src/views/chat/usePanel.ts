@@ -15,6 +15,20 @@ import { confirmCloseShells, moveShellOwner, trackShell, untrackShell, untrackSh
 
 export type PanelActions = ReturnType<typeof usePanel>["actions"];
 
+/** 手机远程端只持久化 diff/files/item，剔除终端和浏览器页签，避免重载后尝试恢复不存在的桌面进程。 */
+function panelForRemote(state: PanelState): PanelState {
+  const tabs = state.tabs.filter((tab) => tab.type === "diff" || tab.type === "files" || tab.type === "item");
+  if (tabs.length === state.tabs.length) return state;
+  if (tabs.length === 0) return EMPTY_PANEL;
+  const active = tabs.some((tab) => tab.key === state.active) ? state.active : tabs[0].key;
+  return { ...state, tabs, active };
+}
+
+function readInitialPanel(sessionId: number): PanelState {
+  const loaded = loadPanel(sessionId);
+  return remoteUi() ? panelForRemote(loaded) : loaded;
+}
+
 /**
  * 对话窗右侧面板的状态与动作（模型见 panelTabs.ts）。
  *
@@ -24,18 +38,17 @@ export type PanelActions = ReturnType<typeof usePanel>["actions"];
 /** blocked：会话目录已删（ChatWindow 的 dirGone）——页签里记着的目录也不在了，不补开任何终端或浏览器进程。 */
 export function usePanel(sessionId: number, cwd: string | null, onError: (message: string) => void, ended = false, blocked = false) {
   const t = useT();
-  const [panel, setPanel] = useState<{ sessionId: number; state: PanelState }>(() => ({ sessionId, state: loadPanel(sessionId) }));
+  const [panel, setPanel] = useState<{ sessionId: number; state: PanelState }>(() => ({ sessionId, state: readInitialPanel(sessionId) }));
   // 换会话：先存旧会话的（保存 effect 已经在每次变化时存过），再读新会话的。
   // 渲染期间直接换掉，避免新会话先用旧会话的页签渲染一帧。
   let current = panel;
   if (panel.sessionId !== sessionId) {
-    current = { sessionId, state: loadPanel(sessionId) };
+    current = { sessionId, state: readInitialPanel(sessionId) };
     setPanel(current);
   }
   const state = current.state;
   useEffect(() => {
-    if (remoteUi()) return;
-    savePanel(panel.sessionId, panel.state);
+    savePanel(panel.sessionId, remoteUi() ? panelForRemote(panel.state) : panel.state);
   }, [panel]);
 
   const stateRef = useRef(state);

@@ -116,7 +116,7 @@ describe("回合中不收话的对话会话：中断并发送", () => {
       throw new Error("remote/timeout");
     });
     vi.mocked(sendAcpPrompt).mockRejectedValueOnce(new Error("remote/timeout"));
-    await act(() => batch ? result.current.interruptAndRelease() : result.current.deliver(item));
+    await act(async () => { await (batch ? result.current.interruptAndRelease() : result.current.deliver(item)); });
     expect(promptQueueFinish).not.toHaveBeenCalledWith(7, 3, false, 300);
     expect(promptQueueDispatchChat).toHaveBeenCalledExactlyOnceWith(7, batch ? null : 3);
     expect(promptQueueClaim).not.toHaveBeenCalled();
@@ -157,7 +157,7 @@ describe("回合中不收话的对话会话：中断并发送", () => {
     const pending = new Promise<void>(resolve => { resume = resolve; });
     if (batch) vi.mocked(promptQueueClaimBatch).mockImplementationOnce(() => pending.then(() => stored));
     else vi.mocked(promptQueueClaim).mockImplementationOnce(() => pending.then(() => stored[0]));
-    let delivery!: Promise<void>;
+    let delivery!: Promise<boolean | void>;
     await act(async () => {
       delivery = batch ? hook.result.current.interruptAndRelease() : hook.result.current.deliver(stored[0]);
     });

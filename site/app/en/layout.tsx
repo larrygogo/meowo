@@ -6,9 +6,9 @@ import Footer from "@/components/Footer";
 // 英文站点的根 layout：与 (zh) 路由组平级，各自输出带正确 lang 的 <html>。
 // 英文默认社交卡片：各 /en/* 页面只定义了自己的 title/description，未单独定义
 // openGraph 时统一回落到这套英文文案；页面如需更贴切的 og 文案可在自己的 metadata 里覆盖。
-const title = "Meowo — Desktop workbench for AI coding agents";
+const title = "Meowo: Desktop workbench for AI coding agents";
 const description =
-  "Meowo is a desktop app for using several AI coding CLIs at once: Claude Code, Codex, Kimi, Antigravity CLI and OpenCode. Sessions run in its chat window, next to the changes, a terminal and a browser. The island at the top of the screen alerts you when a session is waiting, and you can also handle it from your phone. Open source, MIT, Windows and macOS.";
+  "Meowo is a desktop app for using several AI coding CLIs at once: deep integration for Claude Code, Codex, Kimi Code, Antigravity CLI, OpenCode, Grok and Qwen Code, plus 36 basic-tier CLIs. Sessions open in the chat window by default, next to changes, file editing, Git branches, a terminal and a browser. The island alerts you when a session waits, and you can handle it on your phone over LAN, Tailscale or P2P. Open source, MIT, Windows and macOS.";
 
 // 与 (zh)/layout.tsx 相同的站点域名逻辑：社交分享图需要绝对 URL。
 const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "https://meowo.io";

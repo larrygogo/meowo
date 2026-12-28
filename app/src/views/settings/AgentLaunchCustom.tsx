@@ -22,12 +22,18 @@ import { icClose } from "../../icons/glyphs";
 import { Dropdown } from "../menu";
 import { codexEffortArgs, joinArgs, splitArgs } from "../../features/modelMode/launchArgs";
 import { InfoTip } from "./InfoTip";
+import { SecretInput } from "./SecretInput";
+import type { RegisterDirtyGuard } from "./SharedRules";
 
 const EMPTY: AgentLaunchConfig = { command: "", args: "", env_names: [] };
 
 const RemoveIcon = () => <Icon glyph={icClose} size={12} />;
 
-export function AgentLaunchCustom({ agent, config }: { agent: AgentDescriptor; config?: AgentLaunchConfig }) {
+export function AgentLaunchCustom({ agent, config, registerDirtyGuard }: {
+  agent: AgentDescriptor;
+  config?: AgentLaunchConfig;
+  registerDirtyGuard?: RegisterDirtyGuard;
+}) {
   const t = useT();
   const id = agent.id;
   const saved = config ?? EMPTY;
@@ -44,6 +50,25 @@ export function AgentLaunchCustom({ agent, config }: { agent: AgentDescriptor; c
   const argsQueue = useRef<Promise<unknown>>(Promise.resolve());
   const envName = useRef<HTMLInputElement>(null);
   const envValue = useRef<HTMLInputElement>(null);
+  const draftStateRef = useRef({ dirty: false, envDirty: false, argDirty: false });
+  const envDirty = !!(newName.trim() || newValue);
+  const argDirty = !!argDraft.trim();
+  draftStateRef.current = {
+    dirty: envDirty || argDirty || command.trim() !== saved.command,
+    envDirty,
+    argDirty,
+  };
+  useEffect(() => {
+    if (!registerDirtyGuard) return;
+    return registerDirtyGuard(`agent-launch-${id}`, {
+      isDirty: () => draftStateRef.current.dirty,
+      hold: () => {
+        if (draftStateRef.current.envDirty) envName.current?.focus();
+        else if (draftStateRef.current.argDirty) argInput.current?.focus();
+        else document.getElementById("agent-command-" + id)?.focus();
+      },
+    });
+  }, [id, registerDirtyGuard]);
 
   // 别处（另一个设置窗、手机）改了，跟上。
   useEffect(() => setCommand(saved.command), [saved.command]);
@@ -269,11 +294,10 @@ export function AgentLaunchCustom({ agent, config }: { agent: AgentDescriptor; c
               }}
             />
             <span className="agent-launch-eq" aria-hidden="true">=</span>
-            <input
+            <SecretInput
               ref={envValue}
               className="agent-launch-inline"
               data-testid={"agent-env-new-value-" + id}
-              type="password"
               autoComplete="new-password"
               spellCheck={false}
               aria-label={t.account.launchEnvValuePlaceholder}

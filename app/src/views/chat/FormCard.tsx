@@ -8,6 +8,7 @@
 import { memo, useContext, useId, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { useT } from "../../i18n";
 import { busyProps } from "../../busyButton";
+import { imeComposing } from "../../ime";
 import { ChatActionsContext } from "./chatActions";
 import { ImageFailure } from "./ChatImage";
 import { formatFormAnswer, looksLikeCardReply, parseFormAnswer, type FormAnswer, type FormFieldType } from "./formReply";
@@ -155,6 +156,7 @@ function FormCard({ cardId, receipt, followUps }: { cardId: string; receipt: For
   };
   const [expanded, setExpanded] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  const declineBtnRef = useRef<HTMLButtonElement>(null);
   const sendState = useSyncExternalStore(subscribeSend, () => sendStates.get(cardId));
   const sending = sendState?.status === "sending";
   const sendFailed = sendState?.status === "failed";
@@ -271,13 +273,27 @@ function FormCard({ cardId, receipt, followUps }: { cardId: string; receipt: For
       {open && (declining ? (
         <div className="chat-choices-foot">
           <input className="chat-choices-note" value={note} autoFocus placeholder={t.chat.formDeclinePlaceholder} aria-label={t.chat.formDeclinePlaceholder}
-            onChange={(event) => { const next = event.target.value; setDraft((current) => ({ ...current, note: next })); }} />
+            onChange={(event) => { const next = event.target.value; setDraft((current) => ({ ...current, note: next })); }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                setDraft((current) => ({ ...current, declining: false }));
+                requestAnimationFrame(() => declineBtnRef.current?.focus({ preventScroll: true }));
+                return;
+              }
+              if (event.key === "Enter" && !imeComposing(event)) {
+                event.preventDefault();
+                event.stopPropagation();
+                decline();
+              }
+            }} />
           <button type="button" className="chat-choices-none" onClick={() => setDraft((current) => ({ ...current, declining: false }))}>{t.chat.formBack}</button>
           <button type="button" className="chat-choices-send" {...busyProps(sending, decline)}>{t.chat.formDeclineSend}</button>
         </div>
       ) : (
         <div className="chat-choices-foot chat-form-foot">
-          <button type="button" className="chat-choices-none" onClick={() => setDraft((current) => ({ ...current, declining: true }))}>{t.chat.formDecline}</button>
+          <button ref={declineBtnRef} type="button" className="chat-choices-none" onClick={() => setDraft((current) => ({ ...current, declining: true }))}>{t.chat.formDecline}</button>
           <span className="chat-form-foot-gap" />
           <button type="button" className="chat-choices-send" {...busyProps(sending, submit)}>{t.chat.formSubmit}</button>
         </div>

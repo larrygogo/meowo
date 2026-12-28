@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { REPO } from "@/lib/site";
 import { getLatestRelease, getReleaseStats } from "@/lib/release";
-import { getDict, withLang, type Lang } from "@/lib/i18n";
+import { withLang, type Lang } from "@/lib/i18n";
 import { ArrowRightIcon, GitHubIcon } from "@/components/icons";
 import DownloadButton from "@/components/DownloadButton";
 import Reveal from "@/components/Reveal";
@@ -15,7 +15,7 @@ import { AgentLogo, type ProviderId } from "@/components/SupportedAgents";
 // - 内容按「一天里多开 AI 编程」的时间线讲，每一格配应用里的真实界面；
 // - 视觉保留深色，灵动岛那双眼睛做贯穿全站的吉祥物（Mascot = 真实 Eyes 组件），
 //   每个时间点的表情跟着那一刻的状态走，状态色参与配色，不再用打勾清单。
-// 只写已发版（≤0.8.1）的能力；各家 Agent 能力不一样的地方要写清楚是哪几家。
+// 只写当前已发版的能力；各家 Agent 能力差异务必如实写明具体是哪几家及平台/条件范围。
 
 /** 时间线一格的状态色：运行中 / 等你处理 / 跑完 / 额度告急。 */
 type NodeTone = "run" | "warn" | "done" | "err";
@@ -35,7 +35,7 @@ type Content = {
   day: { eyebrow: string; title: string; lead: string };
   nodes: Node[];
   agents: { eyebrow: string; title: string; body: string; more: string };
-  trust: { eyebrow: string; title: string; cells: { big: string; title: string; body: string }[]; releases: (count: number, since: string) => { big: string; title: string; body: string } };
+  trust: { eyebrow: string; title: string; cells: { big: string; title: string; body: string }[]; releases: (count: number, since: string, prereleaseCount: number) => { big: string; title: string; body: string } };
   platHead: { eyebrow: string; title: string };
   plats: { title: string; body: string }[];
   more: string;
@@ -52,13 +52,13 @@ const AGENTS: { id: ProviderId; name: string }[] = [
 const CONTENT: Record<Lang, Content> = {
   zh: {
     hero: {
-      eyebrow: "// AI 编程代理工作台",
+      eyebrow: "// AI 编程 Agent 工作台",
       h1a: "多个 AI 编程会话",
       accent: "在一个窗口里跑",
-      lead: "一个桌面应用。Claude Code、Codex、Kimi、Antigravity CLI 和 OpenCode 的会话都在它的对话窗里运行。有会话等你批准时，屏幕顶部的灵动岛会提醒；不在电脑前，可以用手机处理。",
+      lead: "一个桌面应用，默认以对话界面新建会话。深度接入 Claude Code、Codex、Kimi Code、Antigravity CLI、OpenCode、Grok 与 Qwen Code，另支持 36 款基础档 CLI。有会话等你批准时，灵动岛会提醒；不在电脑前，也可以在手机上处理。",
       github: "GitHub",
       note: "开源 · MIT · Windows 与 macOS · 无需预装 AI CLI",
-      works: "支持",
+      works: "核心深度接入",
     },
     day: {
       eyebrow: "一天里的 Meowo",
@@ -68,8 +68,8 @@ const CONTENT: Record<Lang, Content> = {
     nodes: [
       {
         time: "09:00", tone: "run", eyes: { tone: "running", cue: "surprised" }, label: "开工",
-        title: "开多个会话",
-        body: "在对话窗里选 Agent 和目录，输入第一句话，会话就开始了。可以同时开多个会话，分给不同的 Agent，比如 Claude Code 重构登录页，Kimi 修支付回调，Codex 补单测。工具调用在对话里折叠成一行，终端弹出的菜单显示成按钮。",
+        title: "开多个会话，按工作区分组",
+        body: "默认在对话窗里选 Agent 和工作区（支持多个目录分组）就能开新会话，也可以由主会话拆出子任务并行推进。工具调用折叠成一行，终端弹出的菜单显示成按钮，草稿和截图批注自动保留。",
         demo: "chat",
       },
       {
@@ -81,40 +81,44 @@ const CONTENT: Record<Lang, Content> = {
       {
         time: "12:30", tone: "run", eyes: { tone: "running", busy: true }, label: "离开工位",
         title: "在手机上处理审批",
-        body: "手机远程要先在设置里开启，手机扫码配对一次。之后会话需要你时，Bark（iPhone App）会推送通知，点开就是手机浏览器里的同一个对话，可以批准命令、回答提问或者发消息。",
+        body: "在「设置 → 移动端」开启远程访问后扫码配对，支持局域网 / Tailscale 和 P2P 直连（可选自建中转服务器与分享链接）。需要通知时可在「设置 → 通知」开启 Bark 推送，点开即可批准命令、回答提问或发消息。",
         demo: "mobile",
       },
       {
         time: "14:00", tone: "done", eyes: { tone: "waiting" }, label: "回到电脑",
-        title: "检查改动",
-        body: "右侧面板的「更改」页签列出这次改过的文件，点开是 diff。对某一行有意见，可以在那一行写评论，再把评论放进输入框发给 Agent。同一排页签里还有文件、终端和浏览器。Claude Code、Codex 和 Kimi 的会话可以自己操作这个浏览器。",
+        title: "检查改动、编辑文件与 Git",
+        body: "右侧面板的「更改」页签支持行内评论、查看提交历史与文件 blame，并在「分支」里新建、切换、合并清理分支；「文件」页签可直接编辑保存（Ctrl+S / ⌘S）。同一排还有终端和浏览器，Claude Code、Codex、Kimi、Antigravity CLI 和 OpenCode 均可操作面板浏览器。",
         demo: "panel",
       },
       {
         time: "17:30", tone: "err", eyes: { tone: "running", quota: 92 }, label: "额度见底",
         title: "额度快用完了",
-        body: "灵动岛的额度环显示 Claude Code、Codex 和 Kimi 的 5 小时和 7 天额度，Opus 这类模型单独计算的周额度也在里面。用到 85% 以上，环会变红。除了 Antigravity CLI，每家都可以保存多个账号来回切换，也可以改用 API 中转。",
+        body: "灵动岛额度环显示 Claude Code、Codex、Kimi、Antigravity CLI（Windows）和 OpenCode（OpenCode Go）的额度，用到 85% 以上会变红。Claude Code、Codex、Kimi、OpenCode 与 Grok 支持多个官方账号，除 Qwen Code 外其余 6 家深度档均支持 API 中转。",
       },
       {
         time: "19:00", tone: "done", eyes: { tone: "running", cue: "star" }, label: "收工",
-        title: "收尾",
-        body: "跑完的会话，头像在灵动岛上会亮一个点。看过的会话可以标记完成，它会移到「已完成」里，以后还能找回来。如果还有会话没跑完，打开「运行时防止休眠」，电脑就不会进入睡眠，屏幕照常熄灭。",
+        title: "收尾与公共记忆",
+        body: "跑完的会话头像在灵动岛亮起提示，标记完成后移入「已完成」。有价值的项目约定会沉淀到「设置 → 记忆」，可按工作区检索、批量确认或遗忘，下次对话也会标注引用了哪几条。",
       },
     ],
     agents: {
-      eyebrow: "五家 Agent",
-      title: "支持五家 AI 编程 CLI",
-      body: "还没装的，可以在设置里安装和登录。Antigravity CLI 在 agy 自己的界面里登录。所需的 hooks 由 Meowo 自动配置。各家能做的事不完全一样，比如额度读数、多账号、让 Agent 操作浏览器，功能页有逐项对照。",
-      more: "查看能力对照",
+      eyebrow: "7 家深度档 + 36 款基础档",
+      title: "支持多达 43 款 AI 编程 CLI",
+      body: "核心 5 家（下图）之外，还深度接入了 Grok 与 Qwen Code（ACP 对话界面），以及 36 款基础档 CLI。没装的 CLI 可以在设置里安装和登录（Antigravity CLI 在 agy 内登录），hooks 自动配置。各家在额度、多账号、中转和浏览器工具上的差异见功能页对照表。",
+      more: "查看完整能力对照",
     },
     trust: {
       eyebrow: "本地优先",
       title: "数据存在你自己的电脑上",
       cells: [
-        { big: "0", title: "台自有服务器", body: "会话和设置只存在本机的 ~/.meowo/ 目录。唯一的例外是 Bark 推送：开启后，推送内容（会话标题、Agent 的最后一句话、打开会话的链接）会经过 Bark 的服务器。" },
-        { big: "MIT", title: "开源", body: "源码和发版流程都在 GitHub 上。安装包由 GitHub Actions 用公开源码构建，应用内更新会校验 minisign 签名。" },
+        { big: "0", title: "台自有服务器", body: "会话、设置和公共记忆只存在本机的 ~/.meowo/ 目录。例外是可选的「设置 → 通知」Bark 推送，以及你自行开启的 P2P 直连/中转服务。" },
+        { big: "MIT", title: "开源", body: "源码和发版流程都在 GitHub 上。安装包由 GitHub Actions 从公开源码构建，应用内更新会校验 minisign 签名；想提前体验新功能可在「设置 → 关于 → 接收试用版」切换。" },
       ],
-      releases: (count, since) => ({ big: String(count), title: "个版本", body: `第一个版本发布于 ${since.slice(0, 4)} 年 ${Number(since.slice(5, 7))} 月，每个版本的改动都写在更新日志里。` }),
+      releases: (count, since, prereleaseCount) => ({
+        big: String(count),
+        title: "个正式版本",
+        body: `首个正式版发布于 ${since.slice(0, 4)} 年 ${Number(since.slice(5, 7))} 月${prereleaseCount > 0 ? `（另有 ${prereleaseCount} 个试用版）` : ""}，每个版本的改动都写在更新日志里。`,
+      }),
     },
     platHead: { eyebrow: "平台", title: "Windows 与 macOS" },
     plats: [
@@ -128,10 +132,10 @@ const CONTENT: Record<Lang, Content> = {
       eyebrow: "// AI coding agent workbench",
       h1a: "Run several AI coding sessions",
       accent: "in one window",
-      lead: "A desktop app. Sessions from Claude Code, Codex, Kimi, Antigravity CLI and OpenCode all run in its chat window. When one is waiting for your approval, the island at the top of the screen alerts you, and away from your computer you can handle it on your phone.",
+      lead: "A desktop app that opens new sessions in chat view by default. Deep integration for Claude Code, Codex, Kimi Code, Antigravity CLI, OpenCode, Grok and Qwen Code, plus 36 basic-tier CLIs. The island alerts you when a session waits, and you can handle approvals from your phone.",
       github: "GitHub",
       note: "Open source · MIT · Windows & macOS · no AI CLI needed upfront",
-      works: "Works with",
+      works: "Core deep integrations",
     },
     day: {
       eyebrow: "A day with Meowo",
@@ -141,8 +145,8 @@ const CONTENT: Record<Lang, Content> = {
     nodes: [
       {
         time: "09:00", tone: "run", eyes: { tone: "running", cue: "surprised" }, label: "Start",
-        title: "Start several sessions",
-        body: "In the chat window, pick an agent and a folder and type the first message. You can run several sessions at once with different agents, for example Claude Code refactoring the login page, Kimi fixing a payment callback and Codex adding tests. Tool calls fold into one line in the conversation, and menus from the terminal show up as buttons.",
+        title: "Start several sessions in workspaces",
+        body: "Pick an agent and a multi-folder workspace to start in chat view by default, or let a main session dispatch subtasks in parallel. Tool calls fold into one line, terminal menus show up as buttons, and drafts with annotated images save automatically.",
         demo: "chat",
       },
       {
@@ -154,43 +158,43 @@ const CONTENT: Record<Lang, Content> = {
       {
         time: "12:30", tone: "run", eyes: { tone: "running", busy: true }, label: "Away from the desk",
         title: "Handle the approval on your phone",
-        body: "Turn on phone access in Settings and pair your phone once by scanning a QR code. After that, Bark (an iPhone app) sends a notification when a session needs you. It opens the same conversation in your phone's browser, where you can approve commands, answer questions or send messages.",
+        body: "Turn on remote access under Settings → Mobile and pair once with a QR code, over LAN / Tailscale or P2P direct connection (with optional self-hosted relay and share link). Enable Bark push under Settings → Notifications to jump straight into the session.",
         demo: "mobile",
       },
       {
         time: "14:00", tone: "done", eyes: { tone: "waiting" }, label: "Back at the desk",
-        title: "Review the changes",
-        body: "The Changes tab in the right panel lists the files that were edited. Open one to see the diff. If you disagree with a line, comment on it and add the comment to the message box for the agent. Files, Terminal and Browser tabs sit in the same row. Claude Code, Codex and Kimi sessions can operate that browser on their own.",
+        title: "Review changes, edit files & Git",
+        body: "The Changes tab supports line comments, commit history, file blame, and branch create/switch/cleanup. The Files tab lets you edit and save in place (Ctrl+S / ⌘S). Terminal and Browser sit in the same row; Claude Code, Codex, Kimi, Antigravity CLI and OpenCode can all drive the panel browser.",
         demo: "panel",
       },
       {
         time: "17:30", tone: "err", eyes: { tone: "running", quota: 92 }, label: "Quota running low",
         title: "Quota is almost used up",
-        body: "The quota ring on the island shows 5-hour and 7-day quota for Claude Code, Codex and Kimi, including separate weekly quota for models such as Opus. Past 85%, the ring turns red. Every agent except Antigravity CLI can keep several accounts to switch between, or you can use an API relay instead.",
+        body: "The quota ring tracks Claude Code, Codex, Kimi, Antigravity CLI (Windows) and OpenCode (OpenCode Go), turning red past 85%. Claude Code, Codex, Kimi, OpenCode and Grok support multiple official accounts, and all deep-tier agents except Qwen Code support API relay.",
       },
       {
         time: "19:00", tone: "done", eyes: { tone: "running", cue: "star" }, label: "Wrap up",
-        title: "End of the day",
-        body: "When a session finishes, its icon on the island shows a dot. Once you've looked at it, mark it done and it moves to Done, where you can find it later. If something is still running, turn on keep-awake: the computer won't sleep, and the screen still turns off.",
+        title: "Wrap up & shared memory",
+        body: "Finished sessions show a dot on the island and move to Done once reviewed. Project conventions can live in Settings → Memory, where you can search by workspace, batch-confirm or forget items, and see which memories each chat referenced.",
       },
     ],
     agents: {
-      eyebrow: "Five agents",
-      title: "Works with five AI coding CLIs",
-      body: "If a CLI isn't installed yet, you can install it and sign in from Settings. For Antigravity CLI, you sign in inside agy itself. Meowo sets up the hooks it needs. The agents differ in what they support, such as quota readouts, multiple accounts and letting the agent operate the browser. The features page compares them.",
-      more: "Compare agents",
+      eyebrow: "7 deep-tier + 36 basic-tier",
+      title: "Works with 43 AI coding CLIs",
+      body: "Alongside the five shown here, Meowo adds deep ACP chat integration for Grok and Qwen Code plus 36 basic-tier CLIs. Install and sign in from Settings (Antigravity CLI signs in inside agy); hooks are wired automatically. See the full matrix on the features page for quota, account, relay and browser differences.",
+      more: "Compare all agents",
     },
     trust: {
       eyebrow: "Local-first",
       title: "Your data stays on your computer",
       cells: [
-        { big: "0", title: "servers of our own", body: "Sessions and settings are stored only in ~/.meowo/ on your machine. The one exception is Bark push: when it's on, each push (session title, the agent's last message, a link to the session) goes through Bark's server." },
-        { big: "MIT", title: "Open source", body: "The source and the release process are on GitHub. Installers are built by GitHub Actions from the public source, and in-app updates check a minisign signature." },
+        { big: "0", title: "servers of our own", body: "Sessions, settings and shared memory stay under ~/.meowo/ on your machine. Exceptions are optional Bark push under Settings → Notifications and any P2P/relay service you enable." },
+        { big: "MIT", title: "Open source", body: "Source and release builds live on GitHub Actions, and in-app updates verify a minisign signature. Opt into previews under Settings → About → Get beta versions." },
       ],
-      releases: (count, since) => ({
+      releases: (count, since, prereleaseCount) => ({
         big: String(count),
-        title: "releases",
-        body: `The first release came out in ${new Date(`${since}-01T00:00:00Z`).toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" })}. Every release has notes in the changelog.`,
+        title: "stable releases",
+        body: `First stable release in ${new Date(`${since}-01T00:00:00Z`).toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" })}${prereleaseCount > 0 ? ` (${prereleaseCount} pre-releases separately)` : ""}. Every version is documented in the changelog.`,
       }),
     },
     platHead: { eyebrow: "Platforms", title: "Windows and macOS" },
@@ -236,9 +240,10 @@ function NodeDemo({ demo, lang }: { demo: Demo; lang: Lang }) {
 
 export default async function HomeContent({ lang }: { lang: Lang }) {
   const [release, stats] = await Promise.all([getLatestRelease(), getReleaseStats()]);
-  const d = getDict(lang);
   const c = CONTENT[lang];
-  const trustCells = stats ? [...c.trust.cells, c.trust.releases(stats.count, stats.since)] : c.trust.cells;
+  const trustCells = stats
+    ? [...c.trust.cells, c.trust.releases(stats.count, stats.since, stats.prereleaseCount)]
+    : c.trust.cells;
 
   return (
     <main>
@@ -258,6 +263,7 @@ export default async function HomeContent({ lang }: { lang: Lang }) {
           <div className="hero-cta">
             <DownloadButton
               lang={lang}
+              version={release?.tag}
               windows={release?.windows ?? null}
               macosArm={release?.macosArm ?? null}
               macosIntel={release?.macosIntel ?? null}
@@ -284,8 +290,8 @@ export default async function HomeContent({ lang }: { lang: Lang }) {
           </div>
           <div className="hero-stage">
             <div className="stage">
-              {/* 灵动岛演示：iframe 里是应用真实的灵动岛组件 + 假数据（app/src/demo/IslandStage.tsx） */}
-              <DemoFrame lang={lang} />
+              {/* 灵动岛演示：首屏主演示 eager 加载避免白屏（app/src/demo/IslandStage.tsx） */}
+              <DemoFrame lang={lang} eager />
             </div>
           </div>
         </div>

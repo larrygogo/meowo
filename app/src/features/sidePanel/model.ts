@@ -47,6 +47,8 @@ export type SessionPanelModel = {
   onMention: ((rel: string) => void) | null;
   /** 「更改」失败提示里的「交给 agent」。手机没有，不给。 */
   onInsertPrompt: ((text: string) => void) | null;
+  /** diff 详情工具栏「插入输入框并回到对话」（评论闭环）。 */
+  onInsertCommentsAndReveal?: (() => void) | null;
   /** 会话的 Lead 任务（与停靠区共用一份）；null = 没接 Lead。 */
   lead: LeadTaskState | null;
   /** 当前会话归属的事项数据（进展页签用）；null = 普通对话，未关联事项。 */
@@ -58,14 +60,14 @@ export type SessionPanelModel = {
 export function useSessionPanelModel(model: SessionPanelModel): SessionPanelModel {
   const {
     sessionId, cwd, summary, repos, selectedRoot, onSelectRoot, onChanged, comments, onAddComment, onRemoveComment,
-    touchedPaths, turnTouchedPaths, browserSuggestions, onMention, onInsertPrompt, lead, itemData, tasks,
+    touchedPaths, turnTouchedPaths, browserSuggestions, onMention, onInsertPrompt, onInsertCommentsAndReveal, lead, itemData, tasks,
   } = model;
   return useMemo(() => ({
     sessionId, cwd, summary, repos, selectedRoot, onSelectRoot, onChanged, comments, onAddComment, onRemoveComment,
-    touchedPaths, turnTouchedPaths, browserSuggestions, onMention, onInsertPrompt, lead, itemData, tasks,
+    touchedPaths, turnTouchedPaths, browserSuggestions, onMention, onInsertPrompt, onInsertCommentsAndReveal, lead, itemData, tasks,
   }), [
     sessionId, cwd, summary, repos, selectedRoot, onSelectRoot, onChanged, comments, onAddComment, onRemoveComment,
-    touchedPaths, turnTouchedPaths, browserSuggestions, onMention, onInsertPrompt, lead, itemData, tasks,
+    touchedPaths, turnTouchedPaths, browserSuggestions, onMention, onInsertPrompt, onInsertCommentsAndReveal, lead, itemData, tasks,
   ]);
 }
 

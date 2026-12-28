@@ -22,6 +22,7 @@ import { AppModal } from "../AppModal";
 import { Dropdown } from "../menu";
 import { busyProps } from "../../busyButton";
 import { ModelPicker } from "./RelayAccess";
+import { SecretInput } from "./SecretInput";
 import { Switch } from "./widgets";
 
 export function ApiAccountModal({ provider, agentName, relay, modelOptional, profile, onClose, onSaved }: {
@@ -85,10 +86,13 @@ export function ApiAccountModal({ provider, agentName, relay, modelOptional, pro
       .finally(() => { if (seq === modelsSeq.current) setModelsLoading(false); });
   };
 
-  const ready =
-    baseUrl.trim() !== ""
-    && (secret.trim() !== "" || !!editing?.api.has_secret)
-    && (modelOptional || model.trim() !== "");
+  const missingFields = [
+    ...(baseUrl.trim() === "" ? [a.apiBaseUrl] : []),
+    ...((secret.trim() === "" && !editing?.api.has_secret) ? [a.apiKey] : []),
+    ...(!modelOptional && model.trim() === "" ? [a.apiModel] : []),
+  ];
+  const ready = missingFields.length === 0;
+  const editCoverageHint = a.apiEditCoverage;
 
   const save = async () => {
     if (saving || !ready) return;
@@ -142,7 +146,7 @@ export function ApiAccountModal({ provider, agentName, relay, modelOptional, pro
         </label>
         <label className="acct-modal-field">
           <span className="acct-modal-label">{a.apiKey}</span>
-          <input
+          <SecretInput
             className="ns-input acct-modal-input"
             spellCheck={false}
             autoComplete="off"
@@ -221,6 +225,14 @@ export function ApiAccountModal({ provider, agentName, relay, modelOptional, pro
           </div>
         )}
       </div>
+      {editing?.id && profile?.active && (
+        <div className="row-desc is-full acct-api-note">{editCoverageHint}</div>
+      )}
+      {!ready && (
+        <div className="row-desc is-full acct-api-missing" role="status">
+          {t.relay.missingFields(missingFields)}
+        </div>
+      )}
       {error && <div className="chat-modal-error" role="alert">{error}</div>}
       <div className="chat-modal-actions">
         <button type="button" className="ns-btn" onClick={onClose}>{a.cancelEdit}</button>

@@ -2,12 +2,14 @@
 // 文件夹「一项一块」：灰底圆角块、行尾明确的移除钮、底部整条「添加文件夹」（taste I18：要经常改的
 // 结构化条目，每项要有边界、操作要看得见）。保存只改登记，从不动磁盘上的文件夹。
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import { folderName, pathKey, tildePath } from "../../paths";
 import { AppModal } from "../AppModal";
 import { remoteUi } from "../../remoteMode";
+import { useRemotePhone } from "./useMediaQuery";
 import { DirBrowseSheet } from "./NewSessionPhone";
 import { Icon } from "../../icons/Icon";
 import { icFolder } from "../../icons/glyphs";
@@ -33,6 +35,7 @@ function browseStart(rows: readonly Row[]): string {
 
 function WorkspaceEditor({ req }: { req: EditorRequest }) {
   const t = useT();
+  const isPhone = useRemotePhone();
   const workspaces = useWorkspaces();
   const editing = req.hub ? workspaces.find((ws) => pathKey(ws.hub) === pathKey(req.hub!)) ?? null : null;
   const [name, setName] = useState(editing?.name ?? "");
@@ -109,7 +112,7 @@ function WorkspaceEditor({ req }: { req: EditorRequest }) {
         <input
           className="ns-input"
           value={name}
-          autoFocus
+          autoFocus={!isPhone}
           maxLength={60}
           placeholder={t.chat.wsEditorNamePlaceholder}
           data-testid="ws-editor-name"
@@ -156,7 +159,11 @@ function WorkspaceEditor({ req }: { req: EditorRequest }) {
         </button>
       </div>
     </AppModal>
-    {browsing && <DirBrowseSheet aboveModal start={browseStart(rows)} onPick={(dir) => addPaths([dir])} onClose={() => setBrowsing(false)} />}
+    {/* 挂到 body：AppModal 同样 portal 到 body 并给兄弟节点（含 #root）加 inert，不 portal 的话手机目录面板会被锁成不可点。 */}
+    {browsing && createPortal(
+      <DirBrowseSheet aboveModal start={browseStart(rows)} onPick={(dir) => addPaths([dir])} onClose={() => setBrowsing(false)} />,
+      document.body,
+    )}
     </>
   );
 }

@@ -95,7 +95,7 @@ describe("切会话的存取", () => {
     expect(result.current.attachments).toEqual([]);
     // 回到 7：拿回刚才存的。
     draft = result.current.takeDraft(8, 7, false);
-    expect(draft).toEqual({ prompt: "A 的草稿", attachments: [file("C:/x.txt")] });
+    expect(draft).toEqual({ prompt: "A 的草稿", attachments: [file("C:/x.txt")], selectionStart: 0, selectionEnd: 0 });
     act(() => result.current.applyDraft(draft));
     expect(result.current.prompt).toBe("A 的草稿");
     expect(result.current.attachments).toEqual([file("C:/x.txt")]);
@@ -105,7 +105,7 @@ describe("切会话的存取", () => {
     const { result } = setup({ sessionId: -2 });
     act(() => result.current.setPrompt("新会话第一句"));
     const draft = result.current.takeDraft(-2, 40, true);
-    expect(draft).toEqual({ prompt: "新会话第一句", attachments: [] });
+    expect(draft).toEqual({ prompt: "新会话第一句", attachments: [], selectionStart: 0, selectionEnd: 0 });
     // 旧编号没有留下草稿：再切回 -2 取到的是空。
     expect(result.current.takeDraft(40, -2, false)).toBeUndefined();
   });

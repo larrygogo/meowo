@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { busyProps } from "../../busyButton";
 import type { Delegation } from "../../generated/contracts/Delegation";
 import { useVisibleInterval } from "../../hooks/useVisibleInterval";
@@ -10,7 +10,7 @@ import { imeComposing } from "../../ime";
 import { durationText } from "../../views/chat/shared";
 import { enterIntent, enterKeyHint } from "../composer/promptKeys";
 import { taskState } from "./TaskEvents";
-import { taskEnded, taskNeedsYou } from "./taskList";
+import { taskEnded, taskName, taskNeedsYou } from "./taskList";
 import type { TaskActions } from "./useTaskActions";
 
 const MARKS: Partial<Record<Delegation["state"], Glyph>> = {
@@ -76,4 +76,65 @@ export function TaskField({ kind, actions }: { kind: "answer" | "add"; actions: 
     </div>
     {invalid && <div role="alert" className="task-problem">{t.tooLong}</div>}
   </>;
+}
+
+/** 停止执行者：轻量二次点击确认（3 秒内未再点自动复原），避免单点误停运行中的任务。 */
+export function StopTaskButton({
+  task,
+  busy,
+  onStop,
+  variant = "icon",
+}: {
+  task: Delegation;
+  busy: boolean;
+  onStop: () => void;
+  variant?: "icon" | "secondary";
+}) {
+  const { delegation: t } = useT();
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    if (!armed) return;
+    const timer = window.setTimeout(() => setArmed(false), 3000);
+    return () => window.clearTimeout(timer);
+  }, [armed]);
+  const name = taskName(task.goal);
+  const label = t.stopOne(name);
+  const click = () => {
+    if (busy) return;
+    if (!armed) {
+      setArmed(true);
+      return;
+    }
+    setArmed(false);
+    onStop();
+  };
+  if (variant === "secondary") {
+    return (
+      <button
+        type="button"
+        className={"btn-secondary task-stop-btn" + (armed ? " is-armed" : "")}
+        aria-label={armed ? label : t.stop}
+        aria-pressed={armed}
+        data-armed={armed || undefined}
+        data-tip={armed ? label : t.stop}
+        {...busyProps(busy, click)}
+      >
+        <Icon glyph={icStopCircle} size={14} />
+        <span>{armed ? label : t.stop}</span>
+      </button>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className={"icon-btn task-stop" + (armed ? " is-armed" : "")}
+      aria-label={label}
+      aria-pressed={armed}
+      data-armed={armed || undefined}
+      data-tip={armed ? label : t.stop}
+      {...busyProps(busy, click)}
+    >
+      <Icon glyph={icStopCircle} size={16} />
+    </button>
+  );
 }

@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 // Tauri 事件反而直接给**源路径**,附件协议正好只要路径)。
 import { folderName, pathKey } from "../paths";
 import { COMPACTING_ACTIVITY } from "../activity";
-import { agentChatUi, attachBackgroundSession, getLiveSessionsPage, itemLinkSession, promptQueueRetry, sendAcpPrompt, stopAcpSession, CHAT_SESSION_MARKER, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow, refreshSessionModel, refreshSessionTodos, sessionLaunchSelections, historyTone, historyTurnTone, writeManagedTerminal, type ChatHistory, type ChatItem, type ChatUi, type ItemDto, type ItemLedgerEntryDto, type LiveSession, type PendingApproval } from "../api";
+import { agentChatUi, attachBackgroundSession, getLiveSessionsPage, itemLinkSession, promptQueueRetry, sendAcpPrompt, stopAcpSession, CHAT_SESSION_MARKER, isExternallyHeld, managedTerminalBinding, managedTerminalPendingLaunch, managedTerminalScreen, managedTerminalSnapshot, openNewSessionWindow, refreshSessionModel, refreshSessionTodos, sessionLaunchSelections, historyTone, historyTurnTone, writeManagedTerminal, type BrowserPaneInfo, type ChatHistory, type ChatItem, type ChatUi, type ItemDto, type ItemLedgerEntryDto, type LiveSession, type PendingApproval } from "../api";
 import { useTauriEvent } from "../hooks/useTauriEvent";
 import { useT } from "../i18n";
 import { runningSendMode } from "./chat/sendCopy";
@@ -119,8 +119,11 @@ import { listAgents, type AgentDescriptor } from "../api";
 // 「切换引擎」分组的目标 agent 图标（前端资产表，未知 id 走中性兜底）。
 import { agentAssets, tintStyle } from "../providers";
 import { useItems } from "../features/items/useItems";
+import { OpenItemContext } from "../features/items/ItemEventLine";
+import { ImageReplyContext } from "./chat/imageReply";
 import { buildChildSessionPrompt, buildStartItemPrompt, itemContextBlock, itemHasRichProgress } from "../features/items/itemPrompt";
 import { icChevronLeft } from "../icons/glyphs.chat";
+import { icClose } from "../icons/glyphs";
 import { Icon } from "../icons/Icon";
 
 
@@ -206,11 +209,21 @@ export function ChatWindow() {
   } = useSessionView({ sessionId, scope: sessionScope, hasTerminal: caps.terminal, cliView });
   const [sending, setSending] = useSessionState(sessionScope, false);
   const [sendError, setSendErrorText] = useSessionState(sessionScope, "");
+  // 草稿保存失败走独立轻提示，避免覆盖当前会话的发送错误。
+  const [draftSaveNotice, setDraftSaveNotice] = useState<string | null>(null);
   useEffect(() => {
-    const warn = () => setSendErrorText(t.chat.saveDraftFailed);
+    const warn = (event: Event) => {
+      const title = (event as CustomEvent<{ draftTitle?: string }>).detail?.draftTitle;
+      setDraftSaveNotice(title ? `${title} · ${t.chat.saveDraftFailed}` : t.chat.saveDraftFailed);
+    };
     window.addEventListener("draft-save-error", warn);
     return () => window.removeEventListener("draft-save-error", warn);
-  }, [setSendErrorText, t]);
+  }, [t]);
+  useEffect(() => {
+    if (!draftSaveNotice) return;
+    const timer = window.setTimeout(() => setDraftSaveNotice(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [draftSaveNotice]);
   // 错误条上的出路（重试 / 看终端画面，见 chat/SendErrorExits）。和错误文案一起写、一起清：
   // 任何一次 setSendError（换成别的错误、打字清空、发送前复位）都把上一条的出路作废，
   // 「重试」不会挂到不相干的下一条错误上。
@@ -924,7 +937,7 @@ export function ChatWindow() {
   const {
     followRef, touchingRef, atBottom, setAtBottom,
     onScroll, jumpToLatest, revealAt, unseenCount,
-  } = useStickToBottom({ scrollRef, visible: chatShown, view: rowsView, scope: sessionScope });
+  } = useStickToBottom({ scrollRef, visible: chatShown, view: rowsView, scope: sessionScope, sessionId });
   // 手机上键盘弹着时拖动对话就收键盘。
   useDismissKeyboardOnDrag(scrollRef);
 
@@ -1084,7 +1097,7 @@ export function ChatWindow() {
       selectSession(main.sessionId);
       return;
     }
-    const { prompt: initPrompt, attachments: initAtts } = buildStartItemPrompt(item);
+    const { prompt: initPrompt, attachments: initAtts } = buildStartItemPrompt(item, t.items.promptLabels);
     openNewSessionForItem({
       cwd: item.workspaceCwd,
       itemId: item.id,
@@ -1092,14 +1105,14 @@ export function ChatWindow() {
       itemTitle: item.title,
       itemSourceLabel: item.sourceLabel || null,
       draftItem: true,
-      itemContext: itemContextBlock(item),
+      itemContext: itemContextBlock(item, t.items.promptLabels),
       initialPrompt: initPrompt,
       initialAttachments: initAtts,
     });
-  }, [itemsState.byId, openNewSessionForItem, selectSession]);
+  }, [itemsState.byId, openNewSessionForItem, selectSession, t.items.promptLabels]);
 
   const spawnChildForItem = useCallback((item: ItemDto, entry?: ItemLedgerEntryDto | null) => {
-    const { prompt: initPrompt, attachments: initAtts } = buildChildSessionPrompt(item, entry);
+    const { prompt: initPrompt, attachments: initAtts } = buildChildSessionPrompt(item, entry, t.items.promptLabels);
     openNewSessionForItem({
       cwd: item.workspaceCwd,
       itemId: item.id,
@@ -1108,10 +1121,11 @@ export function ChatWindow() {
       initialPrompt: initPrompt,
       initialAttachments: initAtts,
     });
-  }, [openNewSessionForItem]);
+  }, [openNewSessionForItem, t.items.promptLabels]);
 
   const itemPanelData = useMemo(() => {
     if (!currentItem) return null;
+    const mainSessionId = currentItem.sessions.find((s) => s.role === "main")?.sessionId ?? null;
     return {
       item: currentItem,
       allItems: itemsState.items,
@@ -1124,9 +1138,22 @@ export function ChatWindow() {
         onSpawnChild: spawnChildForItem,
         onSelectSession: selectSession,
         onOpenItem: openDraftItem,
+        onMerged: () => { itemsState.refresh(); },
+        onInsertResultToParent: mainSessionId != null && mainSessionId !== sessionId
+          ? (text: string) => {
+            selectSession(mainSessionId);
+            window.setTimeout(() => {
+              insertPanelPrompt(text);
+              promptInputRef.current?.focus({ preventScroll: true });
+            }, 0);
+          }
+          : (text: string) => {
+            insertPanelPrompt(text);
+            promptInputRef.current?.focus({ preventScroll: true });
+          },
       },
     };
-  }, [currentItem, itemsState.items, itemSessionsIndex, insertPanelPrompt, spawnChildForItem, selectSession, openDraftItem]);
+  }, [currentItem, itemsState, itemSessionsIndex, insertPanelPrompt, spawnChildForItem, selectSession, openDraftItem, sessionId]);
   useEffect(() => {
     if (remoteUi() || pageCovered || sessionId <= 0) return;
     // 快速切走时后台轮询可能看不到这次打开，前台直接确认已读。
@@ -1149,6 +1176,8 @@ export function ChatWindow() {
     agents: agentsForOptions,
     onSelectSession: selectSession,
   });
+  const insertCommentsRef = useRef<(() => void) | null>(null);
+  const onInsertCommentsAndReveal = useCallback(() => { insertCommentsRef.current?.(); }, []);
   const panelHost = useSidePanelHost({
     tasks: remoteUi() ? null : tasks,
     sessionId,
@@ -1167,8 +1196,14 @@ export function ChatWindow() {
     compact: compactChrome,
     onMention: mentionPath,
     onInsertPrompt: insertPanelPrompt,
+    onInsertCommentsAndReveal,
     itemData: itemPanelData,
   });
+  insertCommentsRef.current = () => {
+    if (panelHost.diffMax) panelHost.panelActions.hide();
+    composer.insertReviewComments(panelHost.reviewComments, cwd);
+    promptInputRef.current?.focus({ preventScroll: true });
+  };
   const { panelState, panelActions, effectiveSummary } = panelHost;
   const { leadState, leadTab } = panelHost.lead;
   // 空会话欢迎面板的事实条与起手入口。git 摘要是改动面板已在拉的同一份，不额外查询。
@@ -1232,6 +1267,27 @@ export function ChatWindow() {
     // 这里读不到任何东西，不写库。
     void refreshSessionModel(sessionId).catch(() => {});
   }, [sessionId]);
+
+  // QuickSwitcher 与侧栏搜索 Enter 后把焦点交回输入框；跨 webview 浏览器交还（browser-pane-state
+  // 的 agentPaused 由 true -> false）同样把焦点交回主对话窗输入框。
+  useEffect(() => {
+    if (remoteUi()) return;
+    const onFocusComposer = () => {
+      if (viewRef.current !== "chat") return;
+      promptInputRef.current?.focus({ preventScroll: true });
+    };
+    window.addEventListener("meowo-focus-composer", onFocusComposer);
+    return () => window.removeEventListener("meowo-focus-composer", onFocusComposer);
+  }, [viewRef]);
+  const browserPausedRef = useRef(new Map<number, boolean>());
+  useTauriEvent<BrowserPaneInfo>("browser-pane-state", ({ payload }) => {
+    const prev = browserPausedRef.current.get(payload.id) ?? false;
+    const next = !!payload.agentPaused;
+    browserPausedRef.current.set(payload.id, next);
+    if (!remoteUi() && prev && !next && payload.owner === activeSessionRef.current && viewRef.current === "chat") {
+      promptInputRef.current?.focus({ preventScroll: true });
+    }
+  });
 
   // 被带去某个会话（点卡片、通知、新会话 reveal）时新建页 / 管理页让位。
   useTauriEvent<number>("chat-session-changed", (event) => {
@@ -1550,6 +1606,8 @@ export function ChatWindow() {
   return (
     <DelegationEditors>
     <ChatSessionContext.Provider value={sessionId !== 0 ? sessionId : null}>
+    <ImageReplyContext.Provider value={replyWithImage}>
+    <OpenItemContext.Provider value={openDraftItem}>
     <ChatWindowShell
       layout={chatShell}
       panes={panes}
@@ -1751,6 +1809,12 @@ export function ChatWindow() {
           pickModelRef: chatPagePickModelRef,
           welcome: welcomeInfo,
           onPickStarter: pickStarter,
+          review: {
+            comments: panelHost.reviewComments.list,
+            onClear: panelHost.reviewComments.clear,
+            onRestore: panelHost.reviewComments.restore,
+            onInsert: () => composer.insertReviewComments(panelHost.reviewComments, cwd),
+          },
         }}
         contexts={{
           cwd: cwd ?? null, replyWithImage,
@@ -1826,6 +1890,7 @@ export function ChatWindow() {
           gridRef: terminalGridRef,
           onExternalViewers: setExternalViewersOnline,
           findRef: terminalFindRef,
+          onOpenAdmin: openAdmin,
         }}
         terminalApproval={{ present: !!approval, timedOut: approvalTimedOut, countdown: approvalCountdown }}
         copyNotice={copyNotice}
@@ -1972,6 +2037,16 @@ export function ChatWindow() {
         </div>
       )}
     </ChatWindowShell>
+    {draftSaveNotice && (
+      <div className="draft-save-toast" role="alert">
+        <span>{draftSaveNotice}</span>
+        <button type="button" className="icon-btn" aria-label={t.dialog.gotIt} onClick={() => setDraftSaveNotice(null)}>
+          <Icon glyph={icClose} size={12} />
+        </button>
+      </div>
+    )}
+    </OpenItemContext.Provider>
+    </ImageReplyContext.Provider>
     </ChatSessionContext.Provider>
     </DelegationEditors>
   );

@@ -1,5 +1,5 @@
 /* ============================================================
-   Meowo 官网设计系统 v3 — dark-first
+   Meowo 官网设计系统 v3: dark-first
    页面即产品：#0e100f 底 + 青柠 #d4f64c，hairline 分界，mono 点缀
    ============================================================ */
 :root {
@@ -15,11 +15,12 @@
   /* 文字 */
   --text: #e9ebe9;
   --text-dim: #9aa39e;
-  /* 规范值 #6f7873 在 --bg 上只有约 4.2:1，微调到 #77817b 以满足小字 ≥4.5:1（实测约 4.7:1） */
-  --text-faint: #77817b;
+  /* 实测 --text-faint 在 --bg-raise (#151816) 上需达到 ≥4.5:1：#77817b 仅 4.44:1，提亮至 #7f8a83（5.00:1；--bg 上 5.33:1；#1d211e 上 4.55:1） */
+  --text-faint: #7f8a83;
 
   /* 品牌强调（猫眼青柠，与产品深色主题同值；永远压在墨色上用） */
   --accent: #d4f64c;
+  --accent-hover: #c3e63a; /* 同色系略沉，避免 hover 从青柠撕裂到旧翡翠绿 */
   --on-accent: #1c2600; /* accent 实底上的文字 */
   --accent-text: #d4f64c; /* 深色底上的链接 / 文字 accent */
   --accent-soft: rgba(212, 246, 76, 0.12);
@@ -159,7 +160,6 @@ img {
   font-size: clamp(17px, 1.6vw, 18px);
   line-height: 1.65;
   color: var(--text-dim);
-  text-wrap: pretty;
 }
 .faint {
   color: var(--text-faint);
@@ -208,8 +208,12 @@ code.inline {
   font-weight: 600;
 }
 .btn-primary:hover {
-  background: #45e0b5;
+  background: var(--accent-hover);
   transform: translateY(-1px);
+}
+.btn:active,
+.btn-primary:active {
+  transform: scale(0.98);
 }
 .btn-ghost {
   background: transparent;
@@ -262,11 +266,16 @@ code.inline {
   text-decoration: underline;
 }
 .lang-hint button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
   border: 0;
-  padding: 2px 6px;
+  padding: 0;
   color: var(--text-faint);
   background: transparent;
-  font-size: 15px;
+  font-size: 18px;
   line-height: 1;
   cursor: pointer;
   border-radius: 6px;
@@ -289,6 +298,8 @@ code.inline {
   font-weight: 600;
   font-size: 16px;
   letter-spacing: -0.01em;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .nav-brand img {
   width: 26px;
@@ -358,8 +369,8 @@ code.inline {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
+  width: 44px;
+  height: 44px;
   border-radius: 999px;
   color: var(--text-dim);
   transition: color 0.15s, background 0.15s;
@@ -374,8 +385,8 @@ code.inline {
 }
 .nav-burger {
   display: none;
-  width: 38px;
-  height: 38px;
+  width: 44px;
+  height: 44px;
   align-items: center;
   justify-content: center;
   border: 1px solid var(--border);
@@ -392,6 +403,12 @@ code.inline {
   display: none;
 }
 @media (max-width: 900px) {
+  .nav-inner {
+    gap: 12px;
+  }
+  .nav-right {
+    gap: 6px;
+  }
   .nav-menu {
     display: none;
   }
@@ -427,6 +444,18 @@ code.inline {
     color: var(--on-accent);
     border-bottom: none;
     text-align: center;
+  }
+}
+@media (max-width: 480px) {
+  .nav-inner {
+    padding: 0 14px;
+    gap: 8px;
+  }
+  .nav-brand .cn {
+    display: none;
+  }
+  .nav-lang {
+    padding: 0 10px;
   }
 }
 
@@ -907,13 +936,62 @@ code.inline {
   gap: 56px;
   align-items: start;
 }
+.doc-toc-mobile {
+  display: none;
+}
 @media (max-width: 900px) {
   .doc-layout {
     grid-template-columns: 1fr;
-    gap: 28px;
+    gap: 24px;
   }
   .doc-toc {
     display: none;
+  }
+  /* 窄屏保留目录入口但收成可折叠 <details>，避免直接隐藏或挤占整屏正文 */
+  .doc-toc-mobile {
+    display: block;
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-md);
+    background: var(--bg-raise);
+  }
+  .doc-toc-mobile summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+    cursor: pointer;
+    list-style: none;
+  }
+  .doc-toc-mobile summary::-webkit-details-marker {
+    display: none;
+  }
+  .doc-toc-mobile summary .chev {
+    width: 16px;
+    height: 16px;
+    color: var(--text-faint);
+    transition: transform 0.2s;
+  }
+  .doc-toc-mobile[open] summary .chev {
+    transform: rotate(45deg);
+    color: var(--accent-text);
+  }
+  .doc-toc-mobile-links {
+    display: flex;
+    flex-direction: column;
+    padding: 0 16px 12px;
+    border-top: 1px solid var(--hairline);
+  }
+  .doc-toc-mobile-links a {
+    padding: 8px 0;
+    font-size: 14px;
+    color: var(--text-dim);
+    border-bottom: 1px solid var(--hairline);
+  }
+  .doc-toc-mobile-links a:last-child {
+    border-bottom: none;
   }
 }
 .doc-toc {
@@ -1356,6 +1434,22 @@ code.inline {
   html {
     scroll-behavior: auto;
   }
+  /* 兜底关闭按钮、卡片、折叠箭头、导航与链接的过渡和悬停位移 */
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+  .btn:hover,
+  .btn:active,
+  .btn-primary:hover,
+  .btn-primary:active,
+  .fcard:hover,
+  .step:hover,
+  .platform:hover {
+    transform: none !important;
+  }
 }
 
 /* ── Hero 实时演示（DemoFrame）：iframe 内部固定 880×600，外层按宽度整体缩放 ── */
@@ -1665,9 +1759,10 @@ code.inline {
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.07);
 }
 
-/* 五家 Agent 能力对照（components/AgentMatrix.tsx）：窄屏时表格自己横向滚，不撑宽页面 */
+/* 五家及以上 Agent 能力对照（components/AgentMatrix.tsx）：窄屏时表格横向滚且固定首列，纵滚固定表头 */
 .am-scroll {
-  overflow-x: auto;
+  overflow: auto;
+  max-height: 75vh;
   border-radius: var(--r-lg);
   border: 1px solid var(--hairline);
   background: var(--bg-raise);
@@ -1675,7 +1770,8 @@ code.inline {
 .am table {
   width: 100%;
   min-width: 720px;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: 14px;
 }
 .am th,
@@ -1687,9 +1783,15 @@ code.inline {
 .am thead th {
   position: sticky;
   top: 0;
+  z-index: 3;
   background: var(--bg-raise);
   font-weight: 600;
   color: var(--text);
+  box-shadow: inset 0 -1px 0 var(--border);
+}
+.am thead th:first-child {
+  left: 0;
+  z-index: 4;
 }
 .am-agent {
   display: inline-flex;
@@ -1704,6 +1806,17 @@ code.inline {
   font-weight: 500;
   color: var(--text-dim);
   min-width: 180px;
+  background: var(--bg-raise);
+}
+@media (max-width: 760px) {
+  .am tbody th[scope="row"] {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    min-width: 148px;
+    max-width: 170px;
+    box-shadow: inset -1px 0 0 var(--hairline);
+  }
 }
 .am-group th {
   text-align: left !important;
@@ -1737,6 +1850,260 @@ code.inline {
   font-size: 13px;
   color: var(--text-faint);
 }
+.am-extra {
+  margin-top: 24px;
+  padding: 20px 22px;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--hairline);
+  background: var(--bg-raise);
+  font-size: 14px;
+  color: var(--text-dim);
+  line-height: 1.65;
+}
+.am-extra h3 {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 8px;
+}
+.am-extra ul {
+  margin: 10px 0 0 18px;
+}
+.am-extra li {
+  margin-top: 6px;
+}
+.am-extra strong {
+  color: var(--text);
+}
+
+/* ---------- DownloadButton 紧凑元信息与 Intel 备用入口 ---------- */
+.dl-btn-wrap {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.dl-btn-meta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 12.5px;
+  color: var(--text-faint);
+}
+.dl-intel-link {
+  color: var(--text-dim);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-color: var(--border);
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+}
+.dl-intel-link:hover {
+  color: var(--accent-text);
+  text-decoration-color: var(--accent-line);
+}
+
+/* ---------- 下载页：已开始下载引导、卡片内提示、winget 命令 ---------- */
+.dl-started {
+  margin: 0 auto 28px;
+  padding: 18px 22px;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--accent-line);
+  background: rgba(212, 246, 76, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dl-started-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.dl-started h2 {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--accent-text);
+}
+.dl-started p,
+.dl-started ol {
+  font-size: 14px;
+  color: var(--text-dim);
+  line-height: 1.65;
+}
+.dl-started ol {
+  margin: 2px 0 0 20px;
+}
+.dl-started a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.dl-started-close {
+  border: 0;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 20px;
+  line-height: 1;
+  min-width: 32px;
+  min-height: 32px;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.dl-started-close:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.08);
+}
+.dl-card-note {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--hairline);
+  background: var(--bg-sunken);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-dim);
+}
+.dl-card-note strong {
+  color: var(--text);
+}
+.dl-card-note a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.dl-cmd-wrap {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--hairline);
+}
+.dl-cmd-label {
+  font-size: 12.5px;
+  color: var(--text-faint);
+  margin-bottom: 8px;
+}
+.dl-cmd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 8px 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--hairline);
+  background: var(--bg-sunken);
+}
+.dl-cmd code {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--text);
+}
+.dl-cmd-copy {
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 12px;
+  cursor: pointer;
+}
+.dl-cmd-copy:hover {
+  color: var(--text);
+  border-color: rgba(255, 255, 255, 0.2);
+}
+.step p a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* ---------- 手机端展开重型演示帧 ---------- */
+.demo-mobile-card {
+  width: 100%;
+  padding: 20px 18px;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--hairline);
+  background: var(--bg-raise);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.demo-mobile-card p {
+  font-size: 13.5px;
+  color: var(--text-dim);
+  line-height: 1.55;
+  max-width: 300px;
+}
+.demo-mobile-scroll {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--hairline);
+  background: var(--bg-sunken);
+}
+.demo-mobile-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--text-faint);
+  border-bottom: 1px solid var(--hairline);
+  background: var(--bg-raise);
+}
+.demo-mobile-close {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 12px;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+/* ---------- 更新日志：试用版徽章与底链 ---------- */
+.rel-ver-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.rel-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--warn);
+  background: rgba(255, 184, 41, 0.14);
+  border: 1px solid rgba(255, 184, 41, 0.3);
+}
+.rel-more {
+  text-align: center;
+  margin-top: 20px;
+}
+
+/* ---------- 全局 404 双语按钮 ---------- */
+.notfound-actions {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 28px;
+}
+
 .sr-only {
   position: absolute;
   width: 1px;

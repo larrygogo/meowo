@@ -15,6 +15,8 @@ const T = {
     noNotesPre: "这个版本没写发布说明，详见 ",
     noNotesPost: "。",
     gh: "GitHub",
+    prerelease: "试用版",
+    viewAll: "在 GitHub Releases 查看全部历史版本",
   },
   en: {
     eyebrow: "Changelog",
@@ -27,6 +29,8 @@ const T = {
     noNotesPre: "No release notes for this version. See ",
     noNotesPost: ".",
     gh: "GitHub",
+    prerelease: "Pre-release",
+    viewAll: "View all releases on GitHub Releases",
   },
 };
 
@@ -59,30 +63,40 @@ export default async function ChangelogContent({ lang }: { lang: Lang }) {
               {t.emptyPost}
             </p>
           ) : (
-            <div className="timeline">
-              {releases.map((r) => (
-                <Reveal key={r.tag}>
-                  <div className="rel">
-                    <div className="rel-meta">
-                      <span className="ver">{r.tag}</span>
-                      <div className="date">{r.date}</div>
+            <>
+              <div className="timeline">
+                {releases.map((r) => (
+                  <Reveal key={r.tag}>
+                    <div className="rel">
+                      <div className="rel-meta">
+                        <div className="rel-ver-row">
+                          <span className="ver">{r.tag}</span>
+                          {r.prerelease && <span className="rel-badge">{t.prerelease}</span>}
+                        </div>
+                        <div className="date">{r.date}</div>
+                      </div>
+                      <div className="rel-body">
+                        {r.title && <h3>{r.title}</h3>}
+                        {r.bodyHtml ? (
+                          <div className="rel-md" dangerouslySetInnerHTML={{ __html: r.bodyHtml }} />
+                        ) : (
+                          <p className="rel-empty">
+                            {t.noNotesPre}
+                            <a href={`${REPO}/releases/tag/${r.tag}`} target="_blank" rel="noopener noreferrer">{t.gh}</a>
+                            {t.noNotesPost}
+                          </p>
+                        )}
+                      </div>
                     </div>
-                    <div className="rel-body">
-                      {r.title && <h3>{r.title}</h3>}
-                      {r.bodyHtml ? (
-                        <div className="rel-md" dangerouslySetInnerHTML={{ __html: r.bodyHtml }} />
-                      ) : (
-                        <p className="rel-empty">
-                          {t.noNotesPre}
-                          <a href={`${REPO}/releases/tag/${r.tag}`} target="_blank" rel="noopener noreferrer">{t.gh}</a>
-                          {t.noNotesPost}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                </Reveal>
-              ))}
-            </div>
+                  </Reveal>
+                ))}
+              </div>
+              <p className="rel-more">
+                <a className="btn btn-ghost" href={RELEASES} target="_blank" rel="noopener noreferrer">
+                  {t.viewAll}
+                </a>
+              </p>
+            </>
           )}
         </div>
       </section>

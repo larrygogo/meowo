@@ -15,7 +15,7 @@ export function SidebarUsageWarning({ expired, open, onToggle }: {
       aria-haspopup="menu"
       aria-expanded={open}
       aria-label={`${names} · ${t.chat.usageShortExpired}`}
-      title={names}
+      data-tip={names}
       onClick={onToggle}
     >
       <Lucide name="alert" size={12} />

@@ -4,7 +4,7 @@
 //
 // 后端回执（chat_images.rs compare_receipt）：依次是改前、改后、（有变化时）差异图的引用行，最后一行
 // `[Image compare: {JSON}]` 是变化比例、两张图尺寸、变化范围和说明。界面只认统一工具名，不按 Provider 分支。
-import { memo, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { isRemotePath, safeFileSrc } from "../../assetSrc";
 import { useT } from "../../i18n";
 import { fileNameOf, ImageFailure, imageErrorText, lightboxActions, sentImageReceipt, useImageLoad, useInView } from "./ChatImage";
@@ -192,12 +192,10 @@ function CompareCard({ before, after, diff, summary }: { before: string; after: 
     if (selectSide(event.clientX)) return;
     if (ready) setGallery(openIndex());
   };
-  const onClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+  const onClick = () => {
     if (suppressClick.current) {
       suppressClick.current = false;
-      return;
     }
-    selectSide(event.clientX);
   };
   const onDoubleClick = () => {
     if (ready) setGallery(openIndex());
@@ -221,13 +219,15 @@ function CompareCard({ before, after, diff, summary }: { before: string; after: 
       <div
         ref={stageRef}
         className="chat-compare-stage"
-        role="slider"
+        role={view === "diff" ? "button" : "slider"}
         tabIndex={0}
         aria-label={t.chat.compareSlider}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Math.round(split)}
-        aria-valuetext={t.chat.compareSliderValue(Math.round(100 - split))}
+        {...(view === "diff" ? {} : {
+          "aria-valuemin": 0,
+          "aria-valuemax": 100,
+          "aria-valuenow": Math.round(split),
+          "aria-valuetext": t.chat.compareSliderValue(Math.round(100 - split)),
+        })}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
@@ -236,6 +236,17 @@ function CompareCard({ before, after, diff, summary }: { before: string; after: 
         onDoubleClick={onDoubleClick}
         onKeyDown={onKeyDown}
       >
+        {view === "swipe" && ready && (
+          <button
+            type="button"
+            className="chat-compare-zoom"
+            aria-label={t.chat.sentImageOpen}
+            data-tip={t.chat.sentImageOpen}
+            onPointerDown={(event) => event.stopPropagation()}
+            onPointerUp={(event) => event.stopPropagation()}
+            onClick={(event) => { event.stopPropagation(); setGallery(openIndex()); }}
+          >{t.chat.sentImageOpen}</button>
+        )}
         {/* 画布按两张图的真实比例；舞台限高，整页长截图只露顶部一段（双击或按回车看全图）。 */}
         <div className="chat-compare-canvas" style={{ aspectRatio: `${width} / ${height}`, transform: focusShift(tall, bounds, height) }}>
           {view === "swipe" ? (

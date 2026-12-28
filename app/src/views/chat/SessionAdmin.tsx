@@ -473,7 +473,7 @@ export function SessionAdmin({ onBack, onOpen, initialWorkspaces = [], initialSt
               {openIds.length > 0 && <button type="button" className="sa-btn-q" {...busyProps(batching, () => void batch(openIds, true, true, selected))}>{t.admin.markDoneCount(openIds.length)}</button>}
               {doneIds.length > 0 && (reopenIds.length > 0
                 ? <button type="button" className="sa-btn-q" {...busyProps(batching, () => void batch(reopenIds, false, true, new Map(), goneSkipped))}>{t.admin.reopenCount(reopenIds.length)}</button>
-                : <button type="button" className="sa-btn-q" disabled title={t.chat.dirGoneNoReopen}>{t.admin.reopenCount(0)}</button>)}
+                : <button type="button" className="sa-btn-q" aria-disabled="true" data-tip={t.chat.dirGoneNoReopen}>{t.admin.reopenCount(0)}</button>)}
             </div>
           )}
           <div className={"sa-table-card" + (loading && rows ? " is-loading" : "")}>

@@ -10,6 +10,7 @@
 import { pushEscLayer } from "../escLayers";
 import { loadedDict } from "../i18n";
 import { zh } from "../i18n/zh";
+import { remoteUi } from "../remoteMode";
 
 export type RemoteConfirmArgs = {
   title?: string;
@@ -18,6 +19,8 @@ export type RemoteConfirmArgs = {
   confirmLabel?: string | null;
 };
 
+let confirmSeq = 0;
+
 function dict() {
   return document.documentElement.lang === "en" ? loadedDict("en") ?? zh : zh;
 }
@@ -25,6 +28,8 @@ function dict() {
 export function remoteConfirm(args: RemoteConfirmArgs): Promise<boolean> {
   const t = dict();
   return new Promise((resolve) => {
+    const id = ++confirmSeq;
+    const layerToken = `confirm-${id}`;
     const previousFocus = document.activeElement as HTMLElement | null;
     const overlay = document.createElement("div");
     overlay.className = "chat-modal-overlay remote-confirm-overlay";
@@ -35,7 +40,7 @@ export function remoteConfirm(args: RemoteConfirmArgs): Promise<boolean> {
     card.setAttribute("aria-modal", "true");
 
     const title = document.createElement("strong");
-    title.id = `remote-confirm-${Date.now().toString(36)}`;
+    title.id = `remote-confirm-${id}`;
     title.textContent = args.title ?? "";
     card.setAttribute("aria-labelledby", title.id);
 
@@ -61,22 +66,58 @@ export function remoteConfirm(args: RemoteConfirmArgs): Promise<boolean> {
 
     // 对话窗有窗口级「Esc = 拒绝审批」：入栈让它让位（AGENTS：自绘弹层必须接入 escLayers）。
     const popEsc = pushEscLayer();
+    let hasHistoryLayer = false;
     let settled = false;
-    const finish = (value: boolean) => {
+    const finish = (value: boolean, fromHistory = false) => {
       if (settled) return;
       settled = true;
       popEsc();
       document.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("popstate", onPop);
       overlay.remove();
-      previousFocus?.focus?.();
+      if (hasHistoryLayer && !fromHistory) {
+        try {
+          if ((window.history.state as { meowoLayer?: string } | null)?.meowoLayer === layerToken) {
+            window.history.back();
+          }
+        } catch {
+          /* 沙箱环境忽略 */
+        }
+      }
+      if (previousFocus?.isConnected) previousFocus.focus?.();
       resolve(value);
     };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      finish(false);
+    const onPop = (event: PopStateEvent) => {
+      if ((event.state as { meowoLayer?: string } | null)?.meowoLayer === layerToken) return;
+      finish(false, true);
     };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        finish(false);
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const focusables = [cancel, ok];
+      const index = focusables.indexOf(document.activeElement as HTMLButtonElement);
+      event.preventDefault();
+      if (event.shiftKey) {
+        focusables[index <= 0 ? focusables.length - 1 : index - 1].focus();
+      } else {
+        focusables[index === -1 || index >= focusables.length - 1 ? 0 : index + 1].focus();
+      }
+    };
+    if (remoteUi()) {
+      try {
+        const prior = (window.history.state as Record<string, unknown> | null) ?? {};
+        window.history.pushState({ ...prior, meowoLayer: layerToken }, "");
+        hasHistoryLayer = true;
+        window.addEventListener("popstate", onPop);
+      } catch {
+        hasHistoryLayer = false;
+      }
+    }
     cancel.addEventListener("click", () => finish(false));
     ok.addEventListener("click", () => finish(true));
     // 点卡外空白 = 取消（不是同意）：触屏上误触背景最常见，宁可多问一次。

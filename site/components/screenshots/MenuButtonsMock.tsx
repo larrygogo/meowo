@@ -1,6 +1,6 @@
 // 「终端菜单按钮化」示意组件：CLI 在终端弹出的交互菜单（这里是长会话恢复），
 // 在对话窗口里被识别并渲染成可直接点击的按钮。纯展示 mock：aria-hidden、无 button、无动画。
-// 视觉对齐产品的终端 attention 卡（琥珀色系），风格与 ChatWindowMock 一致。
+// 视觉对齐产品的终端 attention 卡（琥珀色系），供功能页展示交互概念。
 
 import React from "react";
 import type { Lang } from "@/lib/i18n";

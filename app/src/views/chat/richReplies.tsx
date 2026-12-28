@@ -12,7 +12,7 @@ import { looksLikeCardReply, parseFormAnswer, type FormCardText } from "./formRe
 import { parseChoiceAnswer, type ChoiceCardText } from "./choiceReply";
 import { CompareMessage } from "./CompareCard";
 
-type Conversation = { items: readonly ChatItem[]; sessionId: number; onPending: () => void };
+type Conversation = { items: readonly ChatItem[]; sessionId: number; onPending: () => void; onOpenItem?: (itemId: number) => void };
 
 export function renderReply(item: ToolCall, result?: ToolOutcome, conversation?: Conversation) {
   const props = { item, result };
@@ -21,7 +21,7 @@ export function renderReply(item: ToolCall, result?: ToolOutcome, conversation?:
   if (isFileTool(item)) return <FileMessage {...props} />;
   if (isNotifyTool(item)) return <NotifyMessage {...props} />;
   if (isViewTool(item)) return <ViewMessage {...props} />;
-  if (isItemTool(item)) return <ItemEventLine {...props} />;
+  if (isItemTool(item)) return <ItemEventLine {...props} onOpenItem={conversation?.onOpenItem} />;
   if (isCopyTool(item)) return <CopyMessage {...props} />;
   if (isChoicesTool(item)) return <ChoiceMessage {...props} {...interaction(choiceFollowUps, choiceText)} />;
   if (isFormTool(item)) return <FormMessage {...props} {...interaction(formFollowUps, parseFormReceipt)} />;

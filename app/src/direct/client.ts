@@ -593,11 +593,45 @@ export async function probeDirect() {
   }
 }
 
+const FIRST_PAIR_KEY = "meowo.remote.firstPair";
+
+export function markFirstPairPending() {
+  try {
+    sessionStorage.setItem(FIRST_PAIR_KEY, "1");
+  } catch { /* 隐私模式忽略 */ }
+}
+
+export function consumeFirstPairPending(): boolean {
+  try {
+    if (sessionStorage.getItem(FIRST_PAIR_KEY) !== "1") return false;
+    sessionStorage.removeItem(FIRST_PAIR_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function pairDirect(key: string) {
+  const stored = "meowo.direct.key";
+  restored = false;
+  // 保留查询参数（例如 ?sessionId=X），只清除 #direct= 配对片段。
+  try {
+    history.replaceState(null, "", location.pathname + location.search);
+  } catch { /* 沙箱化环境可能禁改地址栏 */ }
+  try {
+    localStorage.setItem(stored, key);
+  } catch { /* 无持久化权限时仍可用本次配对 */ }
+  markFirstPairPending();
+  connectDirect(key);
+}
+
 export function bootDirect() {
   const stored = "meowo.direct.key";
   let key = directKeyFromLink(location.href, location.origin);
+  const fromLink = Boolean(key);
   restored = false;
-  if (location.hash) history.replaceState(null, "", "/");
+  // 只清 hash 片段，保留 ?sessionId=X 等深链参数。
+  if (location.hash) history.replaceState(null, "", location.pathname + location.search);
   try {
     if (key) localStorage.setItem(stored, key);
     else {
@@ -605,6 +639,7 @@ export function bootDirect() {
       restored = Boolean(key);
     }
   } catch { /* 无持久化权限时仍可用本次扫码 */ }
+  if (fromLink) markFirstPairPending();
   if ("serviceWorker" in navigator) void enableFiles().catch(() => {});
   connectDirect(key ?? "");
   const resume = () => {

@@ -731,7 +731,9 @@ describe("AccountSection agent 卡", () => {
     api.getRelaySecrets.mockResolvedValue({ claude: "sk-visible-local" });
     render(<AccountSection mode="accounts" />);
     const secret = await screen.findByDisplayValue("sk-visible-local") as HTMLInputElement;
-    // 令牌明文展示：粘贴错一个字符就是 401，用户需要肉眼核对，且仅本机可见。
+    // 统一 SecretInput：默认遮罩防肩窥，点右侧眼睛按钮切明文核对，且仅本机可见。
+    expect(secret.type).toBe("password");
+    fireEvent.click(secret.parentElement!.querySelector<HTMLButtonElement>(".secret-input-toggle")!);
     expect(secret.type).toBe("text");
     fireEvent.change(secret, { target: { value: "" } });
     fireEvent.blur(secret);

@@ -66,6 +66,7 @@ export function QueuedPrompts({
   const [clearing, setClearing] = useState(false);
   useEffect(() => { setExpanded(true); }, [sessionId]);
   const stackRef = useRef<HTMLElement>(null);
+  const lastEditIdRef = useRef<number | null>(null);
   const touch = useRef<{ pointerId: number; id: number; x: number; y: number; startY: number; moved: boolean; target: { id: number; after: boolean } | null } | null>(null);
   const frame = useRef<number | null>(null);
   const heldKey = incoming.filter(waiting).map((item) => item.id).join(",");
@@ -113,7 +114,16 @@ export function QueuedPrompts({
     if (await dismiss(item)) onRestore(item);
   };
 
+  const closeEditor = (restoreFocus = true) => {
+    const id = lastEditIdRef.current;
+    setEditing(null);
+    if (!restoreFocus || id == null) return;
+    requestAnimationFrame(() => {
+      stackRef.current?.querySelector<HTMLButtonElement>(`.chat-queue-row[data-queue-id="${id}"] .chat-queue-tools button`)?.focus({ preventScroll: true });
+    });
+  };
   const startEdit = (item: QueuedPromptDto) => {
+    lastEditIdRef.current = item.id;
     setEditing(item.id);
     setDraft({ prompt: item.draft.prompt, attachments: [...item.draft.attachments] });
   };
@@ -138,10 +148,12 @@ export function QueuedPrompts({
   const save = async () => {
     if (editing == null || !draft || adding > 0) return;
     try {
-      if (await promptQueueEdit(sessionId, editing, draft)) setEditing(null);
+      if (await promptQueueEdit(sessionId, editing, draft)) closeEditor();
       else onError("queue/not_editable");
     } catch (error) {
       onError(error);
+    } finally {
+      onChanged();
     }
   };
 
@@ -337,7 +349,7 @@ export function QueuedPrompts({
               void addFiles(saveFiles(files));
             }}
             onKeyDown={(event) => {
-              if (event.key === "Escape") setEditing(null);
+              if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeEditor(); }
               if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) void save();
             }}
           />
@@ -346,7 +358,7 @@ export function QueuedPrompts({
               <Icon glyph={icPaperclip} size={16} />
             </button>
             <span className="chat-queue-keys">{t.chat.queueEditKeys}</span>
-            <button type="button" className="chat-queue-btn btn-secondary" onClick={() => setEditing(null)}>{t.chat.queueEditCancel}</button>
+            <button type="button" className="chat-queue-btn btn-secondary" onClick={() => closeEditor()}>{t.chat.queueEditCancel}</button>
             <button type="button" className="chat-queue-btn btn-primary" {...busyProps(adding > 0, () => void save())}>{t.chat.queueSave}</button>
           </div>
         </div>

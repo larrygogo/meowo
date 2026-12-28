@@ -27,6 +27,7 @@ export default async function CtaBand({ lang = "zh", title, subtitle }: Props) {
           <div className="hero-cta" style={{ marginTop: 0 }}>
             <DownloadButton
               lang={lang}
+              version={release?.tag}
               windows={release?.windows ?? null}
               macosArm={release?.macosArm ?? null}
               macosIntel={release?.macosIntel ?? null}

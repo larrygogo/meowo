@@ -467,7 +467,7 @@ describe("ChatSidebar", () => {
     expect(document.querySelector(".chat-sidebar-section")).toBeNull();
     const [wsHeading, sessionHeading] = sections.map((h) => h.parentElement as HTMLElement);
     expect(within(wsHeading).getByRole("button", { name: "视图与排序" })).toBeTruthy();
-    expect(within(sessionHeading).getByRole("button", { name: "视图与排序" })).toBeTruthy();
+    expect(within(sessionHeading).queryByRole("button", { name: "视图与排序" })).toBeNull();
     // 「会话」节的全部折叠只折这一节，工作区组不受影响。
     fireEvent.click(within(sessionHeading).getByRole("button", { name: "全部折叠" }));
     expect(heads.map((h) => h.getAttribute("aria-expanded"))).toEqual(["true", "false", "false"]);

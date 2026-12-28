@@ -25,17 +25,24 @@ export default function GlobalNotFound() {
           <section className="pagehead">
             <div className="container" style={{ textAlign: "center" }}>
               <span className="eyebrow">404</span>
-              <h1 className="h1">页面走丢了 / Page not found</h1>
+              <h1 className="h1">
+                <span>页面走丢了</span>
+                <span aria-hidden="true"> · </span>
+                <span lang="en">Page not found</span>
+              </h1>
               <p className="lead">
-                你要找的页面不存在或已被移动。
+                <span>你要找的页面不存在或已被移动。</span>
                 <br />
-                The page you are looking for doesn&rsquo;t exist or has been moved.
+                <span lang="en">The page you are looking for doesn&rsquo;t exist or has been moved.</span>
               </p>
-              <p style={{ marginTop: 28 }}>
-                <Link className="btn btn-primary" href="/">
-                  返回首页 / Back to home
+              <div className="notfound-actions">
+                <Link className="btn btn-primary" href="/" lang="zh-CN">
+                  返回中文首页
                 </Link>
-              </p>
+                <Link className="btn btn-ghost" href="/en/" lang="en">
+                  Back to English home
+                </Link>
+              </div>
             </div>
           </section>
         </main>

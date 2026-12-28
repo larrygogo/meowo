@@ -4,8 +4,6 @@ import { chatVersionOk } from "../sessionSurface";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { confirmAgentUpdate } from "../confirmAgentUpdate";
 import {
-  listAllAgents,
-  recheckAgents,
   openLink,
   availableTerminals,
   setAgentHooks,
@@ -14,10 +12,10 @@ import {
   type ProfileView,
   type ResumeTerminal,
   type Settings,
+  type AgentUpdateInfo,
 } from "../../api";
 import {
   getAccounts,
-  refreshUsage,
   refreshProfileUsage,
   savedProfileUsage,
   checkProviderHooks,
@@ -27,9 +25,6 @@ import {
   agentPathGap,
   addAgentToUserPath,
   openInstallLog,
-  checkAgentUpdates,
-  installedAgentVersions,
-  type AgentUpdateInfo,
   type ProviderAccountPayload,
   type ProviderUsage,
   type UsageLane,
@@ -52,18 +47,21 @@ import { RelayAccess } from "./RelayAccess";
 import { ProfileList } from "./ProfileAccounts";
 import { ApiTokenUsage } from "../usage/ApiTokenUsage";
 import { InfoTip } from "./InfoTip";
+import { SecretInput } from "./SecretInput";
+import type { RegisterDirtyGuard } from "./SharedRules";
+import { useAccountCenterData, type AccountCenterData } from "./useAccountCenterData";
 import { fmtResetIn, fmtUpdatedAt, laneLabel, renderNote, usageFailure, usageFailureText, usageTone, type UsageFailure } from "../usage/usageView";
 import { profileLabel, sameAccountName } from "../../profileLabel";
 import { useTauriEvent } from "../../hooks/useTauriEvent";
 import { ACTIVE_PROFILE_CHANGED } from "../island/useIslandUsage";
-import { useLoginOperations, type LoginOperationState } from "../../hooks/useLoginOperations";
-import { useInstallOperations, type InstallOperationState } from "../../hooks/useInstallOperations";
+import type { LoginOperationState } from "../../hooks/useLoginOperations";
+import type { InstallOperationState } from "../../hooks/useInstallOperations";
 import { isWindows } from "../../platform";
 import { Icon } from "../../icons/Icon";
 import { icAlert, icChevronDown, icDownload, icRefreshCw } from "../../icons/glyphs";
 import { icChevronLeft, icChevronRight } from "../../icons/glyphs.chat";
 import { remoteUi } from "../../remoteMode";
-import { SETTINGS_ACCOUNTS_FOCUS_KEY, SETTINGS_AGENT_KEY } from "../../settingsNav";
+import { SETTINGS_AGENT_KEY } from "../../settingsNav";
 import { icInfo } from "../../icons/glyphs.settings";
 import { busyProps } from "../../busyButton";
 import type { ShareTopic } from "../../generated/contracts/ShareTopic";
@@ -122,7 +120,7 @@ function UsageBar({ lane, label }: { lane: UsageLane; label: string }) {
 
 // 单个 provider 卡片：安装/登录/用量三态。已装且登录 = 现有账号信息 + 用量泳道 + 刷新按钮 + 贴纸显示开关；
 // 已装未登录 = 提示语；未装 = 一键安装按钮。
-function ProviderCard({ provider, name, installed, supportsAccount, supportsLogin = true, supportsLogout = true, supportsApiKeyLogin, supportsProfiles, supportsApiProfiles = false, apiModelOptional = false, movesSessionsAcrossAccounts, profileShares = [], supportsContext, supportsChatUi = false, hookToggle = false, relay, payload, usage, err, onRefresh, installOp, onStartInstall, onCancelInstall, installMode = "app", homepage = null, onRecheck, onLoggedIn, loginState, onStartLogin, onCancelLogin, refreshing, settings, patchSettings, onToggleQuota, usageRefreshedAt, updateInfo, mcpConfigUnreadable = null, embedded = false, part, headExtra, onGoLogin }: {
+function ProviderCard({ provider, name, installed, supportsAccount, supportsLogin = true, supportsLogout = true, supportsApiKeyLogin, supportsProfiles, supportsApiProfiles = false, apiModelOptional = false, movesSessionsAcrossAccounts, profileShares = [], supportsContext, supportsChatUi = false, hookToggle = false, relay, payload, usage, err, onRefresh, installOp, onStartInstall, onCancelInstall, installMode = "app", homepage = null, onRecheck, onLoggedIn, loginState, onStartLogin, onCancelLogin, refreshing, settings, patchSettings, onToggleQuota, usageRefreshedAt, updateInfo, mcpConfigUnreadable = null, embedded = false, part, headExtra, onGoLogin, externalJustInstalled = false }: {
   provider: AgentId;
   /** 展示名，来自后端 list_agents()（产品名，不翻译）。 */
   name: string;
@@ -212,6 +210,8 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
   part?: "agent" | "account";
   /** Agent 页上装完还没登录时的「去登录」：登录按钮在账号页，跳过去。 */
   onGoLogin?: () => void;
+  /** 跨页共享的「刚安装完」信号（Agent 页装完 → 账号页高亮登录）。 */
+  externalJustInstalled?: boolean;
   /** 卡片头最右侧再放一样东西（账号页的「Agent 设置」入口）。 */
   headExtra?: ReactNode;
   /** 后端 `mcp_config_unreadable`：Meowo 发图工具要登记进这家 CLI 的配置文件，但那份文件读不懂（如带注释的 JSONC），
@@ -387,8 +387,9 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
   const [apiKeyValue, setApiKeyValue] = useState("");
   const [apiKeyBusy, setApiKeyBusy] = useState(false);
   const [apiKeyMsg, setApiKeyMsg] = useState<string | null>(null);
-  // 刚装完（本次会话内）→ 把「登录」按钮标为下一步，把「装完 → 登录」串成一条链路。
-  const [justInstalled, setJustInstalled] = useState(false);
+  // 刚装完（本次会话内，含跨页共享信号）→ 把「登录」按钮标为下一步，把「装完 → 登录」串成一条链路。
+  const [justInstalledLocal, setJustInstalled] = useState(false);
+  const justInstalled = justInstalledLocal || externalJustInstalled;
   // 安装耗时 tick：无进度事件的一两分钟里，秒数是「还活着」的唯一证据。仅安装中运转。
   const [installNow, setInstallNow] = useState(0);
   useEffect(() => {
@@ -801,12 +802,11 @@ function ProviderCard({ provider, name, installed, supportsAccount, supportsLogi
         {headExtra}
       </div>
 
-      {/* API Key 输入区：type=password——key 是机密，屏幕上不明示。Enter 提交、Esc 收起。 */}
+      {/* API Key 输入区：默认打码，右侧眼睛可切换核对。Enter 提交、Esc 收起。 */}
       {showAccount && apiKeyOpen && isInstalled && !isLoggedIn && (
         <div className="provider-card-body" data-testid={"agent-api-key-form-" + provider}>
           <div className="profile-add-row">
-            <input
-              type="password"
+            <SecretInput
               className="profile-add-input"
               autoFocus
               placeholder={t.account.apiKeyPlaceholder}
@@ -1093,11 +1093,13 @@ const MISSING_PREVIEW = 7;
 /** Agent 页的两段：账号与用量 / 扩展。共用顶部同一个 Agent 选择器（设置页精简 2026-11-19）。 */
 export type AgentView = "account" | "extensions";
 
-export function AccountSection({ view = "account", onViewChange, showAll = false, mode = "agents", focus = null, onOpenAccounts, onOpenAgents }: {
+export interface AccountSectionProps {
   /** agents：Agent 页（装、更新、打开方式、状态上报、扩展）；accounts：账号页（登录、中转、配额、多账号）。 */
   mode?: "agents" | "accounts";
   /** 别的页要求定位到某一家（nonce 变了就滚过去；agent 页还会展开它）。 */
   focus?: { id: string; nonce: number } | null;
+  /** 引导页「去安装」直达「可以安装」分组的一次性信号。 */
+  installFocusNonce?: number;
   /** Agent 页某一行的「账号 › 管理」：跳到账号页的这一家。 */
   onOpenAccounts?: (id: string) => void;
   /** 账号页某一家的「Agent 设置」：跳回 Agent 页并展开它。 */
@@ -1107,14 +1109,36 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
   onViewChange?: (view: AgentView) => void;
   /// 设置搜索时两段都渲染：折在另一段里的行搜不到就等于没有。
   showAll?: boolean;
-} = {}) {
+  /** 设置中心传入的共享数据源；未传时（单测/独立渲染）退回内部自建一份。 */
+  centerData?: AccountCenterData;
+  /** 脏草稿离开拦截注册器（透传给 AgentLaunchCustom）。 */
+  registerDirtyGuard?: RegisterDirtyGuard;
+}
+
+export function AccountSection(props: AccountSectionProps = {}) {
+  if (props.centerData) return <AccountSectionView {...props} data={props.centerData} />;
+  return <AccountSectionStandalone {...props} />;
+}
+
+function AccountSectionStandalone(props: AccountSectionProps) {
+  const data = useAccountCenterData();
+  return <AccountSectionView {...props} data={data} />;
+}
+
+function AccountSectionView({
+  view = "account",
+  onViewChange,
+  showAll = false,
+  mode = "agents",
+  focus = null,
+  installFocusNonce = 0,
+  onOpenAccounts,
+  onOpenAgents,
+  registerDirtyGuard,
+  data,
+}: AccountSectionProps & { data: AccountCenterData }) {
   const t = useT();
-  // 读取/写入应用设置（用于贴纸配额开关）。patchError 与其它分区同款：保存被拒时
-  // 开关会被回读弹回去，必须有一行说明（S-3）。
   const [settings, patchSettings, patchError, clearPatchError] = useSettingsState();
-  // 顶部下拉选中的 agent id。模型一多，全部竖排要滚半天——改为一次只看一张卡。
-  // 记进 localStorage，跨次打开设置页仍停在上次那个。
-  // 别处（对话页「去安装」）指定了某一家：名单出来后把那一行滚进视野。本页点行展开不滚。
   const scrollPending = useRef(true);
   const [selectedAgent, setSelectedAgent] = useState<string | null>(() => {
     try { return localStorage.getItem(SELECTED_AGENT_KEY); } catch { return null; }
@@ -1123,8 +1147,6 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
     setSelectedAgent(id);
     try { localStorage.setItem(SELECTED_AGENT_KEY, id); } catch { /* 隐私模式禁写：仅失去记忆，不影响切换 */ }
   };
-  // 另一页要求定位到某一家：Agent 页展开它，两页都滚过去。放在 effect 里：渲染期改状态在
-  // 开发版 StrictMode 双渲染下会丢（ref 先记成已处理，状态更新被丢掉）。
   useEffect(() => {
     if (!focus) return;
     if (mode === "agents") pickAgent(focus.id);
@@ -1133,8 +1155,15 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 只认 nonce 变化，pickAgent 每次渲染新建
   }, [focus?.nonce]);
-  // 别的窗口（对话页「去安装」）经 openAgentSettings 指定 agent 时，设置窗若已开着只会被聚焦：
-  // 跟着 storage 事件切过去（只有别的窗口写才触发，本窗 pickAgent 不会自触发）。
+  // 引导页「去安装」：展开全部未装列表并滚动到「可以安装」分组。
+  useEffect(() => {
+    if (mode !== "agents" || installFocusNonce <= 0) return;
+    setShowAllMissing(true);
+    const timer = window.setTimeout(() => {
+      document.querySelector('[data-testid="agent-group-available"]')?.scrollIntoView?.({ block: "start" });
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [installFocusNonce, mode]);
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       if (event.key === SELECTED_AGENT_KEY && event.newValue) {
@@ -1145,89 +1174,35 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
   }, []);
-  const [payloads, setPayloads] = useState<ProviderAccountPayload[]>([]);
-  // usageMap: provider key → 最新 ProviderUsage（缓存先填，联网值覆盖）
-  const [usageMap, setUsageMap] = useState<Record<string, ProviderUsage>>({});
-  const [refreshingSet, setRefreshingSet] = useState<Set<string>>(new Set());
-  // errMap: provider key → 错误类型（unsupported/error/null）
-  const [errMap, setErrMap] = useState<Record<string, UsageFailure | null>>({});
-  // agents: 后端下发的 agent 名单（含展示名与安装态）。前端不再自己维护这份名单。
-  // 初值 null = 检测中：首帧不判定任何一张卡为未安装，避免 listAgents() resolve 前误闪「未安装 + 安装按钮」。
-  const [agents, setAgents] = useState<AgentDescriptor[] | null>(null);
-  // 首次名单查询失败标记：null + 失败曾直接渲染整页空白，分不清「没装任何 agent」和「坏了」。
-  const [agentsError, setAgentsError] = useState(false);
-  // 账号数据（getAccounts）首读失败标记：失败曾静默，已登录会显示成「未登录」。
-  const [accountsError, setAccountsError] = useState(false);
-  const [recheckingAll, setRecheckingAll] = useState(false);
+  const {
+    payloads,
+    usageMap,
+    refreshingSet,
+    errMap,
+    agents,
+    agentsError,
+    accountsError,
+    recheckingAll,
+    recheckError,
+    clearRecheckError,
+    updateMap,
+    usageRefreshedAt,
+    justInstalled,
+    clearJustInstalled,
+    refreshAgentUpdates,
+    refreshInstalled,
+    doRefresh,
+    loadAccounts,
+    recheckAllAgents,
+    recheckOneAgent,
+    loginOperations,
+    installOperations,
+    startLogin,
+  } = data;
   const [showAllMissing, setShowAllMissing] = useState(false);
-  // 展开行里改了新会话默认值：行上的权限徽章跟着重算（值存在 localStorage，不在 React 状态里）。
   const [, setLaunchTick] = useState(0);
   const installed = agents === null ? null : new Set(agents.filter((a) => a.installed).map((a) => a.id));
-  // provider → 版本/更新探测结果。探测失败静默降级为空：版本与更新入口整块不出现，
-  // 不红字、不显示任何错误——版本探测是锦上添花，不该打扰账号页主流程。
-  const [updateMap, setUpdateMap] = useState<Record<string, AgentUpdateInfo>>({});
-  // 两段式：先本机版本（纯本地，亚秒）后联网。联网要等各 agent 的远端源，版本行曾因此迟迟不出现。
-  // 串行而非并发：后者会让两条命令同时对同一 CLI 起 `--version`；串行时第二段直接命中后端版本缓存。
-  const refreshAgentUpdates = () => {
-    installedAgentVersions()
-      .then((list) => {
-        // 只补本机版本、不覆盖已有的联网结果：窗口聚焦重查时，更新入口不该先闪没再回来。
-        // 在 prev 上叠加而非重建：本段返回空表（后端 spawn_blocking 出错会吞成 []）时不能清空
-        // 已有结果；已卸载 agent 的残留由随后的联网结果整表替换清掉（PR #74 review）。
-        setUpdateMap((prev) => {
-          const next: Record<string, AgentUpdateInfo> = { ...prev };
-          list.forEach((info) => {
-            const old = prev[info.provider];
-            next[info.provider] = old ? { ...old, installed_version: info.installed_version } : info;
-          });
-          return next;
-        });
-      })
-      .catch(() => {})
-      .then(() => checkAgentUpdates())
-      .then((list) => {
-        const next: Record<string, AgentUpdateInfo> = {};
-        list.forEach((info) => { next[info.provider] = info; });
-        setUpdateMap(next);
-      })
-      .catch(() => {});
-  };
-  // 重查 agent 名单（安装态会变）。挂载、窗口聚焦、后台安装成功各处复用。
-  // 名单到手后一并刷新版本/更新探测（后端有 10 分钟缓存，聚焦高频不会扇出；
-  // 后端在安装成功后失效版本缓存，install-done 走到这里正好拿到新值）。
-  // 用 listAllAgents：下拉要列出没装的基础档，给它们安装入口。
-  const refreshInstalled = (): Promise<void> =>
-    listAllAgents()
-      .then((list) => {
-        setAgents(list);
-        setAgentsError(false);
-        refreshAgentUpdates();
-      })
-      .catch(() => setAgentsError(true));
-  useEffect(() => { void refreshInstalled(); }, []);
-  // 窗口聚焦：重查安装态 + 账号态。用户常在外部终端完成登录后切回来——此前只查安装态，
-  // 登录超时文案指向的「刷新」按钮在未登录态根本不渲染，登录完成只有重开设置窗才被看见。
-  // 只回填缓存、不逐 provider 联网刷配额（那是挂载/登录成功时的事，聚焦高频不该扇出网络请求）。
-  useEffect(() => {
-    const onFocus = () => {
-      refreshInstalled();
-      getAccounts()
-        .then((ps) => {
-          setAccountsError(false); // 聚焦重试成功即撤掉加载失败横幅
-          setPayloads(ps);
-          setUsageMap((m) => {
-            const next = { ...m };
-            ps.forEach((p) => { if (p.usage && !next[p.provider]) next[p.provider] = p.usage; });
-            return next;
-          });
-        })
-        .catch(() => {});
-    };
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, []);
 
-  // 切换某 provider 在贴纸配额列表中的开关状态
   const toggleQuotaProvider = (provider: string) => {
     if (!settings) return;
     const list = settings.sticker_quota_providers ?? [];
@@ -1236,96 +1211,6 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
       : [...list, provider];
     patchSettings({ sticker_quota_providers: next });
   };
-
-  // provider → 最近一次联网刷新成功的时刻（本次会话内）。缓存预填不算——它的年龄未知。
-  const [usageRefreshedAt, setUsageRefreshedAt] = useState<Record<string, number>>({});
-  const doRefresh = (provider: string) => {
-    setRefreshingSet((s) => new Set([...s, provider]));
-    setErrMap((m) => ({ ...m, [provider]: null }));
-    const startedAt = Date.now();
-    refreshUsage(provider)
-      .then((u) => {
-        setUsageMap((m) => ({ ...m, [provider]: u }));
-        setUsageRefreshedAt((m) => ({ ...m, [provider]: Date.now() }));
-      })
-      .catch((e) => {
-        setErrMap((m) => ({ ...m, [provider]: usageFailure(e) }));
-      })
-      .finally(() => {
-        // 最短转 500ms：本地(codex)/缓存(60s 内)刷新近乎瞬时，否则 spinner 一闪即逝、看不见动画。
-        const wait = Math.max(0, 500 - (Date.now() - startedAt));
-        setTimeout(() => {
-          setRefreshingSet((s) => { const n = new Set(s); n.delete(provider); return n; });
-        }, wait);
-      });
-  };
-
-  // 这家换了账号（手机远程或别的窗口切的）：后端已清掉它的用量缓存。先丢掉页面里属于旧账号的
-  // 额度、刷新时刻和错误，再按新快照重取——聚焦回填只补空位，不处理就一直顶着旧账号的数字
-  // （独立审查 2026-11-15）。只动这一家，不像 loadAccounts 那样扇出全部 provider 联网。
-  useTauriEvent<string>(ACTIVE_PROFILE_CHANGED, ({ payload: provider }) => {
-    const drop = <T,>(m: Record<string, T>) => {
-      if (!(provider in m)) return m;
-      const next = { ...m };
-      delete next[provider];
-      return next;
-    };
-    setUsageMap(drop);
-    setUsageRefreshedAt(drop);
-    setErrMap(drop);
-    getAccounts()
-      .then((ps) => {
-        setAccountsError(false);
-        setPayloads(ps);
-        const row = ps.find((p) => p.provider === provider);
-        if (row?.usage) setUsageMap((m) => ({ ...m, [provider]: row.usage! }));
-        if (row && row.account != null && row.usage_supported && !row.relay_enabled) doRefresh(provider);
-      })
-      .catch(() => setAccountsError(true));
-  });
-
-  // 先从 getAccounts 拿缓存数据快速渲染，再对每个 usage_supported provider 联网刷新。
-  // 挂载时与登录成功后各调一次（登录成功前该 provider 的 account 为 null，卡片显示「未登录」）。
-  const loadAccounts = () => {
-    getAccounts()
-      .then((ps) => {
-        setAccountsError(false);
-        setPayloads(ps);
-        // 用缓存 usage 预填
-        const initial: Record<string, ProviderUsage> = {};
-        ps.forEach((p) => { if (p.usage) initial[p.provider] = p.usage; });
-        setUsageMap(initial);
-        // 对支持用量的 provider 发起联网刷新。过滤与贴纸对齐（Sticker.tsx 同款）：
-        // 未登录/走中转的 provider 发请求纯属浪费，还会把失败写进 errMap 误报。
-        ps.filter((p) => p.account != null && p.usage_supported && !p.relay_enabled)
-          .forEach((p) => doRefresh(p.provider));
-      })
-      // 失败不能静默：缓存 payloads 为空时卡片会把已登录显示成「未登录」。
-      .catch(() => setAccountsError(true));
-  };
-  // 挂在 AccountSection 而不是 keyed ProviderCard 内：切换下拉项不会遗失仍在后端等待的 operationId。
-  const loginOperations = useLoginOperations((event) => {
-    if (event.outcome === "success") loadAccounts();
-  });
-  // 安装状态同理挂页面级：安装动辄一两分钟，切换下拉不能丢转圈态/失败原因（登录早修过同一坑）。
-  const installOperations = useInstallOperations((event) => {
-    if (event.ok) refreshInstalled();
-  });
-  useEffect(() => { loadAccounts(); }, []);
-  // 配额自动刷新：与贴纸同节奏（5 分钟）。设置页开着不动时数据不再越放越陈旧。
-  // 过滤条件与贴纸对齐：已登录 + 支持用量 + 未走中转（未登录/中转发请求纯属浪费还写 errMap）。
-  const payloadsRef = useRef(payloads);
-  payloadsRef.current = payloads;
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      payloadsRef.current
-        .filter((p) => p.account != null && p.usage_supported && !p.relay_enabled)
-        .forEach((p) => doRefresh(p.provider));
-    }, 5 * 60_000);
-    return () => window.clearInterval(id);
-    // doRefresh 每次渲染新建但只用稳定 setter，按挂载一次即可。
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- doRefresh 每次渲染新建但只用稳定 setter，挂载一次即可
-  }, []);
 
   // 三态区分（曾一律 return null 整页空白）：检测中给文案占位；失败给重试；
   // 名单真空（registry 恒非空，纯保底）给空态说明。
@@ -1354,15 +1239,6 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
       ? installedList[0]?.id ?? ""
       : rawList.some((a) => a.id === selectedAgent) ? selectedAgent : "";
   const toggleRow = (id: string) => pickAgent(expanded === id ? "" : id);
-  // 账号页：别处（对话里的 `/usage`）指定了某一家，名单出来后滚到它，只滚这一次。
-  if (mode === "accounts" && payloads.length > 0) {
-    let target: string | null = null;
-    try {
-      target = localStorage.getItem(SETTINGS_ACCOUNTS_FOCUS_KEY);
-      if (target) localStorage.removeItem(SETTINGS_ACCOUNTS_FOCUS_KEY);
-    } catch { /* 隐私模式禁写：不滚 */ }
-    if (target) window.setTimeout(() => document.getElementById("settings-account-" + target)?.scrollIntoView?.({ block: "start" }), 0);
-  }
   if (mode === "agents" && scrollPending.current && expanded) {
     scrollPending.current = false;
     const target = expanded;
@@ -1380,7 +1256,8 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
       embedded={part === "agent"}
       part={part}
       headExtra={headExtra}
-      onGoLogin={part === "agent" && onOpenAccounts ? () => onOpenAccounts(cur.id) : undefined}
+      onGoLogin={part === "agent" && onOpenAccounts ? () => { clearJustInstalled(cur.id); onOpenAccounts(cur.id); } : undefined}
+      externalJustInstalled={!!justInstalled[cur.id]}
       provider={cur.id}
       name={cur.display_name}
       installed={installed === null ? null : installed.has(cur.id)}
@@ -1407,10 +1284,10 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
       onCancelInstall={() => installOperations.cancel(cur.id)}
       installMode={cur.install_mode}
       homepage={cur.homepage}
-      onRecheck={() => recheckAgents().catch(() => {}).then(refreshInstalled)}
+      onRecheck={recheckOneAgent}
       onLoggedIn={loadAccounts}
       loginState={loginOperations.states.get(cur.id)}
-      onStartLogin={(profile) => loginOperations.start(cur.id, { profile })}
+      onStartLogin={(profile) => startLogin(cur.id, profile)}
       onCancelLogin={() => loginOperations.cancel(cur.id)}
       refreshing={refreshingSet.has(cur.id)}
       settings={settings}
@@ -1482,8 +1359,7 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
       data-tip={t.account.rosterRecheckTip}
       data-testid="agent-recheck-all"
       {...busyProps(recheckingAll, () => {
-        setRecheckingAll(true);
-        void recheckAgents().catch(() => {}).then(refreshInstalled).finally(() => setRecheckingAll(false));
+        void recheckAllAgents();
       })}
     >
       <RefreshIcon spinning={recheckingAll} />
@@ -1574,7 +1450,7 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
           <div className="agent-row-detail">
             {cardFor(a)}
             <AgentLaunchDefaults agent={a} onChange={() => setLaunchTick((n) => n + 1)} />
-            <AgentLaunchCustom agent={a} config={settings?.agent_launch?.[a.id]} />
+            <AgentLaunchCustom agent={a} config={settings?.agent_launch?.[a.id]} registerDirtyGuard={registerDirtyGuard} />
             {hasAccount && onOpenAccounts && !showAll && (
               <div className="agent-row-line">
                 <span className="agent-row-line-label">{t.account.rosterAccounts}</span>
@@ -1671,7 +1547,13 @@ export function AccountSection({ view = "account", onViewChange, showAll = false
           </div>
         </section>
       )}
-      {showAll && extAgent && <ExtensionsSection agent={extAgent.id} />}
+      {showAll && installedList.map((a) => (
+        <div key={"ext-" + a.id} className="ext-group">
+          <div className="sec-caption">{a.display_name} · {t.account.rosterExtensions}</div>
+          <ExtensionsSection agent={a.id} />
+        </div>
+      ))}
+      <SettingsError preformatted error={recheckError} onDismiss={clearRecheckError} />
       {/* T-6 兄弟场景（2026-11-12）：此前是手写的红字 + 内联样式 ×，与其余分区的 SettingsError 两套样式。 */}
       <SettingsError preformatted error={patchError} onDismiss={clearPatchError} />
     </>

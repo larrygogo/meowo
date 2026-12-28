@@ -21,6 +21,8 @@ export type SessionTasks = {
   /** 停在审批或提问上的会话。 */
   awaiting: ReadonlySet<number>;
   error: string;
+  /** 切回会话后首轮请求尚未落地，避免把加载态闪现成空态「暂无执行者」。 */
+  loading?: boolean;
   agents: AgentDescriptor[] | null;
   refresh: () => Promise<void>;
   onSelectSession: (sessionId: number) => void;
@@ -37,10 +39,11 @@ export function useSessionTasks({ sessionId, enabled, agents, onSelectSession }:
   onSelectSession: (sessionId: number) => void;
 }): SessionTasks | null {
   const { locale } = useT();
-  const [read, setRead] = useState<{ sessionId: number; all: readonly Delegation[]; error: string }>({ sessionId, all: NONE, error: "" });
+  const [read, setRead] = useState<{ sessionId: number; all: readonly Delegation[]; error: string; loaded: boolean }>({ sessionId, all: NONE, error: "", loaded: false });
   const [awaiting, setAwaiting] = useState(NOBODY);
   const all = enabled && read.sessionId === sessionId ? read.all : NONE;
   const error = read.sessionId === sessionId ? read.error : "";
+  const loading = enabled && (read.sessionId !== sessionId || !read.loaded);
   const sequence = useRef(0);
   // 操作完成时用户可能已经换到别的会话。那次回读只属于原来的会话，不能盖掉眼前这份。
   const current = useRef(sessionId);
@@ -57,11 +60,11 @@ export function useSessionTasks({ sessionId, enabled, agents, onSelectSession }:
       const known = new Set(open.map((task) => task.taskId));
       const rest = history.filter((task) => !known.has(task.taskId) && (!mine || task.childId === sessionId));
       const all = [...open, ...rest].sort((a, b) => a.number - b.number);
-      setRead((prev) => (prev.sessionId === sessionId && !prev.error && JSON.stringify(prev.all) === JSON.stringify(all) ? prev : { sessionId, all, error: "" }));
+      setRead((prev) => (prev.sessionId === sessionId && prev.loaded && !prev.error && JSON.stringify(prev.all) === JSON.stringify(all) ? prev : { sessionId, all, error: "", loaded: true }));
     } catch (e) {
       if (order !== sequence.current) return;
       const message = formatBackendError(e, locale);
-      setRead((prev) => ({ sessionId, all: prev.sessionId === sessionId ? prev.all : NONE, error: message }));
+      setRead((prev) => ({ sessionId, all: prev.sessionId === sessionId ? prev.all : NONE, error: message, loaded: true }));
     }
   }, [sessionId, enabled, locale]);
   // 换会话后，上一个会话还在路上的结果作废。
@@ -106,11 +109,17 @@ export function useSessionTasks({ sessionId, enabled, agents, onSelectSession }:
   }, 4000);
 
   return useMemo(() => {
-    if (all.length === 0) return null;
+    if (all.length === 0) {
+      if (!loading) return null;
+      return {
+        sessionId, all: NONE, awaiting: NOBODY, error: "", loading: true, agents, refresh, onSelectSession,
+        worker: false, groups: groupTasks(NONE, NOBODY),
+      };
+    }
     return {
-      sessionId, all, awaiting, error, agents, refresh, onSelectSession,
+      sessionId, all, awaiting, error, loading: false, agents, refresh, onSelectSession,
       worker: all.some((task) => task.childId === sessionId),
       groups: groupTasks(all, awaiting),
     };
-  }, [sessionId, all, awaiting, error, agents, refresh, onSelectSession]);
+  }, [sessionId, all, awaiting, error, loading, agents, refresh, onSelectSession]);
 }

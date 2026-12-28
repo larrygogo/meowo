@@ -37,8 +37,10 @@ export function TasksPanel({ tasks, selected, onSelect, onInsertPrompt }: {
   }, [selected]);
   const reassign = onInsertPrompt && reassignWith(onInsertPrompt, t);
   return <div className="tasks-panel" ref={root}>
-    {!tasks ? <p className="side-panel-empty">{t.delegation.none}</p>
-      : task ? <TaskDetail key={task.taskId} task={task} tasks={tasks} onBack={() => go(null)} onReassign={reassign} />
-        : <TaskList tasks={tasks} onSelect={go} onReassign={reassign} />}
+    {tasks?.loading && tasks.all.length === 0
+      ? <p className="side-panel-empty" role="status">{t.chat.loadingConversation}</p>
+      : !tasks ? <p className="side-panel-empty">{t.delegation.none}</p>
+        : task ? <TaskDetail key={task.taskId} task={task} tasks={tasks} onBack={() => go(null)} onReassign={reassign} onSelectNext={go} />
+          : <TaskList tasks={tasks} onSelect={go} onReassign={reassign} />}
   </div>;
 }

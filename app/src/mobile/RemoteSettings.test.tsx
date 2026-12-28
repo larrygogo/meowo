@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -60,5 +63,17 @@ describe("RemoteSettings", () => {
     await openPanel();
     fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("退出配对按钮与导航行一样重置原生按钮外观并铺满整行", () => {
+    const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "mobile.css"), "utf8");
+    const reset = /\.remote-settings-nav,\s*\.remote-settings-choice,\s*\.remote-settings-danger\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(reset).toContain("width: 100%;");
+    expect(reset).toContain("border: 0;");
+    expect(reset).toContain("background: transparent;");
+    expect(reset).toContain("text-align: left;");
+    expect(css).toMatch(/\.remote-settings-panel \.remote-settings-danger:hover/);
+    expect(css).toMatch(/\.remote-settings-screen \.remote-settings-danger:active/);
+    expect(css).toMatch(/\.remote-settings-card:has\([^)]*\.remote-settings-danger[^)]*\)/);
   });
 });

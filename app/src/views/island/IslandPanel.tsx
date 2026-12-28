@@ -3,7 +3,7 @@
 // 各 agent 的额度。搜索、菜单、归档这些在对话窗口侧栏里，单击托盘图标打开。
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { ProviderUsage, UsageLane } from "../../api";
-import { agentAssets, tintStyle } from "../../providers";
+import { agentAssets, providerDisplayName, tintStyle } from "../../providers";
 import { useT } from "../../i18n";
 import { sessionToneLabels } from "../../i18n/statusVocab";
 import { cardTone, fmtAgo } from "../sticker/helpers";
@@ -40,8 +40,8 @@ function shownLanes(usage: ProviderUsage | undefined): UsageLane[] {
 
 /// 叠环里每一圈的颜色，按泳道排序后的位置取（最外圈第一个）。仿 Apple 健康的三环：每圈一个
 /// 固定色相，靠颜色把图例和圈对上。不再按用量变色：几圈都是绿的就分不清谁是谁。
-/// 快用完改由图例里的数字变色提示。最外圈是品牌青柠；其余避开琥珀、红和绿，那三个在 Meowo 里是
-/// 「要处理 / 出错 / 在跑」。
+/// 快用完改由图例里的数字变色提示。最外圈用 `--isl-ok`（灵动岛恒黑、不用品牌青柠）；其余避开琥珀、红和绿，
+/// 那三个在 Meowo 里是「要处理 / 出错 / 在跑」。
 const LANE_COLORS = ["var(--isl-ok)", "#64d2ff", "#bf5af2", "#5e5ce6"];
 
 /// 叠环：一家一个，每档额度一圈，外大内小。用户要求（2026-11-05）：此前每档一个独立的环，
@@ -72,8 +72,8 @@ function StackedRings({ lanes }: { lanes: UsageLane[] }) {
   );
 }
 
-function providerLabel(provider: string): string {
-  return provider ? provider[0].toUpperCase() + provider.slice(1) : provider;
+function providerLabel(provider: string, agents?: readonly { id: string; name: string }[] | null): string {
+  return providerDisplayName(provider, agents);
 }
 
 /// 加号用 SVG（与对话窗工作区头部的新建按钮同一个形状）：全角「＋」拼在文案里会被读屏念出来，
@@ -98,6 +98,8 @@ export function IslandPanel({
   onRetryOpen,
   onDismissOpenError,
   focusOnOpen = true,
+  queuedAlertIds = [],
+  agents = null,
 }: {
   sessions: readonly Item[];
   usage: Record<string, ProviderUsage>;
@@ -126,6 +128,10 @@ export function IslandPanel({
   onDismissOpenError?: () => void;
   /** 展开时把焦点放到第一条会话（I-3）。菜单栏落点收起时面板仍挂着，此时为 false。 */
   focusOnOpen?: boolean;
+  /** 展开期间排队等待的提醒会话 id，与待处理会话合并计入顶部「待处理 N」直达入口。 */
+  queuedAlertIds?: readonly number[];
+  /** 可选的后端 Agent 描述符，优先取其展示名。 */
+  agents?: readonly { id: string; name: string }[] | null;
 }) {
   const t = useT();
   const now = useNow();
@@ -143,6 +149,29 @@ export function IslandPanel({
   const current = Math.min(page, pages - 1);
   const onUsagePage = current >= sessionPages;
   const rows = ordered.slice(current * MAX_ROWS, current * MAX_ROWS + MAX_ROWS);
+  // 待处理直达：合并列表中处于 pending 态的会话与展开期间排队中的提醒会话（按 sessionId 去重）。
+  const pendingIds = [...new Set([
+    ...queuedAlertIds,
+    ...ordered.filter((item) => cardTone(item) === "pending").map((item) => item.session.id),
+  ])];
+  const jumpToPending = () => {
+    if (pendingIds.length === 0) return;
+    const visibleIds = new Set(onUsagePage ? [] : rows.map((item) => item.session.id));
+    const targetId = pendingIds.find((id) => !visibleIds.has(id)) ?? pendingIds[0];
+    const index = ordered.findIndex((item) => item.session.id === targetId);
+    if (index < 0) {
+      onOpenSession(targetId);
+      return;
+    }
+    const targetPage = Math.floor(index / MAX_ROWS);
+    const targetIndex = index % MAX_ROWS;
+    if (targetPage === current) {
+      focusRow(targetIndex);
+      return;
+    }
+    pendingFocusRef.current = targetIndex;
+    setPage(targetPage);
+  };
 
   // I-3（走查 2026-11-12）：展开时焦点在 body，第一下 Tab 落在「新建会话」，再 4 下才到第一条会话；
   // ↓ 没反应，第 2、3 页的会话要先点页点才够得着。现在展开即聚焦第一条，↑↓ 在行间移动、
@@ -213,6 +242,15 @@ export function IslandPanel({
           <span className="isl-panel-title">
             Meowo <span className="isl-accent">{onUsagePage ? t.island.panelUsage : t.island.panelSessions}</span>
           </span>
+          {pendingIds.length > 0 && (
+            <button
+              type="button"
+              className="isl-btn is-ghost isl-pending-jump"
+              aria-label={t.island.ariaCount(pendingIds.length, t.vocab.session.pending)}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={jumpToPending}
+            >{t.vocab.session.pending} {pendingIds.length}</button>
+          )}
           {/* 原来「全部」的位置放新建：开新会话不用再绕去托盘或完整列表。 */}
           {onNewSession && (
             <button
@@ -226,7 +264,7 @@ export function IslandPanel({
           <button
             type="button"
             className="isl-btn is-ghost is-icon"
-            title={t.sticker.openChatWindow}
+            data-tip={t.sticker.openChatWindow}
             aria-label={t.sticker.openChatWindow}
             onPointerDown={(event) => event.stopPropagation()}
             onClick={onOpenChat}
@@ -235,7 +273,7 @@ export function IslandPanel({
             <button
               type="button"
               className="isl-btn is-ghost is-icon"
-              title={t.sticker.openSettings}
+              data-tip={t.sticker.openSettings}
               aria-label={t.sticker.openSettings}
               onPointerDown={(event) => event.stopPropagation()}
               onClick={onOpenSettings}
@@ -246,7 +284,7 @@ export function IslandPanel({
             <button
               type="button"
               className={`isl-btn is-ghost is-icon${strip ? " is-on" : ""}`}
-              title={strip ? t.island.stripOff : t.island.stripOn}
+              data-tip={strip ? t.island.stripOff : t.island.stripOn}
               aria-label={strip ? t.island.stripOff : t.island.stripOn}
               aria-pressed={strip}
               onPointerDown={(event) => event.stopPropagation()}
@@ -265,12 +303,12 @@ export function IslandPanel({
             <span className="isl-panel-err-text">
               <span className="isl-state is-error">{t.island.openFailed}</span>
               {openError.reason && (
-                <><span className="isl-sep">·</span><span className="isl-alert-detail" title={openError.reason}>{openError.reason}</span></>
+                <><span className="isl-sep">·</span><span className="isl-alert-detail" data-tip={openError.reason}>{openError.reason}</span></>
               )}
             </span>
             {onRetryOpen && <button type="button" className="isl-btn is-dark" onClick={() => onRetryOpen(openError.sessionId)}>{t.island.retry}</button>}
             {onDismissOpenError && (
-              <button type="button" className="isl-alert-close" aria-label={t.island.dismissError} title={t.island.dismissError} onClick={onDismissOpenError}>
+              <button type="button" className="isl-alert-close" aria-label={t.island.dismissError} data-tip={t.island.dismissError} onClick={onDismissOpenError}>
                 <Icon glyph={icClose} size={12} />
               </button>
             )}
@@ -313,7 +351,7 @@ export function IslandPanel({
                   >
                     <AgentRing item={item} size={30} />
                     <span className="isl-row-text">
-                      <span className="isl-row-title" title={sessionTitle(item, t.sticker.waitingFirstInput)}>{sessionTitle(item, t.sticker.waitingFirstInput)}</span>
+                      <span className="isl-row-title" data-tip={sessionTitle(item, t.sticker.waitingFirstInput)}>{sessionTitle(item, t.sticker.waitingFirstInput)}</span>
                       <span className="isl-row-sub">{detail}</span>
                     </span>
                     <span className={`isl-state is-${tone}`}>{sessionToneLabels(t)[tone] ?? ""}</span>
@@ -333,10 +371,10 @@ export function IslandPanel({
               const staleTip = m?.failed ? usageStaleTip(m.fetchedAt, t) : null;
               return (
                 // 刷新失败：旧值留着但降饱和，并写明上次更新时间（backlog 仍存在 #1，2026-11-12）。
-                <div key={provider} className={`isl-usage-group${staleTip ? " is-stale" : ""}`} title={staleTip ?? undefined}>
+                <div key={provider} className={`isl-usage-group${staleTip ? " is-stale" : ""}`} data-tip={staleTip ?? undefined}>
                   <span className="isl-usage-head">
                     <span className="isl-usage-head-logo" style={tintStyle(provider)}><Icon /></span>
-                    {providerLabel(provider)}
+                    {providerLabel(provider, agents)}
                   </span>
                   <StackedRings lanes={shownLanes(usage[provider])} />
                   {staleTip && <span className="isl-usage-stale">{staleTip}</span>}
@@ -345,7 +383,7 @@ export function IslandPanel({
                     {shownLanes(usage[provider]).map((lane, i) => {
                       const used = usedOf(lane.used_pct as number);
                       return (
-                        <div key={`${lane.kind}-${lane.label ?? i}`} className="isl-usage-cell" title={laneName(lane)}>
+                        <div key={`${lane.kind}-${lane.label ?? i}`} className="isl-usage-cell" data-tip={laneName(lane)}>
                           <i className="isl-usage-key" style={{ background: LANE_COLORS[i % LANE_COLORS.length] }} />
                           <span className="isl-usage-name">{laneName(lane)}</span>
                           <span className="isl-usage-left" style={used >= 60 ? { color: usedColor(used) } : undefined}>

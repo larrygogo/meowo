@@ -43,8 +43,8 @@ export function buildPaletteCommands(t: T, ctx: PaletteContext): PaletteCommand[
   const panel = !ctx.remote && ctx.hasCwd;
   const list: Array<PaletteCommand | false> = [
     { id: "new-session", label: t.chat.shortcutNewSession, keys: "Ctrl+N" },
-    ctx.terminal !== false && { id: "view-chat", label: t.chat.cmdViewChat, keys: "Ctrl+1" },
-    ctx.terminal !== false && { id: "view-terminal", label: t.chat.cmdViewTerminal, keys: "Ctrl+2" },
+    !ctx.remote && ctx.terminal !== false && { id: "view-chat", label: t.chat.cmdViewChat, keys: "Ctrl+1" },
+    !ctx.remote && ctx.terminal !== false && { id: "view-terminal", label: t.chat.cmdViewTerminal, keys: "Ctrl+2" },
     { id: "toggle-sidebar", label: t.chat.shortcutSidebar, keys: "Ctrl+B" },
     // 搜会话没有单独的快捷键了：命令面板（Ctrl+K）本身就能搜会话（二期 #8）。
     { id: "focus-search", label: t.chat.shortcutSearch },
@@ -65,7 +65,7 @@ export function buildPaletteCommands(t: T, ctx: PaletteContext): PaletteCommand[
       ? ctx.openers.map((opener) => ({ id: `${OPEN_WITH_PREFIX}${opener.id}`, label: t.chat.openWith(opener.name) }))
       : []),
     { id: "show-shortcuts", label: t.chat.cmdShowShortcuts, keys: "?" },
-    { id: "open-settings", label: t.sticker.openSettings, keys: "Ctrl+," },
+    !ctx.remote && { id: "open-settings", label: t.sticker.openSettings, keys: "Ctrl+," },
   ];
   return list
     .filter((cmd): cmd is PaletteCommand => !!cmd)

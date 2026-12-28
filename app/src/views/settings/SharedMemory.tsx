@@ -6,8 +6,9 @@ import { Dropdown } from "../menu";
 import { useT } from "../../i18n";
 import { formatBackendError } from "../../i18n/errors";
 import { SearchHint } from "./InfoTip";
+import { SettingsError } from "./widgets";
 import { Icon } from "../../icons/Icon";
-import { icAlert, icChevronDown, icClose, icRefresh, icSearch } from "../../icons/glyphs";
+import { icChevronDown, icClose, icRefresh, icSearch } from "../../icons/glyphs";
 
 export type Memory = {
   kind?: "decision" | "preference" | "correction" | "fact" | "lesson" | "task";
@@ -26,27 +27,30 @@ function folderName(path: string): string {
   return parts.at(-1) ?? path;
 }
 
-export function SharedMemory({ pendingItems, expanded = false }: { pendingItems?: Memory[]; expanded?: boolean }) {
+export function SharedMemory({ pendingItems, expanded = false, searchActive = false }: { pendingItems?: Memory[]; expanded?: boolean; searchActive?: boolean }) {
   const t = useT();
   const labels = t.settings.sharedMemory;
   const [open, setOpen] = useState(!!pendingItems || expanded);
   const [filter, setFilter] = useState<"all" | "active" | "conflicts" | "tasks" | "history" | "pendingTitle" | "cleanup">("all");
   const [historyId, setHistoryId] = useState<number>();
+  // 搜索态自动展开、退出搜索时恢复原状但不卸载重挂，避免丢失草稿或筛选条件。
+  const effectiveOpen = open || searchActive;
   useEffect(() => {
-    if (!expanded) return;
+    if (!expanded && !searchActive) return;
     let active = true;
     invoke<Memory[]>("shared_memory_list").then(
       result => { if (active && Array.isArray(result)) setItems(result); },
       reason => { if (active) setError(formatBackendError(reason, t.locale)); },
     );
     return () => { active = false; };
-  }, [expanded, t.locale]);
+  }, [expanded, searchActive, t.locale]);
   const [items, setItems] = useState<Memory[] | undefined>(pendingItems);
   const [scope, setScope] = useState("*");
   const [bulk, setBulk] = useState(false);
   const [selection, setSelection] = useState<number[]>([]);
   const [forgetting, setForgetting] = useState(false);
-  const [options, setOptions] = useState(!expanded);
+  // 独立「记忆」页默认展开整理设置，自动化开关直接可见。
+  const [options, setOptions] = useState(true);
   const [query, setQuery] = useState("");
   const [confirm, setConfirm] = useState<number>();
   const [draft, setDraft] = useState<Memory>();
@@ -130,7 +134,7 @@ export function SharedMemory({ pendingItems, expanded = false }: { pendingItems?
       {!pendingItems && !expanded && <button
         type="button"
         className="row sm-head"
-        aria-expanded={open}
+        aria-expanded={effectiveOpen}
         onClick={toggle}
       >
         <span className="row-text">
@@ -139,12 +143,12 @@ export function SharedMemory({ pendingItems, expanded = false }: { pendingItems?
         </span>
         <span className="sr-disclosure-meta">
           {items !== undefined && <span className="sr-count">{items.length}</span>}
-          <Icon glyph={icChevronDown} size={14} className={"sr-chev" + (open ? " is-open" : "")} />
+          <Icon glyph={icChevronDown} size={14} className={"sr-chev" + (effectiveOpen ? " is-open" : "")} />
         </span>
       </button>}
 
-      {open && <>
-        {!pendingItems && !expanded && <MemoryAutomation />}
+      {effectiveOpen && <>
+        {!pendingItems && <MemoryAutomation />}
         <div className="row row-col sm-controls">
           {!pendingItems && <div className="sm-toolbar" style={{ flexWrap: "wrap" }}>
             {(["all", "active", "pendingTitle", "cleanup", "conflicts", "tasks", "history"] as const).map(key => (
@@ -214,22 +218,16 @@ export function SharedMemory({ pendingItems, expanded = false }: { pendingItems?
             </button>}
             {selected.some(item => item.conflict) && <span>{labels.manualConflict}</span>}
           </div>}
-          {expanded && <button type="button" className="sbtn btn-ghost sr-btn-sm sm-options" aria-expanded={options}
+          {expanded && <button type="button" className="sbtn btn-ghost sr-btn-sm sm-options" aria-expanded={options || searchActive}
             onClick={() => setOptions(!options)}>{labels.options}
-            <Icon glyph={icChevronDown} size={14} className={"sr-chev" + (options ? " is-open" : "")} />
+            <Icon glyph={icChevronDown} size={14} className={"sr-chev" + (options || searchActive ? " is-open" : "")} />
           </button>}
-          {error && (
-            <div role="alert" className="sr-alert">
-              <Icon glyph={icAlert} size={14} className="sr-alert-ico" />
-              <span className="sr-alert-text">{error}</span>
-            </div>
-          )}
+          <SettingsError preformatted error={error || null} onDismiss={() => setError("")} />
         </div>
 
-        {expanded && options && <>
-          <MemoryAutomation />
+        {expanded && (options || searchActive) && (
           <div className="row"><div className="row-desc sm-hint">{labels.hint}</div></div>
-        </>}
+        )}
         {!busy && !error && matches?.length === 0 && (
           <div className="sm-empty">{labels.empty}</div>
         )}
@@ -272,7 +270,7 @@ export function SharedMemory({ pendingItems, expanded = false }: { pendingItems?
                   <div className="row-label sm-item-body">{item.text}</div>
                 )}
                 <div className="sm-meta">
-                  <span className="sm-scope-tag" title={item.scope || labels.global}>
+                  <span className="sm-scope-tag" data-tip={item.scope || labels.global}>
                     {item.scope.startsWith("workspace:") ? labels.workspace + " · " + folderName(item.scope) : item.scope ? folderName(item.scope) : labels.global}
                   </span>
                   <span aria-hidden="true">·</span>

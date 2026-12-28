@@ -100,7 +100,7 @@ describe("右侧面板", () => {
     const tabs = screen.getAllByRole("tab");
     fireEvent.click(tabs[0]);
     expect(actions.activate).toHaveBeenCalledWith("d");
-    fireEvent.click(screen.getAllByLabelText("关闭")[2]);
+    fireEvent.click(document.querySelectorAll(".side-panel-tab-close")[2]);
     expect(actions.close).toHaveBeenCalledWith("w");
     fireEvent(tabs[1], new MouseEvent("auxclick", { bubbles: true, button: 1 }));
     expect(actions.close).toHaveBeenCalledWith("t");

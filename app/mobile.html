@@ -15,9 +15,8 @@
       content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
     />
     <meta name="color-scheme" content="dark light" />
-    <!-- 手机浏览器状态栏/地址栏底色。首帧给深色默认值,主题解析后由 appearance.ts 改写
-         (7M-10:此前完全没有,配对页与状态栏之间一条撞色边)。 -->
-    <meta name="theme-color" content="#121212" />
+    <!-- 手机浏览器状态栏/地址栏底色。首帧与 --cc-window-bg (#101112) 对齐,浅色在下方内联脚本里提前切到 #f4f4f6。 -->
+    <meta name="theme-color" content="#101112" />
     <!-- 添加到主屏幕后全屏打开、用 Meowo 图标（清单与图标由 vite.mobile.config 的
          homeScreenAssets 产出）。状态栏样式不设：black-translucent 在浅色主题下是白字压浅底。 -->
     <link rel="manifest" href="/manifest.json" />
@@ -33,6 +32,13 @@
         if (l !== "zh" && l !== "en") l = /^zh\b|^zh-/i.test(navigator.language) ? "zh" : "en";
         document.documentElement.lang = l;
       } catch (e) { /* 拿不到缓存就等 I18nProvider 挂载后写入 */ }
+      // 与 src/appearance.ts 的 REMOTE_THEME_KEY ("meowo.remote.theme") 保持一致,首帧消除状态栏撞色闪跳。
+      try {
+        var theme = localStorage.getItem("meowo.remote.theme");
+        var isLight = theme === "light" || (theme !== "dark" && window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches);
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute("content", isLight ? "#f4f4f6" : "#101112");
+      } catch (e) { /* 拿不到缓存时保留默认深色 */ }
     </script>
   </head>
   <body>

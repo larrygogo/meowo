@@ -84,7 +84,7 @@ const REVEAL_GAP_PX = 12;
 /** 派发到滚动区上：关掉自动跟随（见下面的监听）。 */
 export const RELEASE_FOLLOW_EVENT = "chat-release-follow";
 
-export function useStickToBottom<T>({ scrollRef, visible, view, scope = NO_SESSION_SCOPE }: {
+export function useStickToBottom<T>({ scrollRef, visible, view, scope = NO_SESSION_SCOPE, sessionId }: {
   scrollRef: RefObject<HTMLElement | null>;
   /** 对话视图在显示（终端视图时滚动区是 display:none）。 */
   visible: boolean;
@@ -92,6 +92,8 @@ export function useStickToBottom<T>({ scrollRef, visible, view, scope = NO_SESSI
   view: UnseenView<T>;
   /** 会话级状态的归零登记处：传了就由 scope.reset() 调 resetForSession（ChatWindow）；不传由调用方自己按会话调（对话会话页）。 */
   scope?: SessionScope;
+  /** 可选会话 id：传入时按会话缓存阅读位置，切走再切回（含非 claim 切换）可保留各自位置。 */
+  sessionId?: number;
 }) {
   const followRef = useRef(true);
   // 手指按在滚动区上（含松手后的惯性滑动）期间为 true：自动吸底一律让路。人在滚的时候
@@ -107,6 +109,11 @@ export function useStickToBottom<T>({ scrollRef, visible, view, scope = NO_SESSI
   // 让浏览器把 scrollTop 清零。容器还是同一个，离开前把位置和 follow 态记下来，回来原样
   // 放回去；本来就吸着底的照旧吸底。
   const savedScrollRef = useRef<{ top: number; follow: boolean } | null>(null);
+  // 按会话缓存阅读位置（终端/对话来回切、非 claim 切会话再切回都保留各自滚动位置）。
+  const savedBySessionRef = useRef<Map<number, { top: number; follow: boolean }>>(new Map());
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  const pendingRestoreSessionRef = useRef<number | undefined>(undefined);
   // 最后一次「可见状态下」的滚动位置，由 onScroll 持续写入（见那里的理由）。
   const lastScrollTopRef = useRef(0);
   // 时间线的实时镜像：只挂载一次的滚轮监听里读得到当前值。
@@ -228,10 +235,26 @@ export function useStickToBottom<T>({ scrollRef, visible, view, scope = NO_SESSI
     const el = scrollRef.current;
     if (!visible) {
       // 这里已经是 hidden 之后，el.scrollTop 恒 0——取 onScroll 记下的那一份。
-      savedScrollRef.current = { top: lastScrollTopRef.current, follow: followRef.current };
+      const snapshot = { top: lastScrollTopRef.current, follow: followRef.current };
+      savedScrollRef.current = snapshot;
+      if (sessionIdRef.current !== undefined) savedBySessionRef.current.set(sessionIdRef.current, snapshot);
       return;
     }
     if (!el) return;
+    if (pendingRestoreSessionRef.current !== undefined && pendingRestoreSessionRef.current === sessionIdRef.current && timelineItems.length > 0) {
+      const cached = savedBySessionRef.current.get(pendingRestoreSessionRef.current);
+      pendingRestoreSessionRef.current = undefined;
+      if (cached && !cached.follow) {
+        followRef.current = false;
+        const behavior = el.style.scrollBehavior;
+        el.style.scrollBehavior = "auto";
+        el.scrollTop = Math.min(cached.top, Math.max(0, el.scrollHeight - el.clientHeight));
+        el.style.scrollBehavior = behavior;
+        lastScrollTopRef.current = el.scrollTop;
+        setAtBottom(bottomState(el, false).near);
+        return;
+      }
+    }
     const saved = savedScrollRef.current;
     if (saved) {
       savedScrollRef.current = null;
@@ -311,6 +334,10 @@ export function useStickToBottom<T>({ scrollRef, visible, view, scope = NO_SESSI
   /// 每次渲染都重置一次、重新打开跟随，往上一滚（「回到最新」冒出来引起重渲染）就被钉回底部
   ///（2026-12-04 用户：对话模式下一滚动就马上回到末尾）。只动 ref 和 setState，用 useCallback 固定。
   const resetForSession = useCallback(() => {
+    if (sessionIdRef.current !== undefined) {
+      savedBySessionRef.current.set(sessionIdRef.current, { top: lastScrollTopRef.current, follow: followRef.current });
+      pendingRestoreSessionRef.current = sessionIdRef.current;
+    }
     awayRef.current = null;
     followRef.current = true;
     savedScrollRef.current = null;
@@ -318,6 +345,14 @@ export function useStickToBottom<T>({ scrollRef, visible, view, scope = NO_SESSI
     // 「回到最新」也一起收掉：新会话不足一屏时不会有滚动事件来纠正它，旧会话留下的钮会一直挂着。
     setAtBottom(true);
   }, []);
+  useEffect(() => {
+    const prev = sessionIdRef.current;
+    if (prev !== undefined && sessionId !== undefined && prev !== sessionId) {
+      savedBySessionRef.current.set(prev, { top: lastScrollTopRef.current, follow: followRef.current });
+      pendingRestoreSessionRef.current = sessionId;
+    }
+    sessionIdRef.current = sessionId;
+  }, [sessionId]);
   useSessionReset(scope, resetForSession);
   /// 回到会话时停在第一条没看的消息（新消息分隔线，见 newRows.tsx）：只把原本跟着最新消息的人带到线上，
   /// 已经上翻在看别处的不动。线离底部不到 FOLLOW_PX（新内容一屏放得下）就照旧停在底部，线在屏上看得见。

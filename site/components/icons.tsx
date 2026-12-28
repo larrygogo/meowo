@@ -62,6 +62,13 @@ export function MenuIcon(props: P) {
     </svg>
   );
 }
+export function CloseIcon(props: P) {
+  return (
+    <svg viewBox="0 0 24 24" {...line} aria-hidden="true" {...props}>
+      <path d="M6 6l12 12M18 6L6 18" />
+    </svg>
+  );
+}
 export function ArrowRightIcon(props: P) {
   return (
     <svg viewBox="0 0 24 24" {...line} aria-hidden="true" {...props}>
