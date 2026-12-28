@@ -5,9 +5,16 @@
 # tauri-utils 的 plist 解析。上游尚未发布修复版，`cargo update` 无解。
 # 本应用不解析任何外部/不可信 XML（仅系统通知与打包内部使用），实际攻击面极低。
 # 待上游发布跟进版后移除本忽略项。
+#
+# RUSTSEC-2026-0724（zbus < 6.9.0 收到未知 D-Bus header field 断开连接，medium 5.5）仅经
+# 传递依赖 tauri-plugin-single-instance（Linux 单实例锁，pin zbus ^5.9）引入。上游
+# 仅在 zbus 6.9.0 修复，5.x 无补丁；tauri-plugin-single-instance 最新版 2.5.5 仍停在
+# zbus 5（见 tauri-apps/plugins-workspace#3716），Windows / macOS 不参与编译，Linux
+# 仅用于本机单实例通信，不作为系统服务暴露。待插件迁移至 zbus 6 后移除。
 
 [advisories]
 ignore = [
   "RUSTSEC-2026-0194",
   "RUSTSEC-2026-0195",
+  "RUSTSEC-2026-0724",
 ]
