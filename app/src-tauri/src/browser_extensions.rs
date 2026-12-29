@@ -27,6 +27,7 @@ use tauri::{Emitter, Manager, Url};
 
 use crate::settings;
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 const MANAGED_FILE: &str = "browser-pane-managed-exts.json";
 const EXT_PROFILE_DIR: &str = "browser-pane-webview";
 
@@ -101,6 +102,7 @@ struct DiscoveredExtension {
     manifest: ManifestInfo,
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ResolvedTarget {
     key: String,
@@ -109,6 +111,7 @@ struct ResolvedTarget {
     version: String,
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum RuntimeStatus {
     Pending,
@@ -183,6 +186,7 @@ pub(crate) fn ext_data_directory(app: &tauri::AppHandle) -> Option<PathBuf> {
         .map(|dir| dir.join(EXT_PROFILE_DIR))
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn managed_file_path(app: &tauri::AppHandle) -> Option<PathBuf> {
     app.path()
         .app_local_data_dir()
@@ -597,6 +601,7 @@ fn validate_custom_dir(raw: &str) -> Result<(PathBuf, ManifestInfo), String> {
     Ok((clean, manifest))
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn resolve_enabled_targets(s: &settings::Settings) -> Vec<ResolvedTarget> {
     if !s.browser_extensions_enabled {
         return Vec::new();
@@ -639,6 +644,7 @@ fn resolve_enabled_targets(s: &settings::Settings) -> Vec<ResolvedTarget> {
     out
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 struct ProfileDiff {
     to_add: Vec<ResolvedTarget>,
