@@ -118,6 +118,7 @@ pub(crate) fn user_input(
             kind: DelegationKind::Answer,
             body: input.to_plain_text(),
             evidence: None,
+            attachments: input.attachments.clone(),
         };
         let db = store()?;
         let updated = db.delegate_child_input(sid, &action).map_err(reason).inspect_err(|_| {
@@ -255,6 +256,11 @@ fn deliver(app: &AppHandle, sid: i64, lane: &Lane) -> Result<(), String> {
                 changed(app, &d);
             }
         })?;
+        // 回合进行中切过模型或工具集合的执行者，等这一轮彻底空闲再重开接上下一条。
+        if crate::acp::worker_needs_restart(sid) && ready(&db, sid, lane) {
+            launch::finish_writer(&db, &d)?;
+            launch::resume(app, &d)?;
+        }
         if !identity::matches_worker(sid, &d) {
             return Err("delegation/locked".into());
         }
@@ -310,7 +316,7 @@ pub(super) fn deliver_to(
         settle_local(DeliveryOutcome::NotDelivered);
         return Ok(());
     }
-    let input = PromptInput::delegation(prompt(&d, &event));
+    let input = PromptInput::delegation_with_attachments(prompt(&d, &event), event.attachments.clone());
     *lane.receipt.lock().map_err(|_| "delegation/locked")? = Some(Receipt {
         event: event.clone(),
         turn: None,

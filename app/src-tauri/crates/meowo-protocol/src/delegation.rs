@@ -102,6 +102,29 @@ pub struct DelegationAction {
     pub kind: DelegationKind,
     pub body: String,
     pub evidence: Option<String>,
+    /// 用户随答复/补充附带的文件或图片路径（仅桌面/手动提交携带）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
+    pub attachments: Vec<String>,
+}
+
+/// 仅限用户从执行者输入框手动调整模型、思考档或权限档；不向协调或执行者工具暴露。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(export, export_to = "../../../../src/generated/contracts/"))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DelegationSettingsUpdate {
+    pub dispatch_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub model: Option<String>,
+    /// `Some("")` 表示恢复该模型默认档，`None` 表示不变。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub permission_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +138,9 @@ pub struct DelegationEvent {
     pub kind: DelegationKind,
     pub body: String,
     pub evidence: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
+    pub attachments: Vec<String>,
     #[cfg_attr(test, ts(type = "number"))]
     pub created_at: i64,
     pub delivery: DelegationDelivery,
@@ -149,6 +175,14 @@ pub struct Delegation {
     // 旧版任务没有实测模型。只能显示历史，不能用本次的默认值补齐。
     pub model: Option<String>,
     pub workspace_write: bool,
+    /// 用户手动切换后记住的权限档（不含计划模式）；为空表示沿用派发时的默认档。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub permission_mode: Option<String>,
+    /// 用户手动切换后记住的思考档；为空表示模型默认。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub effort: Option<String>,
     pub state: DelegationState,
     pub can_reassign: bool,
     // 仅供界面展示当前送达阻塞。账号恢复后重新计算，不把暂时的原因写成永久失败。

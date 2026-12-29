@@ -35,7 +35,10 @@ mod tasks;
 mod worker;
 pub(crate) use worker::full_access;
 
-pub(crate) use dispatch::{approve_write, effective_model, may_dispatch, worker_matches};
+pub(crate) use dispatch::{
+    approve_write, effective_model, may_dispatch, worker_matches, worker_matches_native,
+    worker_needs_restart,
+};
 pub(crate) use tasks::stop_task;
 
 /// 握手的等待上限：claude 冷启动要跑 SessionStart hook、连 MCP，实测数秒。
@@ -438,6 +441,18 @@ fn spawn(
     let exe = argv.first().ok_or("找不到启动命令")?;
     let claude_id = claude_id.to_string();
     let mut worker = worker::Worker::from_options(selections)?;
+    if let (Some(worker), Reopen::Row { sid, .. }) = (worker.as_mut(), &reopen) {
+        if let Ok(db) = crate::open_store(&crate::db_path()) {
+            if let Some(task) = crate::delegation::pinned(&db, *sid)? {
+                worker.write = task.workspace_write;
+                worker.explicit_mode = task.permission_mode;
+                worker.effort = task.effort;
+                worker.model = task
+                    .model
+                    .filter(|m| m != crate::delegation::DEFAULT_MODEL);
+            }
+        }
+    }
     if let Some(worker) = worker.as_mut().filter(|w| w.model.is_none()) {
         worker.model = coordinator::configured_model(env);
     }
@@ -568,7 +583,10 @@ fn spawn(
     if let Some((_, token)) = &mcp_token {
         broker.rebind_chat_token(token, sid);
     }
-    let expected_mode = worker.as_ref().map_or("dontAsk", |w| worker::mode(w.write));
+    let worker_effort = worker.as_ref().and_then(|w| w.effort.clone());
+    let expected_mode = worker
+        .as_ref()
+        .map_or("dontAsk", |w| worker::effective_mode(w.write, w.explicit_mode.as_deref()));
     let coordinator = if let Some(worker) = worker {
         Some(coordinator::Channel::new(None, Some(worker), true))
     } else if restricted || cfg!(windows) {
@@ -644,6 +662,18 @@ fn spawn(
                 if let Err(error) = dispatch::ready(&session, channel) {
                     let _ = stop(sid);
                     return Err(error);
+                }
+            }
+            if let Some(effort) = worker_effort.as_deref().filter(|e| !e.is_empty()) {
+                let written = session
+                    .control(
+                        json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": effort}}),
+                        Some(SETTING_TIMEOUT),
+                    )
+                    .is_ok();
+                if let Ok(mut applied) = session.applied.lock() {
+                    let effort = effort.to_string();
+                    record_write(&mut applied, "effort", Some(&effort), written);
                 }
             }
             let atomic = response["capabilities"]
@@ -1270,6 +1300,98 @@ pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
         Ok(false) => Err("Claude 没有接受中断".into()),
         _ => Ok(()),
     }
+}
+
+/// 桌面端执行者输入框手动调整模型/思考档/权限档；返回 `true` 表示工具集变化或热切失败，
+/// 需由调用方在空闲时关闭进程，下次发消息或恢复时按数据库记录重开。
+pub(crate) fn update_worker_settings(
+    sid: i64,
+    task: &meowo_protocol::delegation::Delegation,
+) -> Result<bool, String> {
+    let session = get(sid).ok_or("delegation/unavailable")?;
+    let channel = session.coordinator.as_ref().ok_or("delegation/locked")?;
+    if channel.worker.is_none() {
+        return Err("delegation/locked".into());
+    }
+    let eff_mode = worker::effective_mode(task.workspace_write, task.permission_mode.as_deref());
+    let target_write = worker::effective_write(task.workspace_write, task.permission_mode.as_deref());
+    let target_model = task
+        .model
+        .as_deref()
+        .filter(|m| *m != crate::delegation::DEFAULT_MODEL);
+    let mode_needs_restart = target_write != channel.launched_write
+        || (eff_mode == "bypassPermissions" && channel.launched_mode != "bypassPermissions");
+    if task.state == meowo_protocol::delegation::DelegationState::Running {
+        let current_model = channel.model.lock().ok().and_then(|m| m.clone());
+        let model_changed = target_model.is_some_and(|m| current_model.as_deref() != Some(m));
+        if mode_needs_restart || model_changed || task.permission_mode.as_deref() != channel.worker_explicit_mode() {
+            channel.restart_pending.store(true, Ordering::SeqCst);
+        }
+        return Ok(false);
+    }
+    if mode_needs_restart {
+        channel.restart_pending.store(true, Ordering::SeqCst);
+        return Ok(true);
+    }
+    if let Some(model) = target_model {
+        let current_model = channel.model.lock().ok().and_then(|m| m.clone());
+        if current_model.as_deref() != Some(model) {
+            if session
+                .control(json!({"subtype": "set_model", "model": model}), Some(SETTING_TIMEOUT))
+                .is_err()
+            {
+                channel.restart_pending.store(true, Ordering::SeqCst);
+                return Ok(true);
+            }
+            let resolved = dispatch::resolved(&session);
+            let pinned = worker::concrete_model(model);
+            if resolved.is_none() || pinned.is_some_and(|p| resolved.as_deref() != Some(p)) {
+                channel.restart_pending.store(true, Ordering::SeqCst);
+                return Ok(true);
+            }
+            if let Ok(mut known) = channel.model.lock() {
+                *known = resolved;
+            }
+            if let Ok(mut applied) = session.applied.lock() {
+                let model = model.to_string();
+                record_write(&mut applied, "model", Some(&model), true);
+            }
+        }
+    }
+    if let Some(valid_mode) = task.permission_mode.as_deref().and_then(worker::valid_explicit_mode) {
+        if channel.worker_explicit_mode() != Some(valid_mode) {
+            channel.begin_worker_mode_switch(valid_mode);
+            let switched = session
+                .control(
+                    json!({"subtype": "set_permission_mode", "mode": valid_mode}),
+                    Some(Duration::from_secs(10)),
+                )
+                .is_ok();
+            if switched {
+                channel.finish_worker_mode_switch(Some(valid_mode));
+                session.note_permission_mode(Some(valid_mode));
+            } else {
+                channel.finish_worker_mode_switch(None);
+                channel.restart_pending.store(true, Ordering::SeqCst);
+                return Ok(true);
+            }
+        }
+    }
+    let next_effort = task.effort.as_deref().filter(|e| !e.is_empty()).map(str::to_string);
+    let current_effort = session.applied.lock().ok().and_then(|a| a.get("effort").cloned());
+    if next_effort != current_effort {
+        let written = session
+            .control(
+                json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": next_effort}}),
+                Some(SETTING_TIMEOUT),
+            )
+            .is_ok();
+        if let Ok(mut applied) = session.applied.lock() {
+            record_write(&mut applied, "effort", next_effort.as_ref(), written);
+        }
+    }
+    channel.restart_pending.store(false, Ordering::SeqCst);
+    Ok(false)
 }
 
 /// 会话进行中改权限模式（`default`、`acceptEdits`、`auto`、`plan`）：控制请求 `set_permission_mode`，

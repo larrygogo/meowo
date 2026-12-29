@@ -54,6 +54,31 @@ pub enum Incoming {
 
 type Reply = Result<Value, AcpError>;
 
+/// 已写入管道、等待对端应答的请求句柄。并发插话要先保证请求按先后落进管道，再分别在后台线程等应答。
+pub struct PendingRequest {
+    id: u64,
+    rx: std::sync::mpsc::Receiver<Reply>,
+    pending: Arc<Mutex<HashMap<u64, Sender<Reply>>>>,
+}
+
+impl PendingRequest {
+    pub fn wait(self, timeout: Option<Duration>) -> Reply {
+        let got = match timeout {
+            Some(t) => self.rx.recv_timeout(t).map_err(|e| match e {
+                std::sync::mpsc::RecvTimeoutError::Timeout => AcpError::Timeout,
+                std::sync::mpsc::RecvTimeoutError::Disconnected => AcpError::Closed,
+            }),
+            None => self.rx.recv().map_err(|_| AcpError::Closed),
+        };
+        if got.is_err() {
+            if let Ok(mut p) = self.pending.lock() {
+                p.remove(&self.id);
+            }
+        }
+        got?
+    }
+}
+
 pub struct Peer {
     writer: Mutex<Box<dyn Write + Send>>,
     pending: Arc<Mutex<HashMap<u64, Sender<Reply>>>>,
@@ -129,8 +154,8 @@ impl Peer {
             .map_err(|e| AcpError::Io(e.to_string()))
     }
 
-    /// 发请求并等应答。`timeout` 为 None 时一直等到应答或断开（`session/prompt` 一个回合可能很久）。
-    pub fn request(&self, method: &str, params: Value, timeout: Option<Duration>) -> Reply {
+    /// 发请求并立即返回等待句柄，不阻塞读线程也不占着发送序锁。
+    pub fn send_request(&self, method: &str, params: Value) -> Result<PendingRequest, AcpError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = channel();
         {
@@ -146,19 +171,12 @@ impl Peer {
             }
             return Err(e);
         }
-        let got = match timeout {
-            Some(t) => rx.recv_timeout(t).map_err(|e| match e {
-                std::sync::mpsc::RecvTimeoutError::Timeout => AcpError::Timeout,
-                std::sync::mpsc::RecvTimeoutError::Disconnected => AcpError::Closed,
-            }),
-            None => rx.recv().map_err(|_| AcpError::Closed),
-        };
-        if got.is_err() {
-            if let Ok(mut p) = self.pending.lock() {
-                p.remove(&id);
-            }
-        }
-        got?
+        Ok(PendingRequest { id, rx, pending: self.pending.clone() })
+    }
+
+    /// 发请求并等应答。`timeout` 为 None 时一直等到应答或断开（`session/prompt` 一个回合可能很久）。
+    pub fn request(&self, method: &str, params: Value, timeout: Option<Duration>) -> Reply {
+        self.send_request(method, params)?.wait(timeout)
     }
 
     pub fn notify(&self, method: &str, params: Value) -> Result<(), AcpError> {

@@ -22,6 +22,9 @@ pub(super) fn label(value: impl serde::Serialize) -> Result<String, StoreError> 
 pub(super) const EVENT: &str = "SELECT e.id,e.dispatch_id,e.version,e.kind,e.body,e.evidence,
     e.created_at,e.delivery,e.claim_id,e.target_id,e.sender_id FROM delegation_events e";
 
+pub(super) const EVENT_WITH_ATTACHMENTS: &str = "SELECT e.id,e.dispatch_id,e.version,e.kind,e.body,e.evidence,
+    e.created_at,e.delivery,e.claim_id,e.target_id,e.sender_id,a.paths_json FROM delegation_events e";
+
 pub(super) fn event(row: &Row<'_>) -> rusqlite::Result<DelegationEvent> {
     Ok(DelegationEvent {
         id: row.get(0)?,
@@ -30,12 +33,23 @@ pub(super) fn event(row: &Row<'_>) -> rusqlite::Result<DelegationEvent> {
         kind: decode(row, 3)?,
         body: row.get(4)?,
         evidence: row.get(5)?,
+        attachments: Vec::new(),
         created_at: row.get(6)?,
         delivery: decode(row, 7)?,
         claim_id: row.get(8)?,
         target_id: row.get(9)?,
         sender_id: row.get(10)?,
     })
+}
+
+pub(super) fn event_with_attachments(row: &Row<'_>) -> rusqlite::Result<DelegationEvent> {
+    let mut item = event(row)?;
+    if let Some(raw) = row.get::<_, Option<String>>(11)? {
+        item.attachments = serde_json::from_str(&raw).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(11, Type::Text, Box::new(e))
+        })?;
+    }
+    Ok(item)
 }
 
 impl Store {
@@ -186,14 +200,23 @@ impl Store {
         } else {
             ("r.workspace_write", "")
         };
+        let (settings_cols, settings_join) = if self.has_delegation_worker_settings()? {
+            (
+                "ws.permission_mode, ws.effort",
+                "LEFT JOIN delegation_worker_settings ws USING(dispatch_id)",
+            )
+        } else {
+            ("NULL, NULL", "")
+        };
         let mut task = self.conn.query_row(
             &format!("SELECT r.run_id,r.task_id,r.parent_id,d.child_id,d.child_native_id,
                     d.dispatch_id,d.version,d.generation,r.goal,r.cwd,r.profile_id,{access},
                     d.state, d.terminated_at IS NOT NULL AND r.accepted_at IS NULL AND r.retired_at IS NULL
                       AND NOT EXISTS(SELECT 1 FROM delegation_dispatches n
                          WHERE n.task_id=d.task_id AND n.generation>d.generation), {columns},
-                    (SELECT COUNT(*) FROM delegation_runs o WHERE o.parent_id=r.parent_id AND o.seq<=r.seq)
-             FROM delegation_dispatches d JOIN delegation_runs r USING(task_id) {join} {grant_join}
+                    (SELECT COUNT(*) FROM delegation_runs o WHERE o.parent_id=r.parent_id AND o.seq<=r.seq),
+                    {settings_cols}
+             FROM delegation_dispatches d JOIN delegation_runs r USING(task_id) {join} {grant_join} {settings_join}
              WHERE d.dispatch_id=?1 AND r.protocol=1"),
             [dispatch],
             |row| Ok(Delegation {
@@ -209,6 +232,8 @@ impl Store {
                 cwd: row.get(9)?,
                 profile_id: row.get(10)?,
                 workspace_write: row.get(11)?,
+                permission_mode: row.get(17)?,
+                effort: row.get(18)?,
                 state: decode(row,12)?,
                 can_reassign: row.get(13)?,
                 provider: row.get(14)?,
@@ -218,13 +243,25 @@ impl Store {
                 events: Vec::new(),
             }),
         ).optional()?.ok_or_else(|| invalid("stale"))?;
-        let mut query = self.conn.prepare(&format!(
-            "{EVENT} JOIN delegation_dispatches d USING(dispatch_id)
-             WHERE d.task_id=?1 AND d.generation<=?2 ORDER BY e.seq"
-        ))?;
-        task.events = query
-            .query_map(params![task.task_id, task.generation], event)?
-            .collect::<rusqlite::Result<_>>()?;
+        if self.has_delegation_event_attachments()? {
+            let mut query = self.conn.prepare(&format!(
+                "{EVENT_WITH_ATTACHMENTS}
+                 JOIN delegation_dispatches d USING(dispatch_id)
+                 LEFT JOIN delegation_event_attachments a ON a.event_seq=e.seq
+                 WHERE d.task_id=?1 AND d.generation<=?2 ORDER BY e.seq"
+            ))?;
+            task.events = query
+                .query_map(params![task.task_id, task.generation], event_with_attachments)?
+                .collect::<rusqlite::Result<_>>()?;
+        } else {
+            let mut query = self.conn.prepare(&format!(
+                "{EVENT} JOIN delegation_dispatches d USING(dispatch_id)
+                 WHERE d.task_id=?1 AND d.generation<=?2 ORDER BY e.seq"
+            ))?;
+            task.events = query
+                .query_map(params![task.task_id, task.generation], event)?
+                .collect::<rusqlite::Result<_>>()?;
+        }
         Ok(task)
     }
 

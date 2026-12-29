@@ -104,6 +104,7 @@ import { useTerminalViewTitleItems } from "../features/terminalView/titleBarItem
 import { useSessionView } from "../features/terminalView/useSessionView";
 import { useMainPages } from "./chat/useMainPages";
 import { ConversationView } from "../features/conversation/ConversationView";
+import { MainSessionDock, SubagentFocusProvider } from "./chat/SubagentFocus";
 import { DelegationEditors } from "../features/delegation/DelegationEditors";
 import { useSessionTasks } from "../features/delegation/useSessionTasks";
 import { ChatSidebarToggle, ChatWindowShell } from "../features/chatShell/ChatWindowShell";
@@ -1778,6 +1779,7 @@ export function ChatWindow() {
           </button>
         </div>
       )}
+      <SubagentFocusProvider sessionId={sessionId} active={chatShown} enabled={!chatPage && !compactChrome}>
       <ConversationView
         chatPage={chatPage}
         chatPageProps={{
@@ -1897,7 +1899,7 @@ export function ChatWindow() {
       />
       {/* Kimi ChatDock：workbar pill + 向上弹出的面板 + composer，整体作为底部 dock。 */}
       {!chatPage && chatShown && sessionId !== 0 && (
-        <div className="chat-dock">
+        <MainSessionDock>
           {/* 停靠栏（计划/进度/后台任务）：状态、关闭规则与入口判定见 chat/DockWork。 */}
           <DockWork sessionId={sessionId} cwd={cwd} ccSessionId={history ? history.ccSessionId ?? null : undefined} lead={leadState} leadTab={leadTab} items={items} history={history} loading={loading} returnFocusTo={promptInputRef} live={{ activity: turnActivityOf(tone), alive: history?.connected ?? false }} />
           <SideAnswers
@@ -2034,8 +2036,9 @@ export function ChatWindow() {
             copyNotice={copyNotice?.text ?? null}
             t={t}
           />
-        </div>
+        </MainSessionDock>
       )}
+      </SubagentFocusProvider>
     </ChatWindowShell>
     {draftSaveNotice && (
       <div className="draft-save-toast" role="alert">

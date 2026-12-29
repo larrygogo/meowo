@@ -39,7 +39,7 @@ pub(super) fn supported(init: &Value) -> bool {
 /// 计划模式单独一栏，开着时权限档仍写着完全访问，也不能替用户放行。
 pub(crate) fn full_access(sid: i64) -> bool {
     let selected = || crate::open_store(&crate::db_path()).and_then(|db| coordinator::selections(&db, sid));
-    get(sid).is_some_and(|session| session.worker_policy.is_none())
+    get(sid).is_some_and(|session| !session.is_worker())
         && !coordinator::lowering(sid, "approval", "yolo")
         && selected().is_ok_and(|s| !coordinator::planning(&s) && s.get("approval").is_some_and(|v| v == "yolo"))
 }

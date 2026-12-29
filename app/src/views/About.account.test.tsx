@@ -2262,7 +2262,7 @@ describe("AccountSection API 账号", () => {
     render(<AccountSection mode="accounts" />);
     const card = within(await screen.findByTestId("token-usage-claude"));
     // 7 天：20 天前那条不算；合计 1.1M + 100k = 1.2M，命中 690k /（101k + 690k + 300k）= 63.2%。
-    expect(await card.findByText("1.2M")).toBeTruthy();
+    expect(await card.findByText("1.2M", { selector: ".tok-total-num" })).toBeTruthy();
     const hit = card.getByText(zh.chat.tokenHit("63.2%"));
     expect(hit.className).toContain("is-low");
     expect(card.getByRole("img", { name: zh.account.tokenChartDays(7) })).toBeTruthy();

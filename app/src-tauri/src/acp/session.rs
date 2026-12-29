@@ -102,6 +102,8 @@ struct AcpSession {
     /// 两个回合的输出和结局对不上（redteam-3 N2）。界面在回合进行中发的话先进宿主队列（能看、能改、
     /// 能撤，同终端会话），这里只接住「回合已开始、界面还没见到」那一瞬间发来的。
     outbox: Mutex<Outbox>,
+    /// 并发插话（`Dialect::concurrent_steer`）的在途请求代数；非并发方言始终为空。
+    steer: Mutex<SteerState>,
     app: tauri::AppHandle,
     /// 哪一家（`kimi`、`opencode`…）。
     provider: String,
@@ -114,6 +116,13 @@ struct Outbox {
     pending: std::collections::VecDeque<String>,
     /// 投递线程在跑：新消息只入列，由它按先后发出。
     draining: bool,
+}
+
+#[derive(Default)]
+struct SteerState {
+    next_gen: u64,
+    /// 还没收到回包、且未因连接断开退出的并发 `session/prompt` 代数。
+    in_flight: Vec<u64>,
 }
 
 /// 子进程 stderr 的末尾：后台线程一直读，只留最后 [`STDERR_TAIL_BYTES`] 字节。
@@ -578,6 +587,7 @@ fn register(
         launch_env: env,
         mcp_token,
         outbox: Mutex::default(),
+        steer: Mutex::default(),
         app: app.clone(),
         provider,
         titled: super::title::TitleGate::new(titled),
@@ -1074,6 +1084,9 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
     if let Some(command) = withheld_command(&text, session.withheld) {
         return Err(format!("/{command} 在 {} 的对话里不能用，没有发出", session.name));
     }
+    if session.dialect.concurrent_steer && session.open_requests.has_open() {
+        return Err("chat/waiting_for_answer".into());
+    }
     if let Ok(store) = crate::open_store(&crate::db_path()) {
         let now = crate::now_ms();
         let _ = store.on_user_prompt(session_id, &text, now);
@@ -1090,9 +1103,16 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, text: String) -> Re
         !std::mem::replace(&mut outbox.draining, true)
     };
     if spawn {
+        let steer = session.dialect.concurrent_steer;
         std::thread::Builder::new()
             .name("acp-turn".into())
-            .spawn(move || drain(&app, &session, session_id))
+            .spawn(move || {
+                if steer {
+                    dispatch_steered(&app, &session, session_id);
+                } else {
+                    drain(&app, &session, session_id);
+                }
+            })
             .map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -1260,12 +1280,162 @@ fn run_turn(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64, 
         || !session.stopping.load(Ordering::Acquire) && session.journal.lock().is_ok_and(|j| j.awaiting(&turn)),
         std::thread::sleep,
     );
+    let Some(reply) = settle_prompt_turn(app, session, session_id, &turn, &result) else {
+        return Turn::Closed;
+    };
+    // 后面还排着消息就不收尾成等待：否则看板闪一下空闲、回合结束提醒提前发出。
+    let more = session.outbox.lock().map(|o| !o.pending.is_empty()).unwrap_or(false);
+    if more {
+        crate::watch::emit_board_changed(app, "acp-turn-done");
+        return Turn::Deferred(reply);
+    }
+    finish(app, session_id, &reply);
+    Turn::Finished
+}
+
+/// 并发插话方言的派发循环：按入列顺序完成设置写入、日志记录与 `send_request` 写管道，
+/// 随后各自在后台线程等回包，不阻塞下一条插话。
+fn dispatch_steered(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64) {
+    loop {
+        let Some(text) = session.outbox.lock().ok().and_then(|mut o| {
+            let next = o.pending.pop_front();
+            o.draining = next.is_some();
+            next
+        }) else {
+            return;
+        };
+        if session.stopping.load(Ordering::Acquire) || get(session_id).is_none() || session.open_requests.has_open() {
+            hold_back(session, session_id, vec![text]);
+            continue;
+        }
+        if let Err((setting, e)) = apply_selections(session, session_id) {
+            if e != Some(AcpError::Closed) {
+                super::unapplied::report_refusal(session_id, setting, &e.as_ref().map(error_words).unwrap_or_default());
+            }
+            let idle = session.steer.lock().map(|s| s.in_flight.is_empty()).unwrap_or(true);
+            if idle {
+                let mut texts = vec![text];
+                texts.extend(take_pending(session));
+                hold_back(session, session_id, texts);
+                crate::prompt_queue::pause(app, session_id);
+                if let Ok(store) = crate::open_store(&crate::db_path()) {
+                    let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Waiting, crate::now_ms());
+                }
+                crate::watch::emit_board_changed(app, "acp-prompt-unsent");
+            } else {
+                hold_back(session, session_id, vec![text]);
+            }
+            continue;
+        }
+        let Ok((gen, first)) = session.steer.lock().map(|mut s| {
+            s.next_gen += 1;
+            let gen = s.next_gen;
+            s.in_flight.push(gen);
+            (gen, s.in_flight.len() == 1)
+        }) else {
+            return;
+        };
+        if first {
+            if let Ok(store) = crate::open_store(&crate::db_path()) {
+                let _ = store.set_session_status(session_id, meowo_store::SessionStatus::Running, crate::now_ms());
+            }
+            if let Ok(mut reply) = session.reply.lock() {
+                reply.clear();
+            }
+        }
+        let at = crate::now_ms();
+        let (turn, outs) = session
+            .journal
+            .lock()
+            .map(|mut j| {
+                if first {
+                    j.begin_prompt(&text, at)
+                } else {
+                    j.begin_prompt_steered(&text, at)
+                }
+            })
+            .unwrap_or_default();
+        crate::journal::write_outs(app, session_id, outs);
+        let context = super::handoff_context::for_prompt(session_id, &text).unwrap_or_default();
+        let params = json!({
+            "sessionId": session.acp_session_id,
+            "prompt": [{"type": "text", "text": format!("{context}{text}")}],
+        });
+        match session.peer.send_request("session/prompt", params) {
+            Ok(pending) => {
+                let (w_app, w_session, w_turn, w_text) = (app.clone(), session.clone(), turn.clone(), text.clone());
+                let spawned = std::thread::Builder::new()
+                    .name("acp-turn-wait".into())
+                    .spawn(move || {
+                        let result = pending.wait(None);
+                        settle_steered_result(&w_app, &w_session, session_id, gen, &w_turn, &w_text, &result);
+                    });
+                if let Err(e) = spawned {
+                    settle_steered_result(app, session, session_id, gen, &turn, &text, &Err(AcpError::Io(e.to_string())));
+                }
+            }
+            Err(e) => settle_steered_result(app, session, session_id, gen, &turn, &text, &Err(e)),
+        }
+    }
+}
+
+fn settle_steered_result(
+    app: &tauri::AppHandle,
+    session: &Arc<AcpSession>,
+    session_id: i64,
+    gen: u64,
+    turn: &str,
+    text: &str,
+    result: &Result<Value, AcpError>,
+) {
+    let last = session
+        .steer
+        .lock()
+        .map(|mut s| {
+            s.in_flight.retain(|id| *id != gen);
+            s.in_flight.is_empty()
+        })
+        .unwrap_or(true);
+    if matches!(result, Err(AcpError::Closed)) {
+        return;
+    }
+    if !last {
+        if matches!(result, Err(e) if waiting_for_answer(e)) {
+            hold_back(session, session_id, vec![text.to_string()]);
+            let outs = session
+                .journal
+                .lock()
+                .map(|mut j| j.note_unsent("待批准或待回答，已放回待发送"))
+                .unwrap_or_default();
+            crate::journal::write_outs(app, session_id, outs);
+        }
+        return;
+    }
+    let Some(reply) = settle_prompt_turn(app, session, session_id, turn, result) else {
+        return;
+    };
+    let more = session.outbox.lock().map(|o| !o.pending.is_empty()).unwrap_or(false);
+    if more {
+        crate::watch::emit_board_changed(app, "acp-turn-done");
+    } else {
+        finish(app, session_id, &reply);
+    }
+}
+
+/// 结算一次 `session/prompt` 回包；进程断开返回 `None`（交由 `on_closed` 收尾）。
+fn settle_prompt_turn(
+    app: &tauri::AppHandle,
+    session: &Arc<AcpSession>,
+    session_id: i64,
+    turn: &str,
+    result: &Result<Value, AcpError>,
+) -> Option<String> {
     let at = crate::now_ms();
-    let outs = match &result {
-        Err(AcpError::Closed) => return Turn::Closed, // 进程退出由 Closed 处理收尾
+    let outs = match result {
+        Err(AcpError::Closed) => return None,
         // 等 agent 那一轮停下时用户点了停止：这句没发出去，回合按中断收，不报错。
-        Err(e) if turn_busy(e) && session.journal.lock().is_ok_and(|j| !j.awaiting(&turn)) => {
-            session.journal.lock().map(|mut j| j.on_prompt_result(&turn, Some("cancelled"), at)).unwrap_or_default()
+        Err(e) if turn_busy(e) && session.journal.lock().is_ok_and(|j| !j.awaiting(turn)) => {
+            session.journal.lock().map(|mut j| j.on_prompt_result(turn, Some("cancelled"), at)).unwrap_or_default()
         }
         // 回合失败显示在输入框上方，不再吞掉；日志里同时记一行失败。
         Err(e) => {
@@ -1276,7 +1446,7 @@ fn run_turn(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64, 
                 AcpError::Rpc { message, data, .. } => (message.clone(), data.as_ref()),
                 other => (other.to_string(), None),
             };
-            session.journal.lock().map(|mut j| j.on_prompt_error(&turn, label, &message, data, at)).unwrap_or_default()
+            session.journal.lock().map(|mut j| j.on_prompt_error(turn, label, &message, data, at)).unwrap_or_default()
         }
         Ok(v) => {
             let stop = v["stopReason"].as_str();
@@ -1290,9 +1460,9 @@ fn run_turn(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64, 
             match hidden {
                 Some(message) => {
                     failure::report(session_id, Kind::Provider, format!("{} 这一轮出错：{message}", session.name), Some(message.clone()));
-                    session.journal.lock().map(|mut j| j.on_prompt_error(&turn, "回合出错", &message, None, at)).unwrap_or_default()
+                    session.journal.lock().map(|mut j| j.on_prompt_error(turn, "回合出错", &message, None, at)).unwrap_or_default()
                 }
-                None => session.journal.lock().map(|mut j| j.on_prompt_result(&turn, stop, at)).unwrap_or_default(),
+                None => session.journal.lock().map(|mut j| j.on_prompt_result(turn, stop, at)).unwrap_or_default(),
             }
         }
     };
@@ -1301,15 +1471,12 @@ fn run_turn(app: &tauri::AppHandle, session: &Arc<AcpSession>, session_id: i64, 
         let app = app.clone();
         tauri::async_runtime::spawn_blocking(move || crate::chat::reconcile_delegations(&app, session_id));
     }
-    let reply = session.reply.lock().map(|r| r.clone()).unwrap_or_default();
-    // 后面还排着消息就不收尾成等待：否则看板闪一下空闲、回合结束提醒提前发出。
-    let more = session.outbox.lock().map(|o| !o.pending.is_empty()).unwrap_or(false);
-    if more {
-        crate::watch::emit_board_changed(app, "acp-turn-done");
-        return Turn::Deferred(reply);
-    }
-    finish(app, session_id, &reply);
-    Turn::Finished
+    Some(session.reply.lock().map(|r| r.clone()).unwrap_or_default())
+}
+
+/// `agy acp` 1.6.4 在等待权限/提问期间收到并发 `session/prompt` 时返回 -32603（2026-12-29 实测）。
+fn waiting_for_answer(e: &AcpError) -> bool {
+    matches!(e, AcpError::Rpc { code: -32603, message, .. } if message.contains("waiting for a permission or question answer"))
 }
 
 /// 这家回合中被拒时隔多久重发一次。
@@ -1667,39 +1834,66 @@ fn pending_writes(
 ) -> Option<Vec<(Write, Setting)>> {
     use super::options::{config_option, select_choices};
     let mut out = Vec::new();
-    let mut config_write = |category: &str, wanted: Option<&String>, setting: Setting| {
+    let mut config_write = |category: &str, wanted: Option<&str>, setting: Setting| {
         let Some(option) = config_option(config, category) else { return false };
         if let Some(wanted) = wanted {
             let offered = select_choices(option).iter().any(|(value, _)| value == wanted);
-            if offered && option["currentValue"].as_str() != Some(wanted.as_str()) {
+            if offered && option["currentValue"].as_str() != Some(wanted) {
                 let id = option["id"].as_str().unwrap_or(category).to_string();
-                out.push((Write::Config { id, value: wanted.clone() }, setting));
+                out.push((Write::Config { id, value: wanted.to_string() }, setting));
             }
         }
         true
     };
-    let variant = gateway.then(|| super::agy_gateway::selected_variant(models_state, selections)).flatten();
-    let model = variant.as_ref().or_else(|| selections.get("model"));
-    let has_model_config = config_write("model", model, Setting::Model);
-    config_write("thought_level", selections.get("effort"), Setting::Effort);
+    let model_option = config_option(config, "model");
+    // 有 configOptions["model"] 时（官方 agy 1.6.4/1.6.5 等），模型和思考档分两项写入：
+    // 不得用 selected_variant 把基础型号拼成完整型号再去查 configOptions；相反，若存档存的是
+    // 新建页 `agy models` 带进来的完整型号（如 gemini-helium-xhigh），按基础型号 + 思考档拆开写入。
+    let (model, split_effort): (Option<String>, Option<String>) = if let Some(option) = model_option {
+        let raw = selections.get("model").map(String::as_str);
+        let choices = select_choices(option);
+        if let Some(raw) = raw {
+            if !choices.iter().any(|(value, _)| value == raw) && gateway {
+                if let Some((base, level)) = meowo_agent::plugins::antigravity::split_variant(raw) {
+                    if choices.iter().any(|(value, _)| value == base) {
+                        (Some(base.to_string()), Some(level.to_string()))
+                    } else {
+                        (Some(raw.to_string()), None)
+                    }
+                } else {
+                    (Some(raw.to_string()), None)
+                }
+            } else {
+                (Some(raw.to_string()), None)
+            }
+        } else {
+            (None, None)
+        }
+    } else {
+        let variant = gateway.then(|| super::agy_gateway::selected_variant(models_state, selections)).flatten();
+        (variant.or_else(|| selections.get("model").cloned()), None)
+    };
+    let has_model_config = config_write("model", model.as_deref(), Setting::Model);
+    let effort = selections.get("effort").map(String::as_str).or(split_effort.as_deref());
+    config_write("thought_level", effort, Setting::Effort);
     if let Some(option) = plan_option {
-        config_write("mode", selections.get(option), Setting::Mode);
+        config_write("mode", selections.get(option).map(String::as_str), Setting::Mode);
     }
-    if let Some(model) = model.filter(|m| !m.is_empty()) {
+    if let Some(model) = model.as_deref().filter(|m| !m.is_empty()) {
         if has_model_config {
-            let option = config_option(config, "model")?;
-            if option["currentValue"] != model.as_str() && !out.iter().any(|(_, s)| *s == Setting::Model) {
+            let option = model_option?;
+            if option["currentValue"] != model && !out.iter().any(|(_, s)| *s == Setting::Model) {
                 return None;
             }
         } else {
             let offered = models_state["availableModels"]
                 .as_array()
-                .is_some_and(|list| list.iter().any(|m| m["modelId"] == model.as_str()));
-            if models_state["currentModelId"].as_str() != Some(model.as_str()) {
+                .is_some_and(|list| list.iter().any(|m| m["modelId"] == model));
+            if models_state["currentModelId"].as_str() != Some(model) {
                 if !offered {
                     return None;
                 }
-                out.push((Write::Model(model.clone()), Setting::Model));
+                out.push((Write::Model(model.to_string()), Setting::Model));
             }
         }
     }
@@ -2408,6 +2602,56 @@ mod tests {
         ]);
         let writes = pending_writes(&[], &state, &picked, None, true).unwrap();
         assert_eq!(writes, [(Write::Model("gemini-4-neon-low".into()), Setting::Model)]);
+    }
+
+    #[test]
+    fn antigravity_config_options_use_base_model_and_split_catalog_variant() {
+        // agy 1.6.4/1.6.5 官方账号 session/new 同时返回 base id 的 configOptions 与 variant id 的 availableModels。
+        let config = vec![
+            json!({"id":"model","category":"model","type":"select","currentValue":"gemini-4-neon",
+                "options":[{"value":"gemini-4-neon","name":"Gemini Neon"},{"value":"gemini-helium","name":"Gemini Helium"}]}),
+            json!({"id":"thought_level","category":"thought_level","type":"select","currentValue":"high",
+                "options":[{"value":"low"},{"value":"medium"},{"value":"high"},{"value":"xhigh"}]}),
+        ];
+        let state = json!({"currentModelId":"gemini-4-neon-high","availableModels":[
+            {"modelId":"gemini-4-neon-high"},{"modelId":"gemini-helium-high"},{"modelId":"gemini-helium-xhigh"}
+        ]});
+        // 场景 1（会话 4836）：已选基础型号 + 思考档，不得拼成完整型号再去查 configOptions。
+        let base_pick = HashMap::from([
+            ("model".to_string(), "gemini-helium".to_string()),
+            ("effort".to_string(), "xhigh".to_string()),
+        ]);
+        assert_eq!(
+            pending_writes(&config, &state, &base_pick, None, true).unwrap(),
+            [
+                (Write::Config { id: "model".into(), value: "gemini-helium".into() }, Setting::Model),
+                (Write::Config { id: "thought_level".into(), value: "xhigh".into() }, Setting::Effort),
+            ]
+        );
+        // 场景 2（会话 4837）：新建页 `agy models` 存的是完整型号，按 configOptions 拆回基础型号 + 思考档。
+        let variant_pick = HashMap::from([("model".to_string(), "gemini-helium-xhigh".to_string())]);
+        assert_eq!(
+            pending_writes(&config, &state, &variant_pick, None, true).unwrap(),
+            [
+                (Write::Config { id: "model".into(), value: "gemini-helium".into() }, Setting::Model),
+                (Write::Config { id: "thought_level".into(), value: "xhigh".into() }, Setting::Effort),
+            ]
+        );
+        // 场景 3：完整型号之上用户另改了思考档，显式 effort 优先于型号后缀。
+        let override_effort = HashMap::from([
+            ("model".to_string(), "gemini-helium-xhigh".to_string()),
+            ("effort".to_string(), "low".to_string()),
+        ]);
+        assert_eq!(
+            pending_writes(&config, &state, &override_effort, None, true).unwrap(),
+            [
+                (Write::Config { id: "model".into(), value: "gemini-helium".into() }, Setting::Model),
+                (Write::Config { id: "thought_level".into(), value: "low".into() }, Setting::Effort),
+            ]
+        );
+        // 场景 4：真正不存在的模型仍返回 None，不能静默放行。
+        let unknown = HashMap::from([("model".to_string(), "no-such-model-xhigh".to_string())]);
+        assert!(pending_writes(&config, &state, &unknown, None, true).is_none());
     }
 
     #[test]

@@ -2,4 +2,4 @@
 import type { DelegationDelivery } from "./DelegationDelivery";
 import type { DelegationKind } from "./DelegationKind";
 
-export type DelegationEvent = { id: string, dispatchId: string, version: number, kind: DelegationKind, body: string, evidence: string | null, createdAt: number, delivery: DelegationDelivery, claimId: string | null, targetId: number | null, senderId: number, };
+export type DelegationEvent = { id: string, dispatchId: string, version: number, kind: DelegationKind, body: string, evidence: string | null, attachments?: Array<string>, createdAt: number, delivery: DelegationDelivery, claimId: string | null, targetId: number | null, senderId: number, };

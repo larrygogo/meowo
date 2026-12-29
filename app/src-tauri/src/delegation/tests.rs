@@ -161,6 +161,7 @@ fn action(d: &Delegation, kind: K, body: &str) -> DelegationAction {
         kind,
         body: body.into(),
         evidence: None,
+        attachments: Vec::new(),
     }
 }
 
@@ -955,4 +956,45 @@ fn delegation_worker_can_be_another_agent_with_its_own_default_model() {
     assert_eq!(place(None, Some("opus")).unwrap().2, "opus");
     assert_eq!(place(None, None).unwrap().0, "claude");
     assert_eq!(place(Some("gemini"), None).unwrap_err(), "delegation/unsupported");
+}
+
+#[test]
+fn policy_for_supports_all_four_codex_tiers_and_rejects_plan() {
+    for mode in ["readOnly", "ask", "approveForMe", "yolo"] {
+        let p = launch::policy_for(mode).unwrap();
+        assert!(p["dynamicTools"].is_array(), "{mode}");
+        assert_eq!(p["config"]["features.multi_agent"], false, "{mode}");
+        assert_eq!(p["config"]["features.multi_agent_v2"], false, "{mode}");
+    }
+    assert!(launch::policy_for("plan").is_err());
+    assert!(launch::policy_for("default").is_err());
+    let yolo = launch::policy_for("yolo").unwrap();
+    assert_eq!(yolo["approvalPolicy"], "never");
+    assert!(yolo.get("approvalsReviewer").is_none());
+}
+
+#[test]
+fn delivery_forwards_event_attachments() {
+    let db = Store::open_in_memory().unwrap();
+    let (parent, child, d) = start(&db);
+    let mut answer = action(&d, K::Answer, "");
+    answer.attachments = vec!["C:/repo/shot.png".into()];
+    db.delegate_act(parent, &answer).unwrap();
+    let lane = Lane::default();
+    let mut sent = None;
+    delivery::deliver_to(
+        &db,
+        child,
+        &lane,
+        || true,
+        |_| {},
+        |_, input| {
+            sent = Some(input);
+            Ok(())
+        },
+    )
+    .unwrap();
+    let input = sent.expect("should deliver attachment-only answer");
+    assert!(input.is_delegation());
+    assert_eq!(input.attachments, vec!["C:/repo/shot.png"]);
 }

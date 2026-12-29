@@ -49,6 +49,27 @@ export function inheritedChoice(option: LaunchOption, tier: AllAgentsTier = load
   return option.choices.find((choice) => permissionTierOf(choice) === tier);
 }
 
+/** 跟全局时这家实际落在哪一档：全局那档它有就是那档；没有（或全局是「各 agent 自己的设置」）就是
+ *  它自己的设置那档，没有那档的（Kimi）是它的默认档。和新建会话实际传的参数一致。 */
+export function followedChoice(option: LaunchOption, tier: AllAgentsTier = loadAllAgentsTier()): LaunchChoice | undefined {
+  return inheritedChoice(option, tier)
+    ?? option.choices.find((choice) => { const own = permissionTierOf(choice); return own === "claudeOwn" || own === "codexOwn"; })
+    ?? option.choices.find((choice) => choice.id === option.default);
+}
+
+/** 「设置 › Agent」里为这家配置的默认权限档 id（单家覆盖优先，否则按全局权限映射）。 */
+export function configuredPermission(
+  agent: AgentDescriptor,
+  storedOpts: Record<string, Record<string, string>>,
+  tier: AllAgentsTier = loadAllAgentsTier(),
+): string | undefined {
+  const option = agentPermissionOption(agent);
+  if (!option) return undefined;
+  const saved = storedOpts[agent.id]?.[option.id];
+  if (saved && option.choices.some((choice) => choice.id === saved)) return saved;
+  return followedChoice(option, tier)?.id;
+}
+
 /** 启动选择里补上跟全局的那一档（这家没单独设过权限时）。 */
 export function withInheritedPermission(options: readonly LaunchOption[], stored: Record<string, string>): Record<string, string> {
   const option = permissionOptionOf(options);

@@ -5,7 +5,7 @@ export function ComposerAttachmentStrip({ attachments, notice, onRemove, onAnnot
   attachments: Attachment[];
   notice: string;
   onRemove: (button: HTMLElement, path: string) => void;
-  onAnnotate: (path: string) => void;
+  onAnnotate?: (path: string) => void;
 }) {
   return (
     <>

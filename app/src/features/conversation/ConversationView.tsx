@@ -1,4 +1,4 @@
-import { lazy, Suspense, type ComponentProps, type Dispatch, type RefObject, type SetStateAction, type UIEvent } from "react";
+import { lazy, Suspense, useLayoutEffect, useRef, type ComponentProps, type Dispatch, type RefObject, type SetStateAction, type UIEvent } from "react";
 import { type ChatHistory, type ChatItem, type ChatUi, type SessionTone } from "../../api";
 import { busyProps } from "../../busyButton";
 import { deliveryStatusLabel } from "../../i18n/statusVocab";
@@ -29,6 +29,7 @@ import { TranscriptSearch } from "../../views/chat/TranscriptSearch";
 import { UserMessageNav } from "../../views/chat/UserMessageNav";
 import { WelcomePanel, type WelcomeInfo } from "../../views/chat/WelcomePanel";
 import { JumpToLatest } from "../../views/chat/JumpToLatest";
+import { SubagentFocusedPane, SubagentViewBar, useSubagentFocus } from "../../views/chat/SubagentFocus";
 import { ChatSessionPage } from "../../views/chatsession/ChatSessionPage";
 import type { OutgoingQueue } from "../send/useOutgoingQueue";
 import type { SendPipeline } from "../send/useSendPipeline";
@@ -126,6 +127,31 @@ export function ConversationView(props: ConversationViewProps) {
     retryOutgoing, restoreOutgoing, dismissQueued, sendInterrupt, interrupting,
   } = send;
   const startingSlow = useStartingSlow(sessionId);
+  const subagentFocus = useSubagentFocus();
+  const viewingSubagent = !!subagentFocus?.activeId;
+  const mainVisible = chatShown && !viewingSubagent;
+  // 终端会话的 useStickToBottom 只看 chatShown；切去子任务隐藏主滚动区时，这里自己记下位置并在切回时恢复。
+  const savedMainScrollRef = useRef<{ top: number; atBottom: boolean } | null>(null);
+  const wasMainVisibleRef = useRef(mainVisible);
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (mainVisible && !wasMainVisibleRef.current && el && savedMainScrollRef.current) {
+      const saved = savedMainScrollRef.current;
+      const behavior = el.style.scrollBehavior;
+      el.style.scrollBehavior = "auto";
+      el.scrollTop = saved.atBottom ? el.scrollHeight : saved.top;
+      el.style.scrollBehavior = behavior;
+    }
+    wasMainVisibleRef.current = mainVisible;
+  }, [mainVisible, scrollRef]);
+  const onMainScroll = (event: UIEvent<HTMLDivElement>) => {
+    const el = event.currentTarget;
+    if (!el.hidden) {
+      const gap = el.scrollHeight - el.clientHeight - el.scrollTop;
+      savedMainScrollRef.current = { top: el.scrollTop, atBottom: gap <= 64 };
+    }
+    scroll.onScroll(event);
+  };
   const retryNow = <button type="button" className="chat-retry-now" onClick={props.onRetry}>{t.chat.retryNow}</button>;
 
   return <>
@@ -139,8 +165,9 @@ export function ConversationView(props: ConversationViewProps) {
     <ChatActionsContext.Provider value={contexts.chatActions}>
     <EchoPhaseContext.Provider value={contexts.echoPhases}>
     <EchoActionsContext.Provider value={contexts.echoActions}>
-    <main className="chat-scroll" ref={scrollRef} onScroll={scroll.onScroll} hidden={!chatShown}>
-      {sessionId !== 0 && chatShown && <QuoteSelection root={scrollRef} onQuote={quoteIntoPrompt} />}
+    <SubagentViewBar />
+    <main className="chat-scroll" ref={scrollRef} onScroll={onMainScroll} hidden={!mainVisible}>
+      {sessionId !== 0 && mainVisible && <QuoteSelection root={scrollRef} onQuote={quoteIntoPrompt} />}
       {failed && items.length > 0 && (
         syncLost
           ? <div className="chat-sync-warn is-lost" role="alert">{t.chat.syncInterrupted}{retryNow}</div>
@@ -268,7 +295,8 @@ export function ConversationView(props: ConversationViewProps) {
       )}
       <div className="chat-overlay-spacer" aria-hidden="true" />
     </main>
-    <ChatTextZoom scrollRef={scrollRef} active={chatShown} />
+    <SubagentFocusedPane active={chatShown} />
+    <ChatTextZoom scrollRef={scrollRef} active={mainVisible} />
     </EchoActionsContext.Provider>
     </EchoPhaseContext.Provider>
     </ChatActionsContext.Provider>
@@ -278,10 +306,10 @@ export function ConversationView(props: ConversationViewProps) {
     </ImageReplyContext.Provider>
     </ChatCwdContext.Provider>
     {!chatPage && <>
-    {searchOpen && chatShown && !loading && timelineItems.length > 0 && (
+    {searchOpen && mainVisible && !loading && timelineItems.length > 0 && (
       <TranscriptSearch scrollRef={scrollRef} onClose={onCloseSearch} />
     )}
-    {chatShown && !loading && timelineItems.length > 0 && (
+    {mainVisible && !loading && timelineItems.length > 0 && (
       <UserMessageNav key={sessionId} items={timelineItems} scrollRef={scrollRef}
         history={{ hasEarlier, loadingEarlier, earlierError, loadEarlier: props.loadEarlier }} />
     )}

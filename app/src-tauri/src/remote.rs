@@ -2059,7 +2059,7 @@ async fn dispatch(app: &tauri::AppHandle, command: &str, body: &[u8]) -> Respons
         "switch_session_engine" => {
             let a = args!(SwitchSessionEngineArgs);
             reply(crate::terminal::engine::switch_session_engine(
-                app.clone(), a.session_id, a.from, a.provider, a.source, a.model,
+                app.clone(), a.session_id, a.from, a.provider, a.source, a.model, a.permission,
             ).await)
         }
         "record_session_settings" => {
@@ -3958,9 +3958,9 @@ Connection: close
                 br#"{"sessionId":5,"provider":"kimi","from":{"id":null,"relay":false},"source":{"id":"work","relay":true},"model":"k3"}"#,
             ).map(|_| ()),
             "switch_session_engine" => parse::<SwitchSessionEngineArgs>(
-                br#"{"sessionId":5,"from":"kimi","provider":"codex","source":{"id":"work","relay":true},"model":"gpt"}"#,
+                br#"{"sessionId":5,"from":"kimi","provider":"codex","source":{"id":"work","relay":true},"model":"gpt","permission":"yolo"}"#,
             )
-            .and_then(|_| parse::<SwitchSessionEngineArgs>(br#"{"sessionId":5,"from":"kimi","provider":"codex","source":null,"model":null}"#))
+            .and_then(|_| parse::<SwitchSessionEngineArgs>(br#"{"sessionId":5,"from":"kimi","provider":"codex","source":null,"model":null,"permission":null}"#))
             .and_then(|_| parse::<SwitchSessionEngineArgs>(br#"{"sessionId":5,"from":"kimi","provider":"codex"}"#))
             .map(|_| ()),
             "session_live_settings" => parse::<SessionArg>(br#"{"sessionId":42}"#).map(|_| ()),

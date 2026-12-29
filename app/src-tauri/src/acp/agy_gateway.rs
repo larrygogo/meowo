@@ -44,23 +44,29 @@ pub(super) fn group_variants(options: &mut meowo_protocol::ipc::ChatOptionsDto) 
     }
 }
 
-/// 旧存档保留了完整型号，展示时还原为菜单的两项选择。
+/// 旧存档或 `agy models` 目录保留了完整型号，展示时还原为菜单的两项选择。
+/// 网关模式档位挂在模型项 `m.efforts` 上，官方 `configOptions` 模式挂在顶层 `options.efforts` 上。
 pub(super) fn legacy_variant<'a>(options: &meowo_protocol::ipc::ChatOptionsDto, id: &'a str) -> Option<(&'a str, &'a str)> {
     let (base, level) = split_variant(id)?;
     if options.models.iter().any(|m| m.id == id) {
         return None;
     }
-    options.models.iter().any(|m| m.id == base && m.efforts.iter().any(|e| e == level)).then_some((base, level))
+    options.models.iter().any(|m| {
+        let levels = if m.efforts.is_empty() { &options.efforts } else { &m.efforts };
+        m.id == base && levels.iter().any(|e| e == level)
+    }).then_some((base, level))
 }
 
 /// ACP 只接受 availableModels 列出的完整型号。模型菜单单独切换时优先延用当前档。
 pub(super) fn selected_variant(state: &Value, picks: &std::collections::HashMap<String, String>) -> Option<String> {
     let id = picks.get("model")?;
     let options = super::options::acp_options(&[], state, true)?;
-    let entry = options.models.iter().find(|m| &m.id == id && !m.efforts.is_empty())?;
-    let wanted = picks.get("effort").or(options.effort.as_ref());
-    let level = wanted.filter(|s| entry.efforts.contains(s)).or(entry.default_effort.as_ref())?;
-    Some(format!("{id}-{level}"))
+    let (base, legacy_level) = legacy_variant(&options, id)
+        .map_or((id.as_str(), None), |(b, l)| (b, Some(l)));
+    let entry = options.models.iter().find(|m| m.id == base && !m.efforts.is_empty())?;
+    let wanted = picks.get("effort").map(String::as_str).or(legacy_level).or(options.effort.as_deref());
+    let level = wanted.filter(|s| entry.efforts.iter().any(|e| e == s)).or(entry.default_effort.as_deref())?;
+    Some(format!("{base}-{level}"))
 }
 
 fn restore_model(body: &mut Value, catalog: &str) {

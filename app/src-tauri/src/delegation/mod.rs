@@ -193,7 +193,14 @@ pub(crate) fn reply(
             launch::resume(app, current)?;
             opened = true;
         }
-        if !identity::matches_worker(child, current) {
+        let native_ok = if current.state == DelegationState::Running
+            && crate::acp::worker_needs_restart(child)
+        {
+            identity::matches_worker_native(child, current)
+        } else {
+            identity::matches_worker(child, current)
+        };
+        if !native_ok {
             return Err("delegation/resume_failed".into());
         }
         Ok(())
@@ -312,4 +319,76 @@ pub(crate) async fn delegation_act(
     })
     .await
     .map_err(|_| "delegation/failed")?
+}
+
+/// 仅限桌面端执行者输入框调用，不注册到协调或执行者 MCP 工具。
+#[tauri::command]
+pub(crate) async fn delegation_update_settings(
+    app: AppHandle,
+    session_id: i64,
+    update: DelegationSettingsUpdate,
+) -> Result<Delegation, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        update_settings(&app, session_id, &update).map(delivery::visible)
+    })
+    .await
+    .map_err(|_| "delegation/failed")?
+}
+
+fn update_settings(
+    app: &AppHandle,
+    session_id: i64,
+    update: &DelegationSettingsUpdate,
+) -> Result<Delegation, String> {
+    if update.permission_mode.as_deref() == Some("plan") {
+        return Err("delegation/invalid".into());
+    }
+    let db = store()?;
+    let current = db
+        .delegate_dispatch(&update.dispatch_id)
+        .map_err(|_| "delegation/conflict")?;
+    if session_id != current.parent_id {
+        return Err("delegation/wrong_session".into());
+    }
+    let effort = match update.effort.as_deref() {
+        None => None,
+        Some("") => Some(None),
+        Some(level) => Some(Some(level)),
+    };
+    let Some(child) = current.child_id else {
+        let updated = db
+            .delegate_update_settings(
+                current.parent_id,
+                &update.dispatch_id,
+                update.model.as_deref(),
+                effort,
+                update.permission_mode.as_deref(),
+            )
+            .map_err(reason)?;
+        changed(app, &updated);
+        return Ok(updated);
+    };
+    let lane = delivery::track(child);
+    let _guard = lane.gate.lock().map_err(|_| "delegation/locked")?;
+    let updated = db
+        .delegate_update_settings(
+            current.parent_id,
+            &update.dispatch_id,
+            update.model.as_deref(),
+            effort,
+            update.permission_mode.as_deref(),
+        )
+        .map_err(reason)?;
+    launch::sync_worker_launch_args(&db, &updated)?;
+    if crate::acp::is_active(child) {
+        if let Some(host) = crate::acp::delegator::for_provider(&updated.provider) {
+            let needs_restart = host.update_worker_settings(child, &updated)?;
+            if needs_restart && updated.state != DelegationState::Running {
+                let _ = launch::finish_writer(&db, &updated);
+            }
+        }
+        crate::watch::emit_board_changed(app, "delegation-settings");
+    }
+    changed(app, &updated);
+    Ok(updated)
 }

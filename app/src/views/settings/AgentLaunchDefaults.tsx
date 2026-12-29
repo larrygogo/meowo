@@ -9,21 +9,13 @@ import { ALL_AGENTS_TIERS, permissionTierSection, type AllAgentsTier, type Permi
 import { launchChoiceName, launchChoiceSub, launchChoiceTier, withModelCatalog } from "../chat/modeChoices";
 import { permissionTierGlyph } from "../chat/modeIcon";
 import { Dropdown } from "../menu";
-import { agentPermissionOption, inheritedChoice, loadAllAgentsTier, saveAllAgentsTier } from "../permissionDefault";
+import { agentPermissionOption, followedChoice, inheritedChoice, loadAllAgentsTier, saveAllAgentsTier } from "../permissionDefault";
 import { loadStoredOpts, saveStoredOpts } from "../useNewSessionForm";
 
 /** 权限下拉里「与所有 agent 相同」那一项的值（不是任何一档的 id）。 */
 const FOLLOW_ALL = "__all__";
 
 const tierIcon = (tier: PermissionTier | undefined) => (tier ? <Icon glyph={permissionTierGlyph(tier)} size={14} /> : undefined);
-
-/** 跟全局时这家实际落在哪一档：全局那档它有就是那档；没有（或全局是「各 agent 自己的设置」）就是
- *  它自己的设置那档，没有那档的（Kimi）是它的默认档。和新建会话实际传的参数一致。 */
-function followedChoice(option: LaunchOption, tier: AllAgentsTier): LaunchChoice | undefined {
-  return inheritedChoice(option, tier)
-    ?? option.choices.find((choice) => { const own = launchChoiceTier(choice); return own === "claudeOwn" || own === "codexOwn"; })
-    ?? option.choices.find((choice) => choice.id === option.default);
-}
 
 /** 只在会话里切换、新建时不给选的（Codex 的协作模式）不列。 */
 export function launchDefaultOptions(agent: AgentDescriptor) {

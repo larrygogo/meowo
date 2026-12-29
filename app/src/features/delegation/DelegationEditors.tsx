@@ -1,8 +1,9 @@
 import { createContext, useContext, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import type { Attachment } from "../../views/chat/drafts";
 
 type Editor = {
   /** 每次输入都是新的一份，发出后改成相同文字也认得出来。 */
-  draft?: { body: string };
+  draft?: { body: string; attachments?: Attachment[] };
   request?: { key: string; id: string; dispatchId: string; error?: string };
 };
 

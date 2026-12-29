@@ -93,3 +93,8 @@ pub(super) fn matches_worker(sid: i64, d: &Delegation) -> bool {
     crate::acp::delegator::for_provider(&d.provider)
         .is_some_and(|host| host.worker_matches(sid, d.child_native_id.as_deref(), model))
 }
+
+pub(super) fn matches_worker_native(sid: i64, d: &Delegation) -> bool {
+    crate::acp::delegator::for_provider(&d.provider)
+        .is_some_and(|host| host.worker_matches_native(sid, d.child_native_id.as_deref()))
+}

@@ -231,6 +231,11 @@ impl OpenRequests {
         }
     }
 
+    /// 当前是否有还没作答或撤回的权限请求/提问卡。
+    pub(crate) fn has_open(&self) -> bool {
+        self.state.lock().map(|s| !s.entries.is_empty()).unwrap_or(false)
+    }
+
     /// 挂卡等人作答；占号已被撤回或会话已关闭时直接返回 `Pass`，绝不调 `run`。
     pub(crate) fn hold(
         &self,
@@ -600,6 +605,10 @@ pub(crate) fn cancel(session_id: i64) -> Result<(), String> {
 
 pub(crate) fn stop(session_id: i64) -> Result<(), String> {
     adapter::of(session_id).ok_or("对话界面会话已结束")?.stop(session_id)
+}
+
+pub(crate) fn worker_needs_restart(session_id: i64) -> bool {
+    delegator::of(session_id).is_some_and(|host| host.worker_needs_restart(session_id))
 }
 
 #[tauri::command]

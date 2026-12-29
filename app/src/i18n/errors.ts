@@ -43,6 +43,7 @@ export const ENTRIES: ErrorEntry[] = [
   { m: "delegation/conflict", zh: "任务状态已变更。请核对最新进度后重试", en: "The task has changed. Check its current status and try again." },
   { m: "chat/task_not_running", zh: "它已经结束，或者还没有开始运行，没有停止", en: "It has already ended or has not started yet, so nothing was stopped." },
   { m: "chat/task_stop_unsupported", zh: "这个 Agent 不支持单独停止。可以中断整个回合", en: "This agent cannot stop a single task. You can interrupt the whole turn instead." },
+  { m: "chat/waiting_for_answer", exact: true, zh: "当前正在等待审批或回答问题，请先处理或停止后再发送", en: "Waiting for a permission or question answer. Respond or stop first before sending." },
   { m: "delegation/failed", zh: "操作未成功。请查看任务状态后重试", en: "The action failed. Check the task status and try again." },
   { m: "lead/note_waiter_needs_approval", exact: true, zh: "非自动档下，每张关卡可能要在终端批准一次等待命令", en: "Outside Auto mode, you may need to approve the wait command in the terminal once per gate." },
   { m: "lead/gate_ambiguous", exact: true, zh: "多个任务用了同一个关卡编号，回答没有送出。请让 Agent 改用不同的编号", en: "Several tasks use the same gate ID, so the answer wasn't sent. Ask the agent to use different IDs." },

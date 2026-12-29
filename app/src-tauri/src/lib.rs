@@ -1947,6 +1947,7 @@ pub fn run() {
             delegation::delegation_history,
             delegation::delegation_session_links,
             delegation::delegation_act,
+            delegation::delegation_update_settings,
             answer_lead_gate,
             retry_lead_gate_delivery,
             lead_workflow_installed,

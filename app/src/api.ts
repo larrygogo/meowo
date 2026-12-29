@@ -6,6 +6,7 @@ import type { ChatUi as ChatUiDto } from "./generated/contracts/ChatUi";
 import type { ChatHistoryDto } from "./generated/contracts/ChatHistoryDto";
 import type { Delegation } from "./generated/contracts/Delegation";
 import type { DelegationAction } from "./generated/contracts/DelegationAction";
+import type { DelegationSettingsUpdate } from "./generated/contracts/DelegationSettingsUpdate";
 import type { DelegationSessionLink } from "./generated/contracts/DelegationSessionLink";
 import type { JournalBatch } from "./generated/contracts/JournalBatch";
 import type { AgentExtensionsDto } from "./generated/contracts/AgentExtensionsDto";
@@ -355,6 +356,9 @@ export function delegationSessionLinks(): Promise<DelegationSessionLink[]> {
 }
 export function actOnDelegation(sessionId: number, action: DelegationAction): Promise<Delegation> {
   return invoke("delegation_act", { sessionId, action } satisfies DelegationActArgs);
+}
+export function updateDelegationSettings(sessionId: number, update: DelegationSettingsUpdate): Promise<Delegation> {
+  return invoke("delegation_update_settings", { sessionId, update });
 }
 /** 一次委派可能派出多个子任务（kimi 的 AgentSwarm），故按分支返回。 */
 export type SubagentRun = GeneratedSubagentRun;
@@ -2318,8 +2322,12 @@ export function switchSessionSource(sessionId: number, provider: AgentId, from: 
 }
 
 /** 对话里换引擎：仍是同一条会话。from 是当前引擎；source、model 不给就用目标引擎现在的账号和默认模型。 */
-export function switchSessionEngine(sessionId: number, from: AgentId, provider: AgentId, source?: ModelSource, model?: string): Promise<void> {
-  return invoke("switch_session_engine", { sessionId, from, provider, source: source ?? null, model: model ?? null } satisfies SwitchSessionEngineArgs);
+export function switchSessionEngine(
+  sessionId: number, from: AgentId, provider: AgentId, source?: ModelSource, model?: string, permission?: string | null,
+): Promise<void> {
+  return invoke("switch_session_engine", {
+    sessionId, from, provider, source: source ?? null, model: model ?? null, permission: permission ?? null,
+  } satisfies SwitchSessionEngineArgs);
 }
 
 export function copySessionToProvider(

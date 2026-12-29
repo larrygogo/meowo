@@ -138,26 +138,25 @@ describe("ChatWindow", () => {
     // 停靠条的入口也叫「子任务」（词表统一后与时间线同词），这里只认时间线块的标签。
     // 「子任务」字样只给读屏（图标已表达类型），类型挪到展开后的末尾。
     expect(screen.getByText("子任务", { selector: ".chat-subagent-sr" })).toBeTruthy();
-    expect(summary.closest("summary")!.textContent).not.toContain("general-purpose");
+    expect(summary.closest("button.chat-subagent-row")!.textContent).not.toContain("general-purpose");
     expect(document.querySelector(".chat-activity-group")).toBeNull();
-    // 未展开前绝不请求：一个会话可能有几十个子任务。
+    // 未打开子任务前绝不请求：一个会话可能有几十个子任务，且不渲染切换条。
     expect(invoke).not.toHaveBeenCalledWith("get_subagent_transcript", expect.anything());
+    expect(document.querySelector(".chat-subagent-tabs")).toBeNull();
 
-    const details = summary.closest("details")!;
-    const toggle = (open: boolean) => {
-      details.open = open;
-      fireEvent(details, new Event("toggle"));
-    };
-    toggle(true);
+    // 桌面点击子任务行直接把对话区切成「主会话 / 子任务」视图，不再原地撑开。
+    fireEvent.click(summary.closest("button.chat-subagent-row")!);
     expect(await screen.findByText(visibleText("子任务的结论"))).toBeTruthy();
     expect(screen.getByText("类型：general-purpose")).toBeTruthy();
-    // 嵌套时间线沿用同一套渲染：里面的工具调用也是扁平行。
-    expect(document.querySelector(".chat-subagent .chat-flat-steps .chat-tool")).toBeTruthy();
+    expect(document.querySelector(".chat-subagent-tabs")).toBeTruthy();
+    expect(document.querySelector(".chat-subagent-view .chat-flat-steps .chat-tool")).toBeTruthy();
+    expect(document.querySelector("main.chat-scroll:not(.chat-subagent-view)")?.hasAttribute("hidden")).toBe(true);
 
-    // 折叠再展开不该重复请求（结果缓存在组件里）。
+    // 切回主会话再切回子任务不该重复请求（结果缓存在组件里）。
     const calls = invoke.mock.calls.filter(([command]) => command === "get_subagent_transcript").length;
-    toggle(false);
-    toggle(true);
+    fireEvent.click(screen.getByRole("tab", { name: "主会话" }));
+    expect(document.querySelector("main.chat-scroll:not(.chat-subagent-view)")?.hasAttribute("hidden")).toBe(false);
+    fireEvent.click(screen.getByRole("tab", { name: "验证审批双轨" }));
     expect(invoke.mock.calls.filter(([command]) => command === "get_subagent_transcript").length).toBe(calls);
   });
 
@@ -182,12 +181,11 @@ describe("ChatWindow", () => {
       return Promise.resolve();
     });
     render(<ChatWindow />);
-    const details = (await screen.findByText("web 端重测")).closest("details")!;
-    details.open = true;
-    fireEvent(details, new Event("toggle"));
+    const row = (await screen.findByText("web 端重测")).closest("button.chat-subagent-row")!;
+    fireEvent.click(row);
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("get_subagent_transcript", { sessionId: 9, toolUseId: "toolu_1" }));
-    await waitFor(() => expect(document.querySelector(".chat-subagent-scroll")).toBeTruthy());
-    expect(document.querySelectorAll(".chat-subagent")).toHaveLength(1);
+    await waitFor(() => expect(document.querySelector(".chat-subagent-view .chat-subagent-scroll")).toBeTruthy());
+    expect(document.querySelectorAll(".chat-subagent-view .chat-subagent")).toHaveLength(0);
     expect(invoke.mock.calls.filter(([command]) => command === "get_subagent_transcript")).toHaveLength(1);
   });
 

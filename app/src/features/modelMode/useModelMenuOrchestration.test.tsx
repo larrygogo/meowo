@@ -16,6 +16,8 @@ import { zh } from "../../i18n/zh";
 import { descriptors } from "../../test/agents";
 import type { TerminalAttention, TerminalAttentionOption } from "../../terminalAttention";
 import { useSessionScope } from "../../views/chat/sessionScope";
+import { saveAllAgentsTier } from "../../views/permissionDefault";
+import { saveStoredOpts } from "../../views/useNewSessionForm";
 import {
   useModelMenuOrchestration, useModelMenuRefs, useModelModeData, useModelModeMenus, useModelProbe,
 } from "./useModelMenuOrchestration";
@@ -146,11 +148,55 @@ describe("对话里换账号", () => {
     vi.mocked(appConfirm).mockReset().mockResolvedValue(true);
     const engine = () => invoke.mock.calls.filter(([cmd]) => cmd === "switch_session_engine").map(([, args]) => args);
     await act(async () => { await result.current.menu.modelSelect.switcher!.pick({ ...choice, provider: "codex", from: undefined, model: "gpt" }); });
-    expect(engine()).toEqual([{ sessionId: SESSION, from: "kimi", provider: "codex", source, model: "gpt" }]);
+    expect(engine()).toEqual([{ sessionId: SESSION, from: "kimi", provider: "codex", source, model: "gpt", permission: "yolo" }]);
     // 收藏和模型市场里只有「默认模型」：交给后端用那家当前的账号。
     await act(async () => { result.current.menu.onModelPick("provider:codex"); });
-    expect(engine()[1]).toEqual({ sessionId: SESSION, from: "kimi", provider: "codex", source: null, model: null });
+    expect(engine()[1]).toEqual({ sessionId: SESSION, from: "kimi", provider: "codex", source: null, model: null, permission: "yolo" });
     expect(calls.startProviderCopy).not.toHaveBeenCalled();
+  });
+
+  it("跨引擎切换时按「设置 › Agent」配置的权限传给后端，不退化成只读", async () => {
+    const codexPerm = {
+      id: "approval",
+      label: "Approval",
+      default: "default",
+      switch: "server" as const,
+      resume_upgrade_only: false,
+      in_session_only: false,
+      choices: [
+        { id: "ask", label: "Ask", args: [], risk: false, traits: null, desc: "codex.approval.ask", server: null },
+        { id: "yolo", label: "Full Access", args: [], risk: true, traits: null, desc: "codex.approval.yolo", server: null },
+        { id: "readOnly", label: "Read Only", args: [], risk: false, traits: null, desc: "codex.approval.readOnly", server: null },
+        { id: "default", label: "Default", args: [], risk: false, traits: null, desc: "codex.approval.default", server: null },
+      ],
+    };
+    const agents = descriptors(["kimi", "codex"]).map((agent) =>
+      agent.id === "codex" ? { ...agent, launch_options: [codexPerm] } : agent);
+    const { result } = setup(MENU_UI, agents, true);
+    await flush();
+    vi.mocked(appConfirm).mockReset().mockResolvedValue(true);
+    const lastPermission = () => {
+      const calls = invoke.mock.calls.filter(([cmd]) => cmd === "switch_session_engine");
+      return (calls.at(-1)?.[1] as { permission?: string | null } | undefined)?.permission;
+    };
+
+    try {
+      saveAllAgentsTier("fullAccess");
+      saveStoredOpts("codex", {});
+      await act(async () => { await result.current.menu.modelSelect.switcher!.pick({ ...choice, provider: "codex", from: undefined, model: "gpt" }); });
+      expect(lastPermission()).toBe("yolo");
+
+      saveStoredOpts("codex", { approval: "ask" });
+      await act(async () => { await result.current.menu.modelSelect.switcher!.pick({ ...choice, provider: "codex", from: undefined, model: "gpt" }); });
+      expect(lastPermission()).toBe("ask");
+
+      saveAllAgentsTier("own");
+      saveStoredOpts("codex", {});
+      await act(async () => { await result.current.menu.modelSelect.switcher!.pick({ ...choice, provider: "codex", from: undefined, model: "gpt" }); });
+      expect(lastPermission()).toBe("default");
+    } finally {
+      localStorage.clear();
+    }
   });
 
   it("终端会话换 Agent 仍复制到新会话", async () => {

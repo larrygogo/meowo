@@ -740,7 +740,9 @@ bridged_args!(SwitchSessionEngineArgs {
     from: String,
     provider: String,
     source: Option<ModelSource>,
-    model: Option<String>
+    model: Option<String>,
+    #[serde(default)]
+    permission: Option<String>
 });
 
 bridged_args!(NewSessionArgs {

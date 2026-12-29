@@ -29,16 +29,50 @@ fn selections(write: bool) -> HashMap<String, String> {
     ])
 }
 
-pub(super) fn policy(write: bool) -> Result<Value, String> {
+fn permission_option(provider: &str) -> Option<&'static meowo_agent::LaunchOption> {
+    meowo_agent::registry::by_id(provider)?
+        .launch_options()
+        .iter()
+        .find(|o| o.id == "permission" || o.id == "approval")
+}
+
+pub(super) fn effective_mode(d: &Delegation) -> &str {
+    if let Some(mode) = d.permission_mode.as_deref() {
+        return mode;
+    }
+    let has_read_only = permission_option(&d.provider)
+        .is_some_and(|o| o.choices.iter().any(|c| c.id == "readOnly"));
+    if has_read_only {
+        if d.workspace_write { "ask" } else { "readOnly" }
+    } else if d.workspace_write {
+        "default"
+    } else {
+        "dontAsk"
+    }
+}
+
+pub(super) fn policy_for(mode: &str) -> Result<Value, String> {
     let agent = meowo_agent::registry::by_id(meowo_agent::id::CODEX.as_str())
         .ok_or("delegation/unsupported")?;
-    let mut p =
-        meowo_agent::acp::codex_permission_policy(agent.launch_options(), &selections(write))
-            .ok_or("delegation/unsupported")?;
+    let choice = match mode {
+        "readOnly" | "ask" | "approveForMe" | "yolo" => mode,
+        _ => return Err("delegation/invalid".into()),
+    };
+    let sel = HashMap::from([
+        (crate::terminal::CHAT_SESSION_MARKER.into(), "chat".into()),
+        ("approval".into(), choice.into()),
+    ]);
+    let mut p = meowo_agent::acp::codex_permission_policy(agent.launch_options(), &sel)
+        .ok_or("delegation/unsupported")?;
     p["dynamicTools"] = worker::tools();
     // 0.179 默认另带原生 multi_agent_v1，必须从执行者的工具集合移除，禁止继续分派。
     p["config"] = serde_json::json!({"features.multi_agent":false,"features.multi_agent_v2":false});
     Ok(p)
+}
+
+#[cfg(test)]
+pub(super) fn policy(write: bool) -> Result<Value, String> {
+    policy_for(if write { "ask" } else { "readOnly" })
 }
 
 pub(crate) fn worker_policy(sid: i64) -> Result<Option<Value>, String> {
@@ -50,13 +84,52 @@ pub(crate) fn worker_policy(sid: i64) -> Result<Option<Value>, String> {
 }
 
 pub(crate) fn pinned_policy(d: &Delegation) -> Result<Value, String> {
-    let mut policy = policy(d.workspace_write)?;
+    let mut policy = policy_for(effective_mode(d))?;
     let model = d.model.as_deref().ok_or("delegation/model")?;
     // 没有指定时由 Codex 按自己的配置选，启动后再记下它报回的模型。
     if model != identity::DEFAULT_MODEL {
         policy["model"] = Value::String(model.into());
     }
     Ok(policy)
+}
+
+pub(super) fn sync_worker_launch_args(db: &Store, d: &Delegation) -> Result<(), String> {
+    let Some(sid) = d.child_id else {
+        return Ok(());
+    };
+    let mut choices: HashMap<String, String> = db
+        .session_launch_args(sid)
+        .map_err(reason)?
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default();
+    choices.insert(crate::terminal::CHAT_SESSION_MARKER.into(), "chat".into());
+    choices.insert("meowo.worker".into(), "1".into());
+    choices.insert(
+        "meowo.workerWrite".into(),
+        u8::from(d.workspace_write).to_string(),
+    );
+    match d.model.as_deref() {
+        Some(model) if model != identity::DEFAULT_MODEL => {
+            choices.insert("model".into(), model.into());
+        }
+        _ => {
+            choices.remove("model");
+        }
+    }
+    match d.effort.as_deref() {
+        Some(effort) if !effort.is_empty() => {
+            choices.insert("effort".into(), effort.into());
+        }
+        _ => {
+            choices.remove("effort");
+        }
+    }
+    if let Some(mode) = d.permission_mode.as_deref() {
+        let key = permission_option(&d.provider).map_or("approval", |o| o.id);
+        choices.insert(key.into(), mode.into());
+    }
+    let args = serde_json::to_string(&choices).map_err(|_| "delegation/failed")?;
+    db.set_session_launch_args(sid, &args).map_err(reason)
 }
 
 pub(super) fn start(app: &AppHandle, d: &Delegation) -> Result<i64, String> {
@@ -73,6 +146,13 @@ pub(super) fn start(app: &AppHandle, d: &Delegation) -> Result<i64, String> {
     let model = d.model.clone().ok_or("delegation/model")?;
     if model != identity::DEFAULT_MODEL {
         choices.insert("model".into(), model);
+    }
+    if let Some(effort) = d.effort.as_deref().filter(|e| !e.is_empty()) {
+        choices.insert("effort".into(), effort.into());
+    }
+    if let Some(mode) = d.permission_mode.as_deref() {
+        let key = permission_option(&d.provider).map_or("approval", |o| o.id);
+        choices.insert(key.into(), mode.into());
     }
     choices.insert("meowo.worker".into(), "1".into());
     choices.insert(
