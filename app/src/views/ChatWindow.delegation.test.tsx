@@ -370,7 +370,7 @@ describe("对话页里的执行者", () => {
     mount(task({ workspaceWrite: write }));
     await open();
     showRecord();
-    expect(screen.getByText(write ? /可写入工作区/ : /只读/)).toBeTruthy();
+    expect(document.querySelector(".delegation-note")?.textContent).toContain(write ? "可写入工作区" : "只读");
     menu("打开完整会话");
     await screen.findByText("会话内容 12");
     expect(screen.queryByRole("button", { name: "委派任务" })).toBeNull();

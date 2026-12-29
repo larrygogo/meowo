@@ -721,6 +721,7 @@ pub(crate) fn execute(
                     kind,
                     body: body.into(),
                     evidence: None,
+                    attachments: Vec::new(),
                 };
                 let updated = super::reply(app, call.sid, &action).map_err(|e| {
                     if e == BUSY { format!("{BUSY} 另一个执行者正在改同一个目录，等它完成或停止后再发。") } else { e }

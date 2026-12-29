@@ -94,6 +94,7 @@
 .task-act { display: flex; flex-direction: column; gap: var(--sp-10); padding: 0 var(--sp-12) var(--sp-12) calc(var(--sp-12) + 16px + var(--sp-10)); }
 .task-say { margin: 0; max-height: 30vh; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .task-say.is-failed, .task-problem { color: var(--cc-fail-text); }
+.task-say.is-idle { color: var(--cc-warn-text); }
 .task-problem { display: flex; align-items: center; gap: var(--sp-6); }
 .task-list > .task-problem { padding: 0 var(--sp-12) var(--sp-8); }
 .task-act p, .task-foot p { margin: 0; }
@@ -110,7 +111,7 @@
 .task-head h2:first-child { padding-left: var(--sp-4); }
 .task-chat { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: clip; }
 .task-chat.is-record { flex: none; max-height: 60%; }
-.chat-scroll.task-transcript { --chat-side-padding: var(--sp-16); }
+.chat-scroll.task-transcript { --chat-side-padding: var(--sp-16); padding-bottom: var(--sp-4); }
 /* 对话态复用主对话的底部浮层几何与淡出渐变，但不用 .chat-approval-overlay 以免触发手机端
    body.remote-ui:has(.chat-approval-overlay.is-active) 误缩主会话输入框和胶囊栏。 */
 .task-requests-overlay { position: relative; z-index: calc(var(--z-sticky) + 3); flex: 0 0 auto; height: 0; display: flex; flex-direction: column; justify-content: flex-end; }
@@ -121,7 +122,10 @@
 .task-requests-record .chat-approval { width: 100%; max-height: none; margin-block: var(--sp-8); }
 .task-requests:empty { display: none; }
 .task-chat > .chat-dock[hidden] { display: none; }
-.task-chat .dock-workbar { width: min(var(--chat-col), calc(100% - 24px)); padding: 0 var(--sp-4); }
+/* 执行者底部只有紧凑胶囊条，浮层卡片另有 .task-requests-overlay.is-active::before 渐隐；
+   沿用主对话 -48px 的遮罩会把滚到底时的最后一行时间（TurnFooter）盖进暗雾里。 */
+.task-chat > .chat-dock::before { display: none; }
+.task-chat .dock-workbar { width: min(var(--chat-col), calc(100% - 24px)); margin: var(--sp-4) auto 0; padding: 0; }
 .task-chat .dock-work-panel { width: min(var(--chat-col), calc(100% - 24px)); }
 /* 列表里卡片就长在这一件下面：外框、标题和徽章都由任务行说过了。 */
 .task-act > .task-requests > .chat-approval { width: 100%; max-height: none; margin: 0; padding: 0; overflow: visible; border-radius: 0; background: none; box-shadow: none; animation: none; }
@@ -129,8 +133,18 @@
 .task-record { flex: 1; min-height: 0; overflow-y: auto; padding: var(--sp-12) var(--sp-16); overflow-wrap: anywhere; user-select: text; }
 .task-foot { flex: none; display: flex; flex-direction: column; gap: var(--sp-8); padding: var(--sp-8) var(--sp-12) var(--sp-12); }
 .task-foot:empty { display: none; }
-.task-foot .task-say { padding-inline: var(--sp-12); }
+.task-foot .task-say { padding-inline: var(--sp-4); font-size: var(--text-xs); }
 .task-foot .task-field { background: var(--cc-panel-raised); box-shadow: var(--shadow-input); }
+/* 右侧窄栏直接复用主对话 .chat-compose，覆盖列宽居中与窄屏胶囊折行。 */
+.task-foot .chat-compose { width: 100%; margin: 0; min-height: calc(88px * var(--cc-ui)); padding: var(--sp-10) var(--sp-8) var(--sp-8); gap: var(--sp-6); }
+.task-foot .chat-compose textarea { min-height: calc(36px * var(--cc-ui)); max-height: calc(140px * var(--cc-ui)); }
+.task-foot .chat-compose .chat-compose-actions { gap: var(--sp-4); min-width: 0; }
+.task-foot .chat-compose .chat-model { min-width: 0; max-width: 100%; }
+.task-foot .chat-compose .chat-model-select { flex: 0 1 auto; }
+.task-foot .chat-compose .chat-model-button { max-width: 100%; min-width: 0; padding-inline: var(--sp-6); }
+.task-foot .chat-compose .chat-model-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-stop-btn.is-armed { color: var(--cc-fail-text); }
+.task-foot .chat-send-button.is-stop.is-armed { color: var(--cc-fail-text); box-shadow: 0 0 0 1px var(--cc-fail-text); }
 
 .delegation-note, .delegation-path, .delegation-event-head { font-size: var(--text-xs); color: var(--cc-text-dim); }
 .delegation-path { color: var(--cc-text-faint); margin-top: var(--sp-2); }
@@ -178,6 +192,8 @@
 body.remote-ui .delegation-strip > button { min-height: 44px; }
 .task-page .task-field { padding-left: 14px; border-radius: 24px; }
 .task-page .task-field textarea { min-height: 36px; padding-block: 6px; font-size: 16px; }
+.task-page .task-foot .chat-compose { border-radius: 24px; padding: 10px 10px 8px; }
+.task-page .task-foot .chat-compose textarea { min-height: 36px; padding-block: 6px; font-size: 16px; }
 .task-page .task-send { width: 36px; height: 36px; }
 .task-page .task-foot { padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
 .task-page :is(.task-buttons, .delegation-events li) > button { height: 44px; border-radius: 12px; font-size: 15px; }

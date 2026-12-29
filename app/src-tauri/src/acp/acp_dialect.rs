@@ -38,6 +38,10 @@ pub(crate) struct Dialect {
     /// 走 `AGY_LLM_GATEWAY_*` 网关模型列表：屏蔽默认的 model / thought_level 选项改用网关模型，
     /// 并在 OpenAI 协议含思考档后缀模型时由本机网关把拆开的 `reasoning_effort` 还原回模型名。
     pub gateway_models: bool,
+    /// 回合进行中再发一条 `session/prompt` 会并入当前回合（`agy acp` 1.5.0+）。
+    /// 2026-12-29 实测 agy 1.6.4：并发发出约 11ms 后首条返回 `end_turn` 并把在跑工具移交给新条；
+    /// 等待审批/提问时立即报 -32603（`waiting for a permission or question answer`）。
+    pub concurrent_steer: bool,
 }
 
 /// 方言钩子：(ACP 会话 id, 启动环境变量) → 回合其实失败时的原因。
@@ -72,6 +76,7 @@ static GENERIC: Dialect = Dialect {
     self_turns: false,
     async_subagent: false,
     gateway_models: false,
+    concurrent_steer: false,
 };
 
 // Kimi 2.9.0：后台命令结束会自己开一轮（wire 里 `turn.prompt` 的 origin.kind 为 task），回合中再发
@@ -99,6 +104,7 @@ static ANTIGRAVITY: Dialect = Dialect {
     self_turns: false,
     async_subagent: true,
     gateway_models: true,
+    concurrent_steer: true,
 };
 
 pub(crate) fn of(dialect: AcpDialect) -> &'static Dialect {

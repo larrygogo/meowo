@@ -28,10 +28,39 @@ pub(super) fn mode(write: bool) -> &'static str {
     if write { "default" } else { "dontAsk" }
 }
 
+pub(super) fn valid_explicit_mode(value: &str) -> Option<&'static str> {
+    match value {
+        "dontAsk" => Some("dontAsk"),
+        "default" => Some("default"),
+        "acceptEdits" => Some("acceptEdits"),
+        "auto" => Some("auto"),
+        "bypassPermissions" => Some("bypassPermissions"),
+        _ => None,
+    }
+}
+
+pub(super) fn effective_mode(write: bool, explicit: Option<&str>) -> &'static str {
+    explicit
+        .and_then(valid_explicit_mode)
+        .unwrap_or_else(|| mode(write))
+}
+
+pub(super) fn effective_write(write: bool, explicit: Option<&str>) -> bool {
+    match explicit.and_then(valid_explicit_mode) {
+        Some("dontAsk") => false,
+        Some(_) => true,
+        None => write,
+    }
+}
+
 pub(super) struct Worker {
     pub(super) write: bool,
+    /// 用户在执行者输入框手动选定的权限档；为空表示历史任务，沿用旧规则。
+    pub(super) explicit_mode: Option<String>,
     /// 派发时指定的模型，可以是简称。没有指定时为空。
     pub(super) model: Option<String>,
+    /// 用户在执行者输入框手动选定的思考档；为空表示模型默认。
+    pub(super) effort: Option<String>,
 }
 
 pub(super) fn concrete_model(value: &str) -> Option<&str> {
@@ -71,22 +100,58 @@ fn sensitive(path: &str) -> bool {
     })
 }
 
-/// `current` 是这一回合仍对应任务的最新要求。写任务的授权覆盖工作区内的普通改文件；
-/// CLI 附了原因或路径的（改 git、设置文件等）不算普通改动，和命令一样处理。
-fn judge(write: bool, current: bool, parent_full: bool, request: &Value) -> Verdict {
+/// `current` 是这一回合仍对应任务的最新要求。`explicit_mode` 为空时沿用旧执行者规则
+/// （普通改文件放行，命令随主会话完全访问）；用户显式切档后按对应档位执行，但绝不放行
+/// 委派/子任务工具或绕过 `requires_user_interaction` 等需要用户作答的交互。
+fn judge(
+    write: bool,
+    explicit_mode: Option<&str>,
+    current: bool,
+    parent_full: bool,
+    request: &Value,
+) -> Verdict {
     let tool = request["tool_name"].as_str().unwrap_or_default();
-    if !write || !current || !native(true).contains(&tool) {
+    let eff_write = effective_write(write, explicit_mode);
+    if !current || !native(eff_write).contains(&tool) {
         return Verdict::Deny;
     }
+    let needs_user = USER_ANSWERED_TOOLS.contains(&tool)
+        || request["requires_user_interaction"].as_bool() == Some(true)
+        || request["requiresUserInteraction"].as_bool() == Some(true);
     let plain_edit = matches!(tool, "Edit" | "Write")
         && ["blocked_path", "decision_reason", "decision_reason_type"]
             .iter()
             .all(|key| request[*key].is_null())
         && request["input"]["file_path"].as_str().is_some_and(|p| !sensitive(p));
-    if plain_edit || full_access_answers(parent_full, Some("bypassPermissions"), request) {
-        Verdict::Allow
-    } else {
-        Verdict::Ask
+    match explicit_mode {
+        None => {
+            if !write {
+                return Verdict::Deny;
+            }
+            if plain_edit || full_access_answers(parent_full, Some("bypassPermissions"), request) {
+                Verdict::Allow
+            } else {
+                Verdict::Ask
+            }
+        }
+        Some("dontAsk") => Verdict::Deny,
+        Some("default") => Verdict::Ask,
+        Some("acceptEdits") => {
+            if plain_edit && !needs_user {
+                Verdict::Allow
+            } else {
+                Verdict::Ask
+            }
+        }
+        Some("auto") => Verdict::Ask,
+        Some("bypassPermissions") => {
+            if needs_user {
+                Verdict::Ask
+            } else {
+                Verdict::Allow
+            }
+        }
+        Some(_) => Verdict::Deny,
     }
 }
 
@@ -131,7 +196,8 @@ pub(super) fn permit(
         json!({"behavior":"deny",
             "message":"任务已提交、暂停或要求有更新，这一步没有执行。请结束本轮，等待主会话的新消息。"})
     };
-    let decision = match judge(worker.write, current(), parent_full_access(sid), request) {
+    let explicit = channel.worker_explicit_mode();
+    let decision = match judge(worker.write, explicit, current(), parent_full_access(sid), request) {
         Verdict::Allow => ApprovalDecision::Allow,
         Verdict::Deny => return denied(),
         Verdict::Ask => {
@@ -180,7 +246,20 @@ impl Worker {
         if model.is_some_and(|m| m.trim().is_empty() || m.starts_with('-') || m.contains(char::is_control)) {
             return Err(MODEL.into());
         }
-        Ok(Some(Self { write, model: model.cloned() }))
+        let explicit_mode = match options.get("permission").map(String::as_str) {
+            Some(m) => {
+                if valid_explicit_mode(m).is_none() {
+                    return Err(LOCKED.into());
+                }
+                Some(m.to_string())
+            }
+            None => None,
+        };
+        let effort = options
+            .get("effort")
+            .filter(|e| !e.is_empty() && !e.starts_with('-') && !e.chars().any(|c| c.is_control() || c.is_whitespace()))
+            .cloned();
+        Ok(Some(Self { write, explicit_mode, model: model.cloned(), effort }))
     }
 
     pub(super) fn call(
@@ -233,28 +312,56 @@ mod tests {
     #[test]
     fn commands_follow_the_parent_permission() {
         let bash = json!({"tool_name":"Bash","input":{"command":"cargo test"}});
-        assert_eq!(judge(true, true, true, &bash), Verdict::Allow);
-        assert_eq!(judge(true, true, false, &bash), Verdict::Ask);
+        assert_eq!(judge(true, None, true, true, &bash), Verdict::Allow);
+        assert_eq!(judge(true, None, true, false, &bash), Verdict::Ask);
         // 只读任务、已提交或要求有更新的旧回合，主会话是完全访问也不放行。
-        assert_eq!(judge(false, true, true, &bash), Verdict::Deny);
-        assert_eq!(judge(true, false, true, &bash), Verdict::Deny);
+        assert_eq!(judge(false, None, true, true, &bash), Verdict::Deny);
+        assert_eq!(judge(true, None, false, true, &bash), Verdict::Deny);
         let agent = json!({"tool_name":"Agent","input":{}});
-        assert_eq!(judge(true, true, true, &agent), Verdict::Deny);
+        assert_eq!(judge(true, None, true, true, &agent), Verdict::Deny);
     }
 
     #[test]
     fn write_grant_covers_plain_edits_only() {
         let mut edit = json!({"tool_name":"Write","input":{"file_path":"C:/repo/a.txt"}});
-        assert_eq!(judge(true, true, false, &edit), Verdict::Allow);
+        assert_eq!(judge(true, None, true, false, &edit), Verdict::Allow);
         for path in ["C:/repo/.git/hooks/pre-commit", "C:\\repo\\.Claude\\settings.json", "C:/repo/GIT~1/config",
             "C:/repo/.git./config", "C:/repo/a.txt:x", "C:/repo/.mcp.json"] {
             let special = json!({"tool_name":"Write","input":{"file_path":path}});
-            assert_eq!(judge(true, true, false, &special), Verdict::Ask, "{path}");
+            assert_eq!(judge(true, None, true, false, &special), Verdict::Ask, "{path}");
         }
         edit["decision_reason"] = json!("protected file");
-        assert_eq!(judge(true, true, false, &edit), Verdict::Ask);
+        assert_eq!(judge(true, None, true, false, &edit), Verdict::Ask);
         edit["requires_user_interaction"] = json!(true);
-        assert_eq!(judge(true, true, true, &edit), Verdict::Ask);
+        assert_eq!(judge(true, None, true, true, &edit), Verdict::Ask);
+    }
+
+    #[test]
+    fn explicit_modes_match_main_chat_without_relaxing_worker_bounds() {
+        let edit = json!({"tool_name":"Write","input":{"file_path":"C:/repo/a.txt"}});
+        let bash = json!({"tool_name":"Bash","input":{"command":"cargo test"}});
+        let agent = json!({"tool_name":"Agent","input":{}});
+        let interactive = json!({"tool_name":"Bash","input":{"command":"x"},"requires_user_interaction":true});
+        // 只读档：任何写和命令都拒绝
+        assert_eq!(judge(true, Some("dontAsk"), true, true, &edit), Verdict::Deny);
+        assert_eq!(judge(true, Some("dontAsk"), true, true, &bash), Verdict::Deny);
+        // 请求批准：即使父会话完全访问，普通改文件和命令都必须询问
+        assert_eq!(judge(false, Some("default"), true, true, &edit), Verdict::Ask);
+        assert_eq!(judge(false, Some("default"), true, true, &bash), Verdict::Ask);
+        // 接受编辑：普通改文件允许，命令询问
+        assert_eq!(judge(false, Some("acceptEdits"), true, true, &edit), Verdict::Allow);
+        assert_eq!(judge(false, Some("acceptEdits"), true, true, &bash), Verdict::Ask);
+        // 自动模式：回流到宿主的请求仍询问
+        assert_eq!(judge(false, Some("auto"), true, true, &bash), Verdict::Ask);
+        // 完全访问：允许普通命令与编辑，但仍拒绝非本回合、子任务工具，并拦截交互请求
+        assert_eq!(judge(false, Some("bypassPermissions"), true, false, &bash), Verdict::Allow);
+        assert_eq!(judge(false, Some("bypassPermissions"), true, false, &edit), Verdict::Allow);
+        assert_eq!(judge(false, Some("bypassPermissions"), false, true, &bash), Verdict::Deny);
+        assert_eq!(judge(false, Some("bypassPermissions"), true, true, &agent), Verdict::Deny);
+        assert_eq!(judge(false, Some("bypassPermissions"), true, true, &interactive), Verdict::Ask);
+        // 计划模式不是合法的执行者显式档位
+        assert_eq!(valid_explicit_mode("plan"), None);
+        assert_eq!(judge(true, Some("plan"), true, true, &edit), Verdict::Deny);
     }
 
     #[test]

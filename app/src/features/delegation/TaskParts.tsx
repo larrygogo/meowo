@@ -5,7 +5,7 @@ import { useVisibleInterval } from "../../hooks/useVisibleInterval";
 import { useT } from "../../i18n";
 import { Icon, type Glyph } from "../../icons/Icon";
 import { icAlert, icCircleCheck, icHand, icStopCircle } from "../../icons/glyphs";
-import { icArrowUp, icClock, icMessage, icPause } from "../../icons/glyphs.chat";
+import { icArrowUp, icClock, icMessage, icPause, icStop } from "../../icons/glyphs.chat";
 import { imeComposing } from "../../ime";
 import { durationText } from "../../views/chat/shared";
 import { enterIntent, enterKeyHint } from "../composer/promptKeys";
@@ -27,7 +27,7 @@ export function TaskMark({ task, awaiting, live = false }: {
   const needs = taskNeedsYou(task, awaiting);
   const glyph = MARKS[task.state] ?? (needs ? icHand : null);
   return <span className="task-mark" role={live ? "status" : undefined} data-tip={label}
-    data-tone={task.state === "failed" ? "failed" : needs ? "pending" : taskEnded(task) && task.state !== "stopped" ? "done" : undefined}>
+    data-tone={task.state === "failed" ? "failed" : needs || task.state === "idle" ? "pending" : taskEnded(task) && task.state !== "stopped" ? "done" : undefined}>
     {glyph ? <Icon glyph={glyph} size={16} /> : <span className="chat-task-spin" aria-hidden="true" />}
     <span className="chat-subagent-sr">{label}</span>
   </span>;
@@ -37,7 +37,8 @@ export function TaskMark({ task, awaiting, live = false }: {
 export function TaskAge({ task }: { task: Delegation }) {
   const t = useT();
   const [now, setNow] = useState(() => Date.now());
-  const live = !taskEnded(task) && task.state !== "failed" && task.state !== "paused";
+  // idle（本轮未交付）表示本轮已停下，继续走表会让已退出的执行者看起来像仍在运行。
+  const live = !taskEnded(task) && task.state !== "failed" && task.state !== "paused" && task.state !== "idle";
   useVisibleInterval(() => { if (live) setNow(Date.now()); }, 1000);
   const own = task.events.filter((event) => event.dispatchId === task.dispatchId);
   if (own.length === 0) return null;
@@ -88,7 +89,7 @@ export function StopTaskButton({
   task: Delegation;
   busy: boolean;
   onStop: () => void;
-  variant?: "icon" | "secondary";
+  variant?: "icon" | "secondary" | "composer" | "composerSecondary";
 }) {
   const { delegation: t } = useT();
   const [armed, setArmed] = useState(false);
@@ -108,6 +109,24 @@ export function StopTaskButton({
     setArmed(false);
     onStop();
   };
+  if (variant === "composer" || variant === "composerSecondary") {
+    const className = "chat-send-button is-stop"
+      + (variant === "composerSecondary" ? " chat-stop-secondary" : "")
+      + (armed ? " is-armed" : "");
+    return (
+      <button
+        type="button"
+        className={className}
+        aria-label={armed ? label : t.stop}
+        aria-pressed={armed}
+        data-armed={armed || undefined}
+        data-tip={armed ? t.stopConfirm(name) : t.stop}
+        {...busyProps(busy, click)}
+      >
+        <Icon glyph={icStop} size={16} />
+      </button>
+    );
+  }
   if (variant === "secondary") {
     return (
       <button

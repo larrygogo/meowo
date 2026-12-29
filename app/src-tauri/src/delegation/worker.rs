@@ -99,6 +99,7 @@ fn action(receipt: &delivery::Receipt, native: &str, params: &Value) -> Option<D
         kind,
         body: args.get(key)?.as_str()?.to_owned(),
         evidence,
+        attachments: Vec::new(),
     })
 }
 
@@ -153,6 +154,7 @@ pub(super) fn idle(app: &AppHandle, sid: i64, d: &Delegation, failed: bool) {
         }
         .into(),
         evidence: None,
+        attachments: Vec::new(),
     };
     let Ok(db) = store() else { return };
     if let Ok(updated) = db.delegate_act(sid, &action) {

@@ -26,6 +26,8 @@ import { writeInterruptKeys } from "../../views/chat/terminalInput";
 import { useModelPresets } from "../../views/chat/useModelPresets";
 import type { useSessionSettings } from "../../views/chat/useSessionSettings";
 import { useMenuPopup } from "../../views/menu";
+import { configuredPermission } from "../../views/permissionDefault";
+import { loadStoredOpts } from "../../views/useNewSessionForm";
 import type { ModelSelectProps } from "./ModelSelect";
 import type { ModelSwitcher, SourcePick } from "./ModelSources";
 import type { ModeSwitcherProps } from "./ModeSwitcher";
@@ -544,7 +546,9 @@ export function useModelMenuOrchestration(deps: ModelMenuOrchestrationDeps) {
   const switchEngine = (agent: AgentDescriptor, choice?: SourcePick) => inPlace && switchInPlace(
     t.chat.switchEngine,
     t.chat.switchEngineConfirm([agent.display_name, choice?.account, choice?.label].filter(Boolean).join(" · ")),
-    () => switchSessionEngine(sessionId, inPlace.id, agent.id, choice?.source, choice?.model),
+    () => switchSessionEngine(
+      sessionId, inPlace.id, agent.id, choice?.source, choice?.model, configuredPermission(agent, loadStoredOpts()),
+    ),
   );
   switchEngineRef.current = switchEngine;
   const switcher: ModelSwitcher | undefined = inPlace && (inPlace.moves_sessions_across_accounts || engines.length > 0) ? {

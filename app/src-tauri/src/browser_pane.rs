@@ -217,6 +217,8 @@ pub(crate) struct BrowserPaneInfo {
     pub(crate) blocked: Option<BrowserPermission>,
     /// 设备模拟（视口、UA、附加请求头），没模拟是 None。见 browser_emulation.rs。
     pub(crate) emulation: Option<crate::browser_emulation::Emulation>,
+    /// 本页签是否创建在独立扩展环境里（仅 Windows WebView2，创建后不可切换）。
+    pub(crate) extensions_enabled: bool,
     // 以下几项只在后端用，不发给前端。
     /// 原生视图眼下摆在哪。
     #[serde(skip)]
@@ -532,6 +534,18 @@ pub(crate) fn allowed(url: &Url, dev_url: Option<&Url>) -> bool {
         }
     }
     true
+}
+
+/// 扩展模式下的放行判断：在 `allowed` 基础上，仅额外放行已启用列表里的 `chrome-extension://<id>/`。
+pub(crate) fn allowed_for(url: &Url, dev_url: Option<&Url>, ext_ids: &[String]) -> bool {
+    if allowed(url, dev_url) {
+        return true;
+    }
+    url.scheme() == "chrome-extension"
+        && url.host_str().is_some_and(|host| {
+            let host = host.to_ascii_lowercase();
+            ext_ids.iter().any(|id| id == &host)
+        })
 }
 
 /// 腾讯云充值页先开空白窗口再提交订单。这里跳到空白页会打断原页提交，
@@ -891,9 +905,17 @@ pub(crate) fn ensure_human_action_allowed(state: &BrowserPanes, id: u32) -> Resu
 }
 
 pub(crate) fn parse_target(app: &tauri::AppHandle, raw: &str) -> Result<Url, String> {
+    parse_target_with_ext(app, raw, &[])
+}
+
+pub(crate) fn parse_target_with_ext(
+    app: &tauri::AppHandle,
+    raw: &str,
+    ext_ids: &[String],
+) -> Result<Url, String> {
     let text = normalize_input(raw).ok_or("browser_pane/bad_url")?;
     let url = Url::parse(&text).map_err(|_| "browser_pane/bad_url".to_string())?;
-    if !allowed(&url, app.config().build.dev_url.as_ref()) {
+    if !allowed_for(&url, app.config().build.dev_url.as_ref(), ext_ids) {
         return Err("browser_pane/blocked_url".into());
     }
     Ok(url)
@@ -938,11 +960,27 @@ pub(crate) fn open_pane(
     url: Option<&str>,
 ) -> Result<BrowserPaneInfo, String> {
     let app = app.clone();
+    let ext_dir = crate::browser_extensions::is_enabled()
+        .then(|| crate::browser_extensions::ext_data_directory(&app))
+        .flatten();
+    let ext_mode = ext_dir.is_some();
+    let ext_ids = if ext_mode {
+        crate::browser_extensions::allowed_ids()
+    } else {
+        Vec::new()
+    };
     let target = match url.map(str::trim).filter(|u| !u.is_empty()) {
-        Some(raw) => parse_target(&app, raw)?,
+        Some(raw) => parse_target_with_ext(&app, raw, &ext_ids)?,
         None => Url::parse(BLANK).map_err(|e| e.to_string())?,
     };
-    let id = state.reserve(owner, &target)?;
+    let defer_nav = ext_mode && target.scheme() == "chrome-extension";
+    let initial_url = if defer_nav {
+        Url::parse(BLANK).map_err(|e| e.to_string())?
+    } else {
+        target.clone()
+    };
+    let navigate_after = defer_nav.then_some(target.clone());
+    let id = state.reserve(owner, &target, ext_mode)?;
 
     let dev_url = app.config().build.dev_url.clone();
     let nav_dev = dev_url.clone();
@@ -953,10 +991,16 @@ pub(crate) fn open_pane(
     let popup_app = app.clone();
     let download_app = app.clone();
     let download_panes = state.panes.clone();
-    let builder = WebviewBuilder::new(label_of(id), WebviewUrl::External(target))
+    let mut builder = WebviewBuilder::new(label_of(id), WebviewUrl::External(initial_url))
         .initialization_script(include_str!("browser_pane/popup_form.js"))
         // 页内跳转同样过一遍白名单：页面自己把 location 改到 tauri.localhost 也拦得住。
-        .on_navigation(move |url| allowed(url, nav_dev.as_ref()))
+        .on_navigation(move |url| {
+            if ext_mode {
+                allowed_for(url, nav_dev.as_ref(), &crate::browser_extensions::allowed_ids())
+            } else {
+                allowed(url, nav_dev.as_ref())
+            }
+        })
         .on_page_load(move |page, payload| {
             // Started 对应 WebView2 的 ContentLoading：只有新文档开始加载才触发，点附件链接
             // 下载不会触发（wry 0.57.1 webview2/mod.rs）。
@@ -1011,7 +1055,12 @@ pub(crate) fn open_pane(
         // target=_blank 和 window.open：面板里没有「新窗口」，就在当前页签里打开。
         .on_new_window(move |url, _| {
             if let Some(url) = popup_navigation(&url) {
-                if allowed(url, dev_url.as_ref()) {
+                let ok = if ext_mode {
+                    allowed_for(url, dev_url.as_ref(), &crate::browser_extensions::allowed_ids())
+                } else {
+                    allowed(url, dev_url.as_ref())
+                };
+                if ok {
                     if let Some(webview) = popup_app.get_webview(&label_of(id)) {
                         let _ = webview.navigate(url.clone());
                     }
@@ -1019,6 +1068,9 @@ pub(crate) fn open_pane(
             }
             NewWindowResponse::Deny
         });
+    if let Some(dir) = ext_dir {
+        builder = builder.browser_extensions_enabled(true).data_directory(dir);
+    }
     // 一出生就是正常视口大小（摆在窗口外），页面第一次排版就拿到合理的 innerWidth/innerHeight。
     let parked = parked_rect(DEFAULT_VIEWPORT);
     let created = window.add_child(builder, parked.position, parked.size);
@@ -1026,6 +1078,9 @@ pub(crate) fn open_pane(
         Ok(webview) => {
             let _ = webview.hide();
             crate::browser_permission::install(&app, &webview, id);
+            if ext_mode {
+                crate::browser_extensions::sync_profile(&app, &webview, navigate_after);
+            }
             state.finish_open(id).inspect_err(|_| {
                 // 会话关闭时可能还查不到正在创建的原生视图。
                 let _ = dispose(&app, id);
@@ -1272,7 +1327,18 @@ pub(crate) async fn browser_pane_navigate(
     url: String,
 ) -> Result<(), String> {
     ensure_human_action_allowed(&state, id)?;
-    let target = parse_target(&app, &url)?;
+    let ext_mode = state
+        .panes
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&id).map(|info| info.extensions_enabled))
+        .unwrap_or(false);
+    let ext_ids = if ext_mode {
+        crate::browser_extensions::allowed_ids()
+    } else {
+        Vec::new()
+    };
+    let target = parse_target_with_ext(&app, &url, &ext_ids)?;
     human_operation(app, id, move |app, _| {
         webview(app, id)?
             .navigate(target)
@@ -1557,7 +1623,7 @@ mod tests {
     #[test]
     fn download_list_keeps_only_the_latest() {
         let panes = BrowserPanes::default();
-        let id = panes.reserve(1, &Url::parse(BLANK).unwrap()).unwrap();
+        let id = panes.reserve(1, &Url::parse(BLANK).unwrap(), false).unwrap();
         let mut info = panes.finish_open(id).unwrap();
         for n in 0..(MAX_DOWNLOADS + 3) {
             download_started(
@@ -1734,7 +1800,26 @@ mod tests {
             &url("http://localhost:1420/chat.html"),
             Some(&dev)
         ));
-        assert!(allowed(&url("http://localhost:5173/"), Some(&dev)));
+        assert!(allowed(
+            &url("http://localhost:5173/"),
+            Some(&dev)
+        ));
+        assert!(!allowed(
+            &url("chrome-extension://dppgmdbiimibapkepcbdbmkaabgiofem/app/app.html"),
+            None
+        ));
+        let ext = vec!["dppgmdbiimibapkepcbdbmkaabgiofem".to_string()];
+        assert!(allowed_for(
+            &url("chrome-extension://dppgmdbiimibapkepcbdbmkaabgiofem/app/app.html"),
+            None,
+            &ext
+        ));
+        assert!(!allowed_for(
+            &url("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/app.html"),
+            None,
+            &ext
+        ));
+        assert!(!allowed_for(&url("http://tauri.localhost/"), None, &ext));
     }
 
     #[test]

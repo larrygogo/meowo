@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { profileTokenUsage, type AgentId, type ProfileTokenUsage } from "../../api";
 import { useT } from "../../i18n";
 import { Segmented } from "../settings/widgets";
@@ -19,6 +19,52 @@ function hitRate(t: TokenSum): number | null {
 }
 /** 一位小数、向下取：89.97% 显示 89.9%，不和 90% 的提醒线打架。 */
 const fmtPct = (r: number) => `${Math.floor(r * 1000) / 10}%`;
+/** 单调三次 Hermite 曲线（Fritsch-Carlson）：空档贴平基线、峰谷不过冲，不会画出负数或假尖峰。 */
+function monotoneAreaPaths(values: number[], max: number, w = 1000, h = 100, padTop = 6): { line: string; area: string; ys: number[] } {
+  const n = values.length;
+  const ys = values.map((v) => (max > 0 ? padTop + (1 - v / max) * (h - padTop) : h));
+  if (n === 0) return { line: "", area: "", ys };
+  if (n === 1) {
+    const y = ys[0];
+    return { line: `M 0 ${y} L ${w} ${y}`, area: `M 0 ${h} L 0 ${y} L ${w} ${y} L ${w} ${h} Z`, ys };
+  }
+  const dx = w / (n - 1);
+  const xs = values.map((_, i) => i * dx);
+  const m: number[] = [];
+  for (let i = 0; i < n - 1; i++) m.push((ys[i + 1] - ys[i]) / dx);
+  const d = new Array<number>(n).fill(0);
+  d[0] = m[0];
+  d[n - 1] = m[n - 2];
+  for (let i = 1; i < n - 1; i++) {
+    if (m[i - 1] * m[i] > 0) d[i] = (m[i - 1] + m[i]) / 2;
+  }
+  for (let i = 0; i < n - 1; i++) {
+    if (m[i] === 0) {
+      d[i] = 0;
+      d[i + 1] = 0;
+      continue;
+    }
+    const a = d[i] / m[i];
+    const b = d[i + 1] / m[i];
+    const s = a * a + b * b;
+    if (s > 9) {
+      const k = 3 / Math.sqrt(s);
+      d[i] = k * a * m[i];
+      d[i + 1] = k * b * m[i];
+    }
+  }
+  const fmt = (v: number) => v.toFixed(2);
+  let line = `M ${fmt(xs[0])} ${fmt(ys[0])}`;
+  for (let i = 0; i < n - 1; i++) {
+    const cp1x = xs[i] + dx / 3;
+    const cp1y = ys[i] + (d[i] * dx) / 3;
+    const cp2x = xs[i + 1] - dx / 3;
+    const cp2y = ys[i + 1] - (d[i + 1] * dx) / 3;
+    line += ` C ${fmt(cp1x)} ${fmt(cp1y)}, ${fmt(cp2x)} ${fmt(cp2y)}, ${fmt(xs[i + 1])} ${fmt(ys[i + 1])}`;
+  }
+  const area = `${line} L ${w} ${h} L 0 ${h} Z`;
+  return { line, area, ys };
+}
 
 /**
  * API 账号的用量卡：中转拿不到官方额度，就按会话日志统计这个账号用了多少 token。
@@ -113,15 +159,21 @@ export function ApiTokenUsage({ provider, profile, title, scopeTip, scopeNote, a
 
 function TokenChart({ slots, sum, range, now }: { slots: TokenSlot[]; sum: TokenSum; range: Range; now: number }) {
   const t = useT();
+  const gradId = useId();
+  const total = totalTokens(sum);
   const hit = hitRate(sum);
-  const max = Math.max(...slots.map(totalTokens));
+  const values = slots.map(totalTokens);
+  const max = Math.max(0, ...values);
+  const { line, area, ys } = monotoneAreaPaths(values, max);
   const weekday = new Intl.DateTimeFormat(t.locale, { weekday: "short" });
+  const shortDate = new Intl.DateTimeFormat(t.locale, { month: "short", day: "numeric" });
   const date = new Intl.DateTimeFormat(t.locale, { month: "short", day: "numeric", weekday: "short" });
   const hour = new Intl.DateTimeFormat(t.locale, { hour: "numeric" });
   const today = new Date(now).toDateString();
+  const isToday = (s: TokenSlot) => new Date(s.startMs).toDateString() === today;
   const when = (s: TokenSlot) =>
-    range === "today" ? hour.format(s.startMs) : new Date(s.startMs).toDateString() === today ? t.account.tokenRangeToday : date.format(s.startMs);
-  const short = (s: TokenSlot) => (new Date(s.startMs).toDateString() === today ? t.account.tokenRangeToday : weekday.format(s.startMs));
+    range === "today" ? hour.format(s.startMs) : isToday(s) ? t.account.tokenRangeToday : date.format(s.startMs);
+  const short = (s: TokenSlot) => (isToday(s) ? t.account.tokenRangeToday : weekday.format(s.startMs));
   const tipOf = (s: TokenSlot) => {
     const all = totalTokens(s);
     if (!all) return t.account.tokenSlotEmpty(when(s));
@@ -134,49 +186,92 @@ function TokenChart({ slots, sum, range, now }: { slots: TokenSlot[]; sum: Token
     input: t.chat.tokenInput,
     output: t.chat.tokenOutput,
   };
+  const n = slots.length;
+  const step = n > 1 ? 100 / (n - 1) : 100;
+  const midIdx = Math.floor((n - 1) / 2);
   return (
     <>
       <div className="tok-total">
-        <span className="tok-total-num">{fmtTokens(totalTokens(sum))}</span>
-        <span className="tok-total-unit">{t.account.tokenUnit}</span>
+        <div className="tok-total-main">
+          <span className="tok-total-num">{fmtTokens(total)}</span>
+          <span className="tok-total-unit">{t.account.tokenUnit}</span>
+        </div>
         {hit != null && (
           <span className={"tok-hit" + (hit < 0.9 ? " is-low" : "")} data-tip={t.chat.tokenHitTip}>
             {t.chat.tokenHit(fmtPct(hit))}
           </span>
         )}
       </div>
-      <div
-        className={"tok-chart" + (range === "week" ? "" : " is-dense")}
-        role="img"
-        aria-label={range === "today" ? t.account.tokenChartToday : t.account.tokenChartDays(slots.length)}
-      >
-        {slots.map((s) => {
-          const all = totalTokens(s);
-          return (
-            <div key={s.startMs} className="tok-col" data-tip={tipOf(s)}>
-              <div className="tok-col-plot">
-                <div className="tok-col-bar" style={{ height: `${max ? (all / max) * 100 : 0}%` }}>
-                  {LANES.filter((k) => s[k] > 0).map((k) => <i key={k} className={"tok-seg-" + k} style={{ flexGrow: s[k] }} />)}
+      <div className="tok-area-wrap">
+        <div className="tok-area-stage">
+          <svg className="tok-area-svg" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
+            <defs>
+              <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="var(--tok-line)" stopOpacity="var(--tok-fill-alpha)" />
+                <stop offset="100%" stopColor="var(--tok-line)" stopOpacity="0" />
+              </linearGradient>
+            </defs>
+            {area && <path d={area} fill={`url(#${gradId})`} />}
+            {line && (
+              <path
+                d={line}
+                fill="none"
+                stroke="var(--tok-line)"
+                strokeWidth="1.75"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                vectorEffect="non-scaling-stroke"
+              />
+            )}
+          </svg>
+          <div
+            className="tok-chart"
+            role="img"
+            aria-label={range === "today" ? t.account.tokenChartToday : t.account.tokenChartDays(n)}
+          >
+            {slots.map((s, i) => {
+              const all = values[i];
+              const left = n <= 1 ? 0 : i === 0 ? 0 : (i - 0.5) * step;
+              const width = n <= 1 ? 100 : i === 0 || i === n - 1 ? step / 2 : step;
+              const markerX = n <= 1 ? "50%" : i === 0 ? "0%" : i === n - 1 ? "100%" : "50%";
+              return (
+                <div
+                  key={s.startMs}
+                  className={"tok-pt" + (all > 0 ? " has-val" : "")}
+                  style={{ left: `${left}%`, width: `${width}%` }}
+                  data-tip={tipOf(s)}
+                >
+                  <i className="tok-pt-guide" style={{ left: markerX }} />
+                  {all > 0 && <span className="tok-pt-dot" style={{ left: markerX, top: `${ys[i]}%` }} />}
                 </div>
-              </div>
-              {range === "week" && <span className="tok-col-label">{short(s)}</span>}
-            </div>
-          );
-        })}
-      </div>
-      {range === "today" && (
-        <div className="tok-axis" aria-hidden="true">
-          {[0, 6, 12, 18, 24].map((h) => <span key={h}>{h}</span>)}
+              );
+            })}
+          </div>
         </div>
-      )}
-      {/* 读屏用：柱子只有悬停提示，键盘和读屏读这一份。 */}
+        <div className="tok-axis" aria-hidden="true">
+          {range === "week"
+            ? slots.map((s) => (
+                <span key={s.startMs} className={isToday(s) ? "is-today" : undefined}>{short(s)}</span>
+              ))
+            : range === "today"
+              ? ["0:00", "6:00", "12:00", "18:00", "24:00"].map((h) => <span key={h}>{h}</span>)
+              : (
+                <>
+                  <span>{shortDate.format(slots[0].startMs)}</span>
+                  <span>{shortDate.format(slots[midIdx].startMs)}</span>
+                  <span className="is-today">{t.account.tokenRangeToday}</span>
+                </>
+              )}
+        </div>
+      </div>
+      {/* 读屏用：曲线只有悬停提示，键盘和读屏读这一份。 */}
       <ul className="chat-sronly">
         {slots.filter((s) => totalTokens(s) > 0).map((s) => <li key={s.startMs}>{tipOf(s)}</li>)}
       </ul>
       <dl className="tok-legend">
         {LANES.map((k) => (
           <div key={k} className="tok-legend-row">
-            <dt><i className={"tok-dot tok-seg-" + k} />{names[k]}</dt>
+            <dt>{names[k]}</dt>
             <dd>{fmtTokens(sum[k])}</dd>
           </div>
         ))}

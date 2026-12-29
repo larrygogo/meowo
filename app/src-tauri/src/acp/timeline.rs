@@ -138,6 +138,21 @@ impl Assembler {
         self.remember_settled(id.to_string());
     }
 
+    /// 结束当前还在流式累加的文字（插话插进来时让前面的半截回复停在用户消息上方，不和后续拼成一段），
+    /// 但保留当前回合与还在跑的工具。
+    pub(crate) fn flush_texts(&mut self) -> Vec<Out> {
+        let mut out = Vec::new();
+        for id in std::mem::take(&mut self.text_order) {
+            if let Some((role, text)) = self.texts.remove(&id) {
+                out.push(self.out(id.clone(), JournalBody::Message { role, text, state: Some(JournalItemState::Completed) }));
+                self.remember_settled(id);
+            }
+        }
+        self.texts.clear();
+        self.anon = None;
+        out
+    }
+
     /// 有没有还没收尾的东西（回合、文字、工具）。
     pub(crate) fn is_idle(&self) -> bool {
         self.turn.is_none() && self.texts.is_empty() && self.open.is_empty()

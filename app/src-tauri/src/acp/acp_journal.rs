@@ -110,6 +110,8 @@ pub(crate) struct AcpJournal {
     /// 用户点了停止的回合：之后才报失败的工具是被停下的，记「已中断」（Kimi 取消后把在跑的命令报成
     /// failed，2026-12-02 真机）。
     cancelled_turn: Option<String>,
+    /// 同一回合内插话、未发送提示的递增序号（防同毫秒 id 碰撞）。
+    steer_seq: u32,
 }
 
 fn s<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -287,6 +289,7 @@ impl AcpJournal {
             retry_seq: 0,
             stopped_at: None,
             cancelled_turn: None,
+            steer_seq: 0,
         }
     }
 
@@ -319,6 +322,39 @@ impl AcpJournal {
         user.iter_mut().for_each(|o| o.now = true);
         out.extend(user);
         (turn, out)
+    }
+
+    /// 回合进行中插话（`Dialect::concurrent_steer`，如 `agy acp`）：不关当前 `prompt:` 回合、
+    /// 也不把还在跑的工具收成中断（2026-12-29 实测 agy 1.6.4：并发 prompt 发出后旧工具继续跑并把
+    /// 结果交给新 prompt）。只把前面正在流式的文字先收尾，让新用户消息接在上面。
+    pub(crate) fn begin_prompt_steered(&mut self, text: &str, at: i64) -> (String, Vec<Out>) {
+        if !self.asm.turn().is_some_and(|t| t.starts_with("prompt:")) {
+            return self.begin_prompt(text, at);
+        }
+        let mut out = self.asm.flush_texts();
+        self.end_retry();
+        self.steer_seq += 1;
+        let turn = self.asm.turn().unwrap_or_default().to_string();
+        let body = JournalBody::Message { role: JournalRole::User, text: text.to_string(), state: Some(JournalItemState::Completed) };
+        let mut user = self.item(format!("acp:user:prompt:{at}:{}", self.steer_seq), body, false);
+        user.iter_mut().for_each(|o| o.now = true);
+        out.extend(user);
+        (turn, out)
+    }
+
+    /// 并发插话被拒绝（如等审批/提问期间撞上 -32603）：不收尾仍在跑的回合，只记一条未发送提示。
+    pub(crate) fn note_unsent(&mut self, text: &str) -> Vec<Out> {
+        self.steer_seq += 1;
+        let id = format!("unsent:{}:{}", self.turn().unwrap_or_default(), self.steer_seq);
+        self.item(
+            id,
+            JournalBody::Status {
+                text: text.to_string(),
+                label: Some("未发送".into()),
+                presentation: "error".into(),
+            },
+            false,
+        )
     }
 
     /// prompt 的结果只收它自己的回合：那个回合已经被别的收尾过（停止、进程退出、被顶掉）就不动。
@@ -1194,5 +1230,47 @@ mod tests {
                 ..
             } if title == "Frontend Auditor" && loc.call_id.as_deref() == Some("call_999")
         ));
+    }
+
+    #[test]
+    fn steered_prompt_keeps_turn_and_running_tool_open() {
+        let mut j = journal(AcpDialect::Antigravity);
+        let (t1, _) = j.begin_prompt("sleep and print", 1000);
+        j.on_update(&chunk("agent_message_chunk", "Working"), 1010);
+        j.on_update(&upd(json!({"sessionUpdate": "tool_call", "toolCallId": "call_1", "title": "sleep", "kind": "execute", "status": "in_progress"})), 1020);
+        let (t2, steer) = j.begin_prompt_steered("include MANGO77", 1500);
+        assert_eq!(t2, t1, "插话沿用当前回合");
+        assert!(steer.iter().any(|o| o.id == "acp:text:prompt:1000:1" && matches!(o.body, JournalBody::Message { state: Some(JournalItemState::Completed), .. })));
+        assert!(steer.iter().any(|o| o.id == "acp:user:prompt:1500:1" && o.now && o.turn_id.as_deref() == Some(t1.as_str())));
+        assert!(!steer.iter().any(|o| matches!(&o.body, JournalBody::Status { presentation, .. } if presentation == "interrupted")));
+        let tool_done = j.on_update(&upd(json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_1", "status": "completed"})), 2000);
+        assert!(tool_done.iter().any(|o| o.id == "acp:tool:call_1" && matches!(o.body, JournalBody::ToolCall { state: JournalToolState::Completed, .. })));
+        let reply = j.on_update(&chunk("agent_message_chunk", "FINISH MANGO77"), 2500);
+        assert_eq!(reply[0].id, "acp:text:prompt:1000:2", "插话后的回复另起一行");
+        let end = j.on_prompt_result(&t2, Some("end_turn"), 3000);
+        assert!(matches!(end.last().unwrap().body, JournalBody::Turn { state: JournalTurnState::Completed, .. }));
+    }
+
+    #[test]
+    fn steered_prompt_falls_back_when_idle_or_in_agent_turn() {
+        let mut j = journal(AcpDialect::Antigravity);
+        let (t1, _) = j.begin_prompt_steered("first", 100);
+        assert_eq!(t1, "prompt:100");
+        j.on_prompt_result(&t1, Some("end_turn"), 200);
+        j.on_update(&chunk("agent_message_chunk", "wakeup"), 300);
+        let (t2, outs) = j.begin_prompt_steered("second", 400);
+        assert_eq!(t2, "prompt:400");
+        assert!(outs.iter().any(|o| matches!(&o.body, JournalBody::Turn { turn_id, state: JournalTurnState::Interrupted, .. } if turn_id == "agent:300")));
+    }
+
+    #[test]
+    fn note_unsent_keeps_running_turn_open() {
+        let mut j = journal(AcpDialect::Antigravity);
+        let (t1, _) = j.begin_prompt("run", 1000);
+        let outs = j.note_unsent("等待审批或回答问题，已放回待发送");
+        assert!(outs.iter().any(|o| matches!(&o.body, JournalBody::Status { label: Some(l), presentation, .. } if l == "未发送" && presentation == "error")));
+        assert_eq!(j.turn().as_deref(), Some(t1.as_str()));
+        let end = j.on_prompt_result(&t1, Some("end_turn"), 1500);
+        assert!(matches!(end.last().unwrap().body, JournalBody::Turn { state: JournalTurnState::Completed, .. }));
     }
 }

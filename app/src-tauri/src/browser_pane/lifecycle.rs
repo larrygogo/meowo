@@ -41,7 +41,7 @@ impl BrowserPanes {
         }
     }
 
-    pub(crate) fn reserve(&self, owner: i64, target: &Url) -> Result<u32, String> {
+    pub(crate) fn reserve(&self, owner: i64, target: &Url, extensions_enabled: bool) -> Result<u32, String> {
         let id = {
             let mut next = self.next_id.lock().map_err(|e| e.to_string())?;
             *next += 1;
@@ -63,6 +63,7 @@ impl BrowserPanes {
             permission: None,
             blocked: None,
             emulation: None,
+            extensions_enabled,
             placement: Placement::Hidden,
             viewport: DEFAULT_VIEWPORT,
             shown: DEFAULT_VIEWPORT,
@@ -106,7 +107,7 @@ mod tests {
     #[test]
     fn closed_during_creation_cannot_be_published() {
         let panes = BrowserPanes::default();
-        let id = panes.reserve(1, &Url::parse(BLANK).unwrap()).unwrap();
+        let id = panes.reserve(1, &Url::parse(BLANK).unwrap(), false).unwrap();
         panes.clear();
         assert_eq!(
             panes.finish_open(id).err().as_deref(),
@@ -117,7 +118,7 @@ mod tests {
     #[test]
     fn pane_created_after_owner_change_returns_current_state() {
         let panes = BrowserPanes::default();
-        let id = panes.reserve(1, &Url::parse(BLANK).unwrap()).unwrap();
+        let id = panes.reserve(1, &Url::parse(BLANK).unwrap(), false).unwrap();
         panes.reassign_owner(1, 2);
         assert_eq!(panes.finish_open(id).unwrap().owner, 2);
     }
@@ -127,13 +128,13 @@ mod tests {
         let panes = BrowserPanes::default();
         let target = Url::parse(BLANK).unwrap();
         for owner in 0..MAX_PANES {
-            panes.reserve(owner as i64, &target).unwrap();
+            panes.reserve(owner as i64, &target, false).unwrap();
         }
         assert_eq!(
-            panes.reserve(1, &target).err().as_deref(),
+            panes.reserve(1, &target, false).err().as_deref(),
             Some("browser_pane/too_many")
         );
         panes.panes.lock().unwrap().remove(&1);
-        assert!(panes.reserve(1, &target).is_ok());
+        assert!(panes.reserve(1, &target, false).is_ok());
     }
 }

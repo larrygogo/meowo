@@ -125,11 +125,23 @@ impl Store {
             "UPDATE delegation_events SET delivery='claimed',claim_id=lower(hex(randomblob(16))) WHERE seq=?1",
             [seq],
         )?;
-        let event = self.conn.query_row(
-            &format!("{} WHERE e.seq=?1", read::EVENT),
-            [seq],
-            read::event,
-        )?;
+        // 与 snapshot 保持同一字段集合，避免带附件事件在投递前的等值校验里被退回。
+        let event = if self.has_delegation_event_attachments()? {
+            self.conn.query_row(
+                &format!(
+                    "{} LEFT JOIN delegation_event_attachments a ON a.event_seq=e.seq WHERE e.seq=?1",
+                    read::EVENT_WITH_ATTACHMENTS
+                ),
+                [seq],
+                read::event_with_attachments,
+            )?
+        } else {
+            self.conn.query_row(
+                &format!("{} WHERE e.seq=?1", read::EVENT),
+                [seq],
+                read::event,
+            )?
+        };
         tx.commit()?;
         Ok(Some(event))
     }

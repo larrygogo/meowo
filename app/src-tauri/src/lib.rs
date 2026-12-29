@@ -12,6 +12,7 @@ mod bg_inventory;
 mod bgpty;
 mod browser_agent;
 mod browser_emulation;
+mod browser_extensions;
 mod browser_pane;
 mod browser_permission;
 mod chat;
@@ -1947,6 +1948,7 @@ pub fn run() {
             delegation::delegation_history,
             delegation::delegation_session_links,
             delegation::delegation_act,
+            delegation::delegation_update_settings,
             answer_lead_gate,
             retry_lead_gate_delivery,
             lead_workflow_installed,
@@ -2055,6 +2057,12 @@ pub fn run() {
             browser_pane::browser_pane_agent_bar_fit,
             browser_pane::browser_pane_answer_permission,
             browser_pane::browser_pane_reveal_download,
+            browser_extensions::browser_ext_list,
+            browser_extensions::browser_ext_set_enabled,
+            browser_extensions::browser_ext_toggle,
+            browser_extensions::browser_ext_add_custom,
+            browser_extensions::browser_ext_remove_custom,
+            browser_extensions::browser_ext_open_page,
             #[cfg(feature = "e2e")]
             browser_agent::browser_agent_e2e,
             #[cfg(all(feature = "e2e", windows))]

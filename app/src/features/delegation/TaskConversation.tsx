@@ -60,7 +60,7 @@ function useChildHistory(sessionId: number) {
  * 用的是对话页同一套日志、时间线和审批组件。没有输入框，补充和答复走任务操作。
  * 调用方按会话挂载（key），换任务即换一份。
  */
-export function TaskConversation({ sessionId, owner, visible, onRequest }: {
+export function TaskConversation({ sessionId, owner, visible, onRequest, onHistory }: {
   sessionId: number;
   /** 读屏念审批卡时说明属于哪件子任务。 */
   owner: string;
@@ -68,9 +68,14 @@ export function TaskConversation({ sessionId, owner, visible, onRequest }: {
   visible: boolean;
   /** 审批或提问卡出现、收起。 */
   onRequest: (shown: boolean) => void;
+  /** 把子会话最新状态回传给详情页输入框，复用同一次轮询的模型和思考档清单。 */
+  onHistory?: (history: ChatHistory | null) => void;
 }) {
   const t = useT();
   const { history, failed, refresh } = useChildHistory(sessionId);
+  useEffect(() => {
+    onHistory?.(history);
+  }, [history, onHistory]);
   const journal = useJournal({ sessionId, live: !!history?.journal, cursorHint: history?.offset ?? 0 });
   const entries = journal.list ?? NO_ITEMS;
   const ready = history !== null && (journal.ready || !history.journal);

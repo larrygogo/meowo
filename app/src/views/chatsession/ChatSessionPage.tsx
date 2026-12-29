@@ -52,6 +52,7 @@ import type { TaskUpdateCache } from "../../chat/transcriptTodos";
 import type { JournalItem } from "../../generated/contracts/JournalItem";
 import { RequestDock, type RequestDockHandle, type RequestDockState } from "./RequestDock";
 import { ChatTextZoom } from "../chat/ChatTextZoom";
+import { SubagentFocusContext, SubagentFocusedPane, SubagentViewBar, useSubagentFocusState } from "../chat/SubagentFocus";
 import { useChatSend } from "./useChatSend";
 import { useChatSettings } from "./useChatSettings";
 import type { JournalState } from "./useJournal";
@@ -406,13 +407,16 @@ export function ChatSessionPage(props: Props) {
   }), []);
 
   // 滚动：跟着最新消息、回到最新与未读数（chat/useStickToBottom），卡片区尺寸回写（chat/useOverlayMetrics）。
+  const subagentFocus = useSubagentFocusState({ sessionId, active, enabled: !phone });
+  const viewingSubagent = !!subagentFocus?.activeId;
+  const mainVisible = active && !viewingSubagent;
   const scrollRef = useRef<HTMLDivElement>(null);
   const restoringScrollRef = useRef(false);
   const overlayRef = useRef<HTMLDivElement>(null);
   // 时间线视图：吸底、未读数、新消息分隔线共用（未读按回复数，见 chat/unseen.ts）。
   const rowsView = useMemo(() => ({ items: entries, idOf: journalRowId, kind: journalUnseenKind, stampOf: journalRowStamp }), [entries]);
   const { followRef, touchingRef, atBottom, setAtBottom, onScroll, jumpToLatest, resetForSession, revealAt, unseenCount } =
-    useStickToBottom({ scrollRef, visible: active, view: rowsView });
+    useStickToBottom({ scrollRef, visible: mainVisible, view: rowsView });
   // 手机上键盘弹着时拖动对话就收键盘。
   useDismissKeyboardOnDrag(scrollRef);
   // layout 而不是普通 effect：下面的「新消息」分隔线要在复位之后才把视口停到线上，普通 effect 晚于它，
@@ -544,7 +548,9 @@ export function ChatSessionPage(props: Props) {
   const notice = settings.settings.notice;
 
   return (
+    <SubagentFocusContext.Provider value={subagentFocus}>
     <ChatActionsContext.Provider value={chatActions}>
+      <SubagentViewBar />
       <main className="chat-scroll" ref={scrollRef}
         onWheel={() => { restoringScrollRef.current = false; }}
         onTouchStart={() => { restoringScrollRef.current = false; }}
@@ -553,10 +559,10 @@ export function ChatSessionPage(props: Props) {
         // stop before a native scrollbar move can be pulled back.
         onPointerDown={() => { restoringScrollRef.current = false; }}
         onScroll={(event: UIEvent<HTMLDivElement>) => {
-        if (!restoringScrollRef.current) props.scrollPositions?.current.set(sessionId, event.currentTarget.scrollTop);
+        if (!event.currentTarget.hidden && !restoringScrollRef.current) props.scrollPositions?.current.set(sessionId, event.currentTarget.scrollTop);
         onScroll();
-      }} hidden={!active}>
-        {active && <QuoteSelection root={scrollRef} onQuote={draft.quote} />}
+      }} hidden={!mainVisible}>
+        {mainVisible && <QuoteSelection root={scrollRef} onQuote={draft.quote} />}
         {!ready ? (
           <div className="chat-loading" role="status"><span className="chat-model-spinner" aria-hidden="true" /><span>{t.chat.loadingConversation}</span></div>
         ) : shown.length === 0 && !running ? (
@@ -603,9 +609,10 @@ export function ChatSessionPage(props: Props) {
         )}
         <div className="chat-overlay-spacer" aria-hidden="true" />
       </main>
-      <ChatTextZoom scrollRef={scrollRef} active={active} />
-      {searchOpen && active && ready && showsAnything && <TranscriptSearch scrollRef={scrollRef} onClose={onCloseSearch} />}
-      {active && ready && showsAnything && (
+      <SubagentFocusedPane active={active} />
+      <ChatTextZoom scrollRef={scrollRef} active={mainVisible} />
+      {searchOpen && mainVisible && ready && showsAnything && <TranscriptSearch scrollRef={scrollRef} onClose={onCloseSearch} />}
+      {mainVisible && ready && showsAnything && (
         <UserMessageNav entries={navEntries} scrollRef={scrollRef}
           history={{ hasEarlier: journal.hasMore, loadingEarlier, earlierError, loadEarlier }} />
       )}
@@ -621,7 +628,8 @@ export function ChatSessionPage(props: Props) {
           onState={setDockState}
         />
       </div>
-      <div className="chat-dock">
+      {/* 主会话底栏（停靠条/排队/输入）在子任务视图下整块隐藏：避免主会话的「N 个子任务」被误看成子任务的子任务。 */}
+      <div className="chat-dock" hidden={viewingSubagent}>
         {active && <DelegationDock tasks={props.tasks} link={props.tasksLink} coordinator={!!history?.coordinator} />}
         <DockWork sessionId={sessionId} cwd={cwd} ccSessionId={history ? history.ccSessionId ?? null : undefined} lead={props.lead} leadTab={props.leadTab}
           facts={dockFacts} history={history} loading={!ready} returnFocusTo={draft.inputRef}
@@ -713,5 +721,6 @@ export function ChatSessionPage(props: Props) {
         />}
       </div>
     </ChatActionsContext.Provider>
+    </SubagentFocusContext.Provider>
   );
 }

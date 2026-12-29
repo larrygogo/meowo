@@ -262,6 +262,13 @@ pub(crate) struct Settings {
     /// Meowo 的浏览器 MCP 服务器。默认开（用户要求「像 Kimi Code 那样 agent 能自己操作」）。
     #[serde(default = "default_true")]
     pub(crate) browser_agent: bool,
+    /// 面板浏览器是否启用扩展隔离环境（仅 Windows WebView2，见 browser_extensions.rs）。
+    /// 由 `browser_ext_*` 独立命令维护，防止设置窗旧快照误覆盖。
+    #[serde(default)]
+    pub(crate) browser_extensions_enabled: bool,
+    /// 用户勾选的 Edge/Chrome 扩展或手动添加的本地解压目录引用。
+    #[serde(default)]
+    pub(crate) browser_extensions: Vec<crate::browser_extensions::BrowserExtensionEntry>,
     /// 终端（PTY 画面）字号（px）。缺省 12，兼容老 settings.json。
     #[serde(default = "default_terminal_font_size")]
     pub(crate) terminal_font_size: u32,
@@ -448,6 +455,8 @@ impl Default for Settings {
             preview_enabled: true,
             click_through_enabled: false,
             browser_agent: true,
+            browser_extensions_enabled: false,
+            browser_extensions: Vec::new(),
             terminal_font_size: default_terminal_font_size(),
             terminal_line_height: default_terminal_line_height(),
             terminal_scrollback: default_terminal_scrollback(),
@@ -988,6 +997,9 @@ fn preserve_independently_managed_fields(incoming: &mut Settings, current: &Sett
     incoming.hooks_off = current.hooks_off.clone();
     // 自定义命令/参数/环境变量由 set_agent_command 等独立维护，同理。
     incoming.agent_launch = current.agent_launch.clone();
+    // 面板浏览器扩展由 browser_ext_* 命令独立维护，避免设置窗旧快照盖掉。
+    incoming.browser_extensions_enabled = current.browser_extensions_enabled;
+    incoming.browser_extensions = current.browser_extensions.clone();
 }
 
 #[tauri::command]

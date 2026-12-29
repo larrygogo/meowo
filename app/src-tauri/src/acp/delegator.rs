@@ -25,6 +25,12 @@ pub(crate) trait Delegator: Sync {
     /// 主会话此刻实际使用的模型。没有另外指定时，同一家的执行者沿用它。
     fn model(&self, sid: i64, native: &str, choices: &HashMap<String, String>) -> Option<String>;
     fn worker_matches(&self, sid: i64, native: Option<&str>, model: &str) -> bool;
+    fn worker_matches_native(&self, sid: i64, native: Option<&str>) -> bool;
+    fn worker_needs_restart(&self, _sid: i64) -> bool {
+        false
+    }
+    /// 应用执行者输入框的手动设置变更，返回 true 表示需在空闲时重启进程生效。
+    fn update_worker_settings(&self, sid: i64, task: &Delegation) -> Result<bool, String>;
     /// 执行者启动后实际用的模型。
     fn worker_model(&self, sid: i64) -> Option<String>;
     fn start_worker(&self, launch: &Launch, task: &Delegation) -> Result<i64, String>;
@@ -67,6 +73,15 @@ impl Delegator for Claude {
     fn worker_matches(&self, sid: i64, native: Option<&str>, model: &str) -> bool {
         super::claude::worker_matches(sid, native, Some(model))
     }
+    fn worker_matches_native(&self, sid: i64, native: Option<&str>) -> bool {
+        super::claude::worker_matches_native(sid, native)
+    }
+    fn worker_needs_restart(&self, sid: i64) -> bool {
+        super::claude::worker_needs_restart(sid)
+    }
+    fn update_worker_settings(&self, sid: i64, task: &Delegation) -> Result<bool, String> {
+        super::claude::update_worker_settings(sid, task)
+    }
     fn start_worker(&self, launch: &Launch, _task: &Delegation) -> Result<i64, String> {
         super::adapter::for_protocol(&meowo_agent::acp::ChatProtocol::ClaudeStreamJson).start(launch)
     }
@@ -99,9 +114,17 @@ impl Delegator for Codex {
     fn worker_matches(&self, sid: i64, native: Option<&str>, model: &str) -> bool {
         super::codex::worker_matches(sid, native, model)
     }
+    fn worker_matches_native(&self, sid: i64, native: Option<&str>) -> bool {
+        super::codex::worker_matches_native(sid, native)
+    }
+    fn update_worker_settings(&self, sid: i64, task: &Delegation) -> Result<bool, String> {
+        super::codex::update_worker_settings(sid, task)
+    }
     fn start_worker(&self, l: &Launch, task: &Delegation) -> Result<i64, String> {
         let policy = crate::delegation::pinned_policy(task)?;
-        super::codex::start(l.app.clone(), l.broker.clone(), l.argv, l.cwd, l.env, Some(policy), None)
+        let sid = super::codex::start(l.app.clone(), l.broker.clone(), l.argv, l.cwd, l.env, Some(policy), None)?;
+        super::codex::set_worker_effort(sid, task.effort.as_deref());
+        Ok(sid)
     }
     fn worker_model(&self, sid: i64) -> Option<String> {
         super::codex::worker_model(sid)

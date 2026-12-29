@@ -53,8 +53,13 @@ impl PromptInput {
         Self { text, attachments, ..Self::default() }
     }
 
+    #[cfg(test)]
     pub(crate) fn delegation(text: String) -> Self {
         Self { text, delegation: true, ..Self::default() }
+    }
+
+    pub(crate) fn delegation_with_attachments(text: String, attachments: Vec<String>) -> Self {
+        Self { text, attachments, delegation: true, ..Self::default() }
     }
 
     pub(crate) fn is_delegation(&self) -> bool {
@@ -670,7 +675,17 @@ pub(crate) fn for_protocol(protocol: &ChatProtocol) -> &'static dyn ChatAdapter 
 pub(crate) fn capabilities(provider: &str) -> Option<Capabilities> {
     meowo_agent::registry::by_id(provider)
         .and_then(|a| a.chat_protocol())
-        .map(|p| for_protocol(&p).capabilities())
+        .map(|p| protocol_capabilities(&p))
+}
+
+fn protocol_capabilities(protocol: &ChatProtocol) -> Capabilities {
+    let mut caps = for_protocol(protocol).capabilities();
+    if let ChatProtocol::Acp(spec) = protocol {
+        if super::acp_dialect::of(spec.dialect).concurrent_steer {
+            caps.mid_turn_delivery = Some(ChatMidTurnDelivery::CurrentTurn);
+        }
+    }
+    caps
 }
 
 /// 这家的对话会话回合进行中能直接收话（见 [`Capabilities::mid_turn_delivery`]）。
@@ -890,11 +905,16 @@ mod tests {
             ("codex", CurrentTurn, Some(Conversation)),
             ("kimi", Agent, Some(Conversation)),
             ("opencode", Agent, Some(Workspace)),
+            ("antigravity", CurrentTurn, None),
         ] {
             let caps = capabilities(provider).unwrap();
             assert_eq!(caps.mid_turn_delivery, Some(delivery), "{provider}");
             assert_eq!(caps.undo_scope, undo, "{provider}");
             assert!(mid_turn_input(provider));
+        }
+        for queued in ["grok", "qwen-code"] {
+            assert_eq!(capabilities(queued).unwrap().mid_turn_delivery, None, "{queued}");
+            assert!(!mid_turn_input(queued), "{queued}");
         }
         assert!(!mid_turn_input("unregistered"));
     }

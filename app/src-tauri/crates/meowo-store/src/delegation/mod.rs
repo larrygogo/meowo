@@ -3,6 +3,7 @@
 mod actions;
 mod inbox;
 mod read;
+mod settings;
 mod upgrade;
 
 use crate::{now_ms, store::ImmediateTx, Store, StoreError};
@@ -386,6 +387,7 @@ impl Store {
                 kind: Kind::Request,
                 body: task.goal,
                 evidence: None,
+                attachments: Vec::new(),
             },
         )?;
         let result = self.snapshot(dispatch_id)?;
@@ -419,6 +421,7 @@ impl Store {
                 kind: Kind::Failure,
                 body: reason.into(),
                 evidence: None,
+                attachments: Vec::new(),
             },
         )?;
         let result = self.snapshot(dispatch_id)?;

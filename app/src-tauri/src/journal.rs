@@ -550,23 +550,40 @@ pub(crate) fn settle_orphan(app: &tauri::AppHandle, sid: i64) -> bool {
 /// 运行中的条目按会话换算成收尾写入；`keep(sid)` 为真的会话不动，原样列在第二个返回值里。
 fn settle_writes(rows: Vec<(i64, JournalRow)>, keep: impl Fn(i64) -> bool) -> (BTreeMap<i64, Vec<JournalWrite>>, Vec<i64>) {
     let mut live: HashMap<i64, bool> = HashMap::new();
+    // turn 行本身的 updated_at 停在开跑时刻；强退收尾时取同回合在途条目的最新时刻，避免页脚时间倒退到开跑点。
+    let mut turn_last_at: HashMap<(i64, String), i64> = HashMap::new();
+    for (sid, row) in &rows {
+        if let Some(turn_id) = &row.turn_id {
+            turn_last_at
+                .entry((*sid, turn_id.clone()))
+                .and_modify(|at| *at = (*at).max(row.updated_at))
+                .or_insert(row.updated_at);
+        }
+    }
     let mut writes: BTreeMap<i64, Vec<JournalWrite>> = BTreeMap::new();
     for (sid, row) in rows {
         if *live.entry(sid).or_insert_with(|| keep(sid)) {
             continue;
         }
         let Ok(body) = serde_json::from_str::<JournalBody>(&row.body) else { continue };
-        let Some(settled) = settle_stale(body, row.updated_at) else { continue };
+        let settled_at = row
+            .turn_id
+            .as_ref()
+            .and_then(|turn_id| turn_last_at.get(&(sid, turn_id.clone())).copied())
+            .map_or(row.updated_at, |last| last.max(row.updated_at));
+        let is_turn = matches!(body, JournalBody::Turn { .. });
+        let at = if is_turn { settled_at } else { row.updated_at };
+        let Some(settled) = settle_stale(body, at) else { continue };
         let list = writes.entry(sid).or_default();
         // 和停止一样留一行「已中断」，用户看得出这一回合是被打断的，不是正常结束。
         if let JournalBody::Turn { turn_id, .. } = &settled {
             let divider = JournalBody::Status { text: String::new(), label: None, presentation: "interrupted".into() };
             if let Ok(body) = serde_json::to_string(&divider) {
-                list.push(JournalWrite { item_id: format!("interrupted:{turn_id}"), kind: "status".into(), turn_id: row.turn_id.clone(), body, at: row.updated_at });
+                list.push(JournalWrite { item_id: format!("interrupted:{turn_id}"), kind: "status".into(), turn_id: row.turn_id.clone(), body, at });
             }
         }
         let Ok(body) = serde_json::to_string(&settled) else { continue };
-        list.push(JournalWrite { item_id: row.item_id, kind: row.kind, turn_id: row.turn_id, body, at: row.updated_at });
+        list.push(JournalWrite { item_id: row.item_id, kind: row.kind, turn_id: row.turn_id, body, at });
     }
     let mut kept: Vec<i64> = live.into_iter().filter_map(|(sid, keep)| keep.then_some(sid)).collect();
     kept.sort_unstable();
@@ -1154,6 +1171,28 @@ mod tests {
         assert!(!writes.contains_key(&2));
         let ids: Vec<&str> = writes[&1].iter().map(|w| w.item_id.as_str()).collect();
         assert_eq!(ids, vec!["interrupted:t", "turn:t"]);
+    }
+
+    #[test]
+    fn settle_writes_uses_latest_turn_activity_timestamp() {
+        use meowo_protocol::journal::JournalTurnState;
+        let row = |id: &str, body: &JournalBody, updated_at: i64| JournalRow {
+            item_id: id.into(), ord: 0, seq: 0, kind: kind_of(body).into(), turn_id: Some("t".into()),
+            body: serde_json::to_string(body).unwrap(), created_at: 1, updated_at,
+        };
+        let turn = JournalBody::Turn { turn_id: "t".into(), state: JournalTurnState::Running, started_at: Some(1), completed_at: None };
+        let tool = JournalBody::ToolCall {
+            name: "shell".into(), tool_kind: ToolKind::Run, detail: None, title: "git status".into(),
+            input: None, output: None, state: JournalToolState::Running, exit_code: None,
+            background: false, subagent: None,
+        };
+        let (writes, _) = settle_writes(vec![(1, row("turn:t", &turn, 5)), (1, row("tool:1", &tool, 20))], |_| false);
+        let list = &writes[&1];
+        let interrupted = list.iter().find(|w| w.item_id == "interrupted:t").unwrap();
+        assert_eq!(interrupted.at, 20);
+        let settled_turn = list.iter().find(|w| w.item_id == "turn:t").unwrap();
+        let parsed: JournalBody = serde_json::from_str(&settled_turn.body).unwrap();
+        assert!(matches!(parsed, JournalBody::Turn { state: JournalTurnState::Interrupted, completed_at: Some(20), .. }));
     }
 
     #[test]

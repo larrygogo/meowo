@@ -44,6 +44,7 @@ fn act(db: &Store, sender: i64, d: &Delegation, kind: K, body: &str) -> Delegati
         kind,
         body: body.into(),
         evidence: (kind == K::Result).then(|| "proof".into()),
+        attachments: Vec::new(),
     };
     db.delegate_act(sender, &action).unwrap()
 }

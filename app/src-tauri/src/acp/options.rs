@@ -259,15 +259,20 @@ pub(super) fn turn_effort(sid: i64, model: Option<&str>, effort: Option<&str>) -
 
 /// 对话会话推给前端的可选项：Agent 报的清单，当前值以存档里用户选的为准（还没写过去也照选的显示）。
 pub(crate) fn with_selections(mut options: ChatOptionsDto, selections: &HashMap<String, String>) -> ChatOptionsDto {
+    let mut fallback_effort = None;
     if let Some(model) = selections.get("model") {
         if let Some((base, level)) = super::agy_gateway::legacy_variant(&options, model) {
             options.model = Some(base.to_owned());
-            options.effort = Some(level.to_owned());
-            return options;
+            fallback_effort = Some(level.to_owned());
+        } else {
+            options.model = Some(model.clone());
         }
-        options.model = Some(model.clone());
     }
-    let effort = selections.get("effort").or(options.effort.as_ref()).map(String::as_str);
+    let effort = selections
+        .get("effort")
+        .or(fallback_effort.as_ref())
+        .or(options.effort.as_ref())
+        .map(String::as_str);
     options.effort = supported_effort(&options, options.model.as_deref(), effort).map(str::to_owned);
     options
 }
@@ -432,6 +437,27 @@ mod tests {
         assert_eq!(options.model.as_deref(), Some("kimi-code/k3"));
         assert_eq!(options.efforts, ["off", "on", "high"]);
         assert_eq!(options.effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn acp_config_options_split_antigravity_variant_selection() {
+        // agy 1.6.5 configOptions 的思考档挂在顶层 options.efforts，每个模型自己的 efforts 为空；
+        // 新建页存的完整型号（gemini-helium-xhigh）展示时应拆回「Gemini Helium · xhigh」，不出现双档。
+        let config = vec![
+            json!({"id": "model", "category": "model", "type": "select", "currentValue": "gemini-4-neon",
+                "options": [{"value": "gemini-4-neon", "name": "Gemini Neon"}, {"value": "gemini-helium", "name": "Gemini Helium"}]}),
+            json!({"id": "thought_level", "category": "thought_level", "type": "select", "currentValue": "high",
+                "options": [{"value": "low"}, {"value": "medium"}, {"value": "high"}, {"value": "xhigh"}]}),
+        ];
+        let base = acp_options(&config, &Value::Null, false).unwrap();
+        let picks = HashMap::from([("model".into(), "gemini-helium-xhigh".into())]);
+        let shown = with_selections(base.clone(), &picks);
+        assert_eq!(shown.model.as_deref(), Some("gemini-helium"));
+        assert_eq!(shown.effort.as_deref(), Some("xhigh"));
+        let overridden = HashMap::from([("model".into(), "gemini-helium-xhigh".into()), ("effort".into(), "low".into())]);
+        let shown_override = with_selections(base, &overridden);
+        assert_eq!(shown_override.model.as_deref(), Some("gemini-helium"));
+        assert_eq!(shown_override.effort.as_deref(), Some("low"));
     }
 
     #[test]

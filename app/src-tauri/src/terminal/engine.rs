@@ -41,11 +41,23 @@ fn picked(agent: &dyn AgentPlugin, args: &Choices) -> Option<&'static LaunchChoi
     option.choices.iter().find(|c| Some(c.id) == args.get(option.id).map(String::as_str))
 }
 
-/// 目标引擎用哪一档权限。换引擎不能让 Agent 突然少问：
-/// - 这条对话里给它选过、又不比现在宽的，沿用；
-/// - 其余一律从它最严的一档开始，「完全访问」不会带过去；
-/// - 连最严的一档都比现在宽（它没有「请求批准」），不切换。
-fn set_permission(from: &dyn AgentPlugin, now: &Choices, to: &dyn AgentPlugin, args: &mut Choices) -> Result<(), String> {
+/// 目标引擎用哪一档权限：
+/// - 前端传入「设置 › Agent」里为目标引擎配置的默认权限且合法时，按设置走（与新建会话一致）；
+/// - 未传（老客户端/脚本调用）或值不在声明表里时，退回保守策略：沿用本对话里不比现在宽的非高危档，
+///   否则从目标引擎最严的一档开始。
+fn set_permission(
+    from: &dyn AgentPlugin,
+    now: &Choices,
+    to: &dyn AgentPlugin,
+    preferred: Option<&str>,
+    args: &mut Choices,
+) -> Result<(), String> {
+    if let (Some(option), Some(wanted)) = (permission_option(to), preferred) {
+        if let Some(choice) = option.choices.iter().find(|c| c.id == wanted) {
+            args.insert(option.id.into(), choice.id.into());
+            return Ok(());
+        }
+    }
     // 没选过、跟随 CLI 配置，或者本来就全放行：任何一档都不算放宽。
     let limit = picked(from, now).filter(|c| !c.risk).and_then(breadth);
     let within = |choice: &LaunchChoice| match (breadth(choice), limit) {
@@ -89,6 +101,7 @@ fn target(
     from: (&dyn AgentPlugin, &Choices),
     agent: &'static dyn AgentPlugin,
     choice: Option<(ModelSource, String)>,
+    permission: Option<&str>,
     dir: &str,
 ) -> Result<Target, String> {
     // 从没得到过它回答的不算用过：Codex 这时还没存盘，接不回来。
@@ -102,7 +115,7 @@ fn target(
         .and_then(|json| serde_json::from_str(json).ok())
         .unwrap_or_default();
     args.insert(super::CHAT_SESSION_MARKER.into(), "chat".into());
-    set_permission(from.0, from.1, agent, &mut args)?;
+    set_permission(from.0, from.1, agent, permission, &mut args)?;
     let profile = match choice {
         Some((source, model)) => {
             if args.get("model") != Some(&model) {
@@ -141,13 +154,16 @@ pub(crate) async fn switch_session_engine(
     provider: String,
     source: Option<ModelSource>,
     model: Option<String>,
+    permission: Option<String>,
 ) -> Result<(), String> {
     if source.is_some() != model.is_some() {
         return Err("settings/model_source_unavailable".into());
     }
-    tauri::async_runtime::spawn_blocking(move || switch_blocking(&app, session_id, &from, &provider, source.zip(model)))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        switch_blocking(&app, session_id, &from, &provider, source.zip(model), permission.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 fn switch_blocking(
@@ -156,6 +172,7 @@ fn switch_blocking(
     from: &str,
     provider: &str,
     choice: Option<(ModelSource, String)>,
+    permission: Option<&str>,
 ) -> Result<(), String> {
     let state = app.state::<crate::AppState>();
     let store = crate::open_store(&state.db_path)?;
@@ -176,7 +193,7 @@ fn switch_blocking(
     let previous = store.session_launch_args(sid).map_err(|_| CHANGED)?;
     let now: Choices = previous.as_deref().map(serde_json::from_str).transpose().map_err(|_| CHANGED)?.unwrap_or_default();
     // 可能要现问 CLI 的模型清单，放在占用会话之前。
-    let mut to = target(&store, sid, (current, &now), agent, choice, &dir)?;
+    let mut to = target(&store, sid, (current, &now), agent, choice, permission, &dir)?;
     // 前文从对话日志取：改动前开的老会话先导入一次。
     crate::chat::ensure_journal_for(sid);
 
@@ -284,10 +301,25 @@ mod tests {
     use super::*;
 
     fn moved(from: (&str, &str, &str), to: &str, saved: &[(&str, &str)]) -> Result<Choices, String> {
+        moved_with(from, to, None, saved)
+    }
+
+    fn moved_with(from: (&str, &str, &str), to: &str, preferred: Option<&str>, saved: &[(&str, &str)]) -> Result<Choices, String> {
         let now = Choices::from([(from.1.to_string(), from.2.to_string())]);
         let mut args: Choices = saved.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         let agent = |id| meowo_agent::by_id(id).unwrap();
-        set_permission(agent(from.0), &now, agent(to), &mut args).map(|_| args)
+        set_permission(agent(from.0), &now, agent(to), preferred, &mut args).map(|_| args)
+    }
+
+    #[test]
+    fn configured_permission_is_applied_when_switching_engines() {
+        let claude_ask = ("claude", "permission", "default");
+        assert_eq!(moved_with(claude_ask, "codex", Some("yolo"), &[]).unwrap()["approval"], "yolo");
+        assert_eq!(moved_with(claude_ask, "codex", Some("ask"), &[("approval", "readOnly")]).unwrap()["approval"], "ask");
+        assert_eq!(moved_with(claude_ask, "codex", Some("default"), &[]).unwrap()["approval"], "default");
+        assert_eq!(moved_with(claude_ask, "antigravity", Some("fullAccess"), &[]).unwrap()["approval"], "fullAccess");
+        // 不在目标引擎声明表里的值退回保守策略，不写脏数据。
+        assert_eq!(moved_with(claude_ask, "codex", Some("nonexistent"), &[]).unwrap()["approval"], "readOnly");
     }
 
     #[test]

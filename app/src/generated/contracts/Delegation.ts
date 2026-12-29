@@ -6,4 +6,12 @@ export type Delegation = { runId: string, taskId: string,
 /**
  * 主会话内从 1 起的编号，按派发先后排，重派和重启都不变。
  */
-number: number, parentId: number, childId: number | null, childNativeId: string | null, dispatchId: string, version: number, generation: number, goal: string, cwd: string, profileId: string | null, provider: string, model: string | null, workspaceWrite: boolean, state: DelegationState, canReassign: boolean, deliveryBlocked?: string, events: Array<DelegationEvent>, };
+number: number, parentId: number, childId: number | null, childNativeId: string | null, dispatchId: string, version: number, generation: number, goal: string, cwd: string, profileId: string | null, provider: string, model: string | null, workspaceWrite: boolean, 
+/**
+ * 用户手动切换后记住的权限档（不含计划模式）；为空表示沿用派发时的默认档。
+ */
+permissionMode?: string, 
+/**
+ * 用户手动切换后记住的思考档；为空表示模型默认。
+ */
+effort?: string, state: DelegationState, canReassign: boolean, deliveryBlocked?: string, events: Array<DelegationEvent>, };

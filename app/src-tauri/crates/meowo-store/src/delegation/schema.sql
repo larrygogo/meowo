@@ -74,3 +74,15 @@ CREATE TABLE IF NOT EXISTS delegation_events (
 -- 在途位置按任务分开。一件任务的回执下落不明时，不能连带挡住其他任务的回报。
 CREATE UNIQUE INDEX IF NOT EXISTS delegation_inflight ON delegation_events(target_id,dispatch_id) WHERE delivery='claimed';
 CREATE INDEX IF NOT EXISTS delegation_pending ON delegation_events(target_id,seq) WHERE delivery='pending';
+
+-- 附件和用户手调的执行者设置单放附表，避免改动已有主表导致旧版本回退读表失败。
+CREATE TABLE IF NOT EXISTS delegation_event_attachments (
+  event_seq INTEGER PRIMARY KEY REFERENCES delegation_events(seq),
+  paths_json TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS delegation_worker_settings (
+  dispatch_id TEXT PRIMARY KEY REFERENCES delegation_dispatches(dispatch_id),
+  permission_mode TEXT,
+  effort TEXT
+) STRICT;

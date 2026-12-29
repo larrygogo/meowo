@@ -1,15 +1,21 @@
 use super::*;
 use read::label;
 
+const MAX_ATTACHMENTS: usize = 12;
+
 fn check_action(action: &DelegationAction) -> Result<(), StoreError> {
     text(&action.id, 256)?;
     text(&action.dispatch_id, 256)?;
-    if !action.body.is_empty()
-        || !matches!(
-            action.kind,
-            Kind::Pause | Kind::Resume | Kind::Stop | Kind::Accept
-        )
-    {
+    require(action.attachments.len() <= MAX_ATTACHMENTS, "invalid_input")?;
+    for path in &action.attachments {
+        text(path, 32768)?;
+    }
+    let allow_empty_body = matches!(
+        action.kind,
+        Kind::Pause | Kind::Resume | Kind::Stop | Kind::Accept
+    ) || (!action.attachments.is_empty()
+        && matches!(action.kind, Kind::Answer | Kind::Revise));
+    if !action.body.is_empty() || !allow_empty_body {
         text(&action.body, 16384)?;
     }
     if let Some(proof) = &action.evidence {
@@ -19,6 +25,15 @@ fn check_action(action: &DelegationAction) -> Result<(), StoreError> {
         action.kind != Kind::Result || action.evidence.is_some(),
         "missing_evidence",
     )
+}
+
+fn attachments_json(attachments: &[String]) -> Result<Option<String>, StoreError> {
+    if attachments.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(
+        serde_json::to_string(attachments).map_err(|_| invalid("invalid_input"))?,
+    ))
 }
 
 impl Store {
@@ -50,18 +65,53 @@ impl Store {
                 }
             ],
         )?;
+        if let Some(paths_json) = attachments_json(&action.attachments)? {
+            let seq = self.conn.last_insert_rowid();
+            self.ensure_event_attachments()?;
+            self.conn.execute(
+                "INSERT INTO delegation_event_attachments(event_seq, paths_json) VALUES(?1, ?2)",
+                params![seq, paths_json],
+            )?;
+        }
         Ok(())
     }
 
     // 先以原始版本去重。答复和退回在事务内递增版本，超时重试需能取回第一次的结果。
     fn duplicate(&self, sender: i64, a: &DelegationAction) -> Result<bool, StoreError> {
-        let same:Option<bool>=self.conn.query_row(
-            "SELECT input_version=?3 AND kind=?4 AND body=?5 AND evidence IS ?6 AND sender_id=?7
-             FROM delegation_events WHERE dispatch_id=?1 AND id=?2",
-            params![a.dispatch_id,a.id,a.version,label(a.kind)?,a.body,a.evidence,sender], |r|r.get(0)
-        ).optional()?;
-        require(same != Some(false), "conflict")?;
-        Ok(same.is_some())
+        let wanted_attachments = attachments_json(&a.attachments)?;
+        let row: Option<(bool, i64)> = self
+            .conn
+            .query_row(
+                "SELECT input_version=?3 AND kind=?4 AND body=?5 AND evidence IS ?6 AND sender_id=?7, seq
+                 FROM delegation_events WHERE dispatch_id=?1 AND id=?2",
+                params![
+                    a.dispatch_id,
+                    a.id,
+                    a.version,
+                    label(a.kind)?,
+                    a.body,
+                    a.evidence,
+                    sender
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((same_fields, seq)) = row else {
+            return Ok(false);
+        };
+        let stored_attachments: Option<String> = if self.has_delegation_event_attachments()? {
+            self.conn
+                .query_row(
+                    "SELECT paths_json FROM delegation_event_attachments WHERE event_seq=?1",
+                    [seq],
+                    |r| r.get(0),
+                )
+                .optional()?
+        } else {
+            None
+        };
+        require(same_fields && stored_attachments == wanted_attachments, "conflict")?;
+        Ok(true)
     }
 
     pub fn delegate_act(

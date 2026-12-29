@@ -100,6 +100,7 @@ impl Store {
                 kind: Kind::Answer,
                 body: body.into(),
                 evidence: None,
+                attachments: Vec::new(),
             },
         )?;
         let task = self.snapshot(&id)?;

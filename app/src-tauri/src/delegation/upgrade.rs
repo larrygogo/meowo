@@ -45,6 +45,7 @@ pub(super) fn after_approval(
         kind: DelegationKind::Stop,
         body: String::new(),
         evidence: None,
+        attachments: Vec::new(),
     };
     let stopping = db.delegate_act(parent, &stop).map_err(reason)?;
     changed(app, &stopping);

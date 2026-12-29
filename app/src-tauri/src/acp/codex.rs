@@ -109,8 +109,10 @@ struct CodexSession {
     coordination: Option<crate::delegation::coordinator::Scope>,
     calls: Mutex<coordination::Calls>,
     refresh: refresh::Refresh,
-    // 只有宿主以委派权限开的线程能使用交付工具，恢复时从绑定记录核验。
-    worker_policy: Option<Value>,
+    // 只有宿主以委派权限开的线程能使用交付工具，恢复时从绑定记录核验；桌面端可手动调档。
+    worker_policy: Mutex<Option<Value>>,
+    worker_model: Mutex<Option<String>>,
+    worker_effort: Mutex<Option<String>>,
     peer: Arc<Peer>,
     /// thread 用的模型与思考档，每回合的 `collaborationMode.settings` 要带上（同 Orca 的 reportedOptions）。
     model: Option<String>,
@@ -171,6 +173,14 @@ enum TitleOutcome {
 }
 
 impl CodexSession {
+    fn is_worker(&self) -> bool {
+        self.worker_policy.lock().is_ok_and(|p| p.is_some())
+    }
+
+    fn worker_policy(&self) -> Option<Value> {
+        self.worker_policy.lock().ok().and_then(|p| p.clone())
+    }
+
     fn hold(&self, key: &str, card: &ApprovalRequest) -> ApprovalDecision {
         self.open_requests.hold(key, &card.request_id, || {
             super::requests::hold(&self.app, &self.broker, card, super::requests::Subject::Tool, APPROVAL_WAIT)
@@ -192,19 +202,68 @@ pub(crate) fn is_active(session_id: i64) -> bool {
 }
 
 pub(crate) fn is_worker(sid: i64) -> bool {
-    get(sid).is_some_and(|s| s.worker_policy.is_some())
+    get(sid).is_some_and(|s| s.is_worker())
 }
 
 pub(crate) fn worker_matches(sid: i64, native_id: Option<&str>, model: &str) -> bool {
-    get(sid).is_some_and(|s| s.worker_policy.is_some() && Some(s.thread_id.as_str()) == native_id && s.model.as_deref()==Some(model))
+    get(sid).is_some_and(|s| {
+        s.is_worker()
+            && Some(s.thread_id.as_str()) == native_id
+            && s.worker_model.lock().is_ok_and(|m| m.as_deref() == Some(model))
+    })
+}
+
+pub(crate) fn worker_matches_native(sid: i64, native_id: Option<&str>) -> bool {
+    get(sid).is_some_and(|s| s.is_worker() && Some(s.thread_id.as_str()) == native_id)
 }
 
 pub(crate) fn worker_model(sid: i64) -> Option<String> {
-    get(sid).filter(|s| s.worker_policy.is_some())?.model.clone()
+    get(sid)
+        .filter(|s| s.is_worker())?
+        .worker_model
+        .lock()
+        .ok()
+        .and_then(|m| m.clone())
+}
+
+pub(crate) fn set_worker_effort(sid: i64, effort: Option<&str>) {
+    if let Some(session) = get(sid).filter(|s| s.is_worker()) {
+        if let Ok(mut slot) = session.worker_effort.lock() {
+            *slot = effort.filter(|e| !e.is_empty()).map(str::to_string);
+        }
+    }
+}
+
+/// 桌面端执行者输入框手动切换模型/思考档/权限档：只更新内存里的下一回合策略，不重启进程。
+pub(crate) fn update_worker_settings(
+    sid: i64,
+    task: &meowo_protocol::delegation::Delegation,
+) -> Result<bool, String> {
+    let session = get(sid).ok_or("delegation/unavailable")?;
+    if !session.is_worker() {
+        return Err("delegation/locked".into());
+    }
+    let next_policy = crate::delegation::pinned_policy(task)?;
+    if let Ok(mut slot) = session.worker_policy.lock() {
+        *slot = Some(next_policy);
+    }
+    if let Some(model) = task
+        .model
+        .as_deref()
+        .filter(|m| *m != crate::delegation::DEFAULT_MODEL)
+    {
+        if let Ok(mut slot) = session.worker_model.lock() {
+            *slot = Some(model.to_string());
+        }
+    }
+    if let Ok(mut slot) = session.worker_effort.lock() {
+        *slot = task.effort.as_deref().filter(|e| !e.is_empty()).map(str::to_string);
+    }
+    Ok(false)
 }
 
 pub(crate) fn effective_model(sid:i64,native:&str, choices:&HashMap<String,String>) -> Option<String> {
-    let s = get(sid).filter(|s|s.thread_id==native && s.worker_policy.is_none())?;
+    let s = get(sid).filter(|s|s.thread_id==native && !s.is_worker())?;
     turn_model(choices,s.model.as_deref(),s.effort.as_deref()).0.map(String::from)
 }
 
@@ -473,11 +532,21 @@ fn launch(
     // 恢复、分叉的会话：Codex 线程已有名字，或库里的标题已经不是首句（用户改过名，这时不写回 Codex），就不再起。
     let titled = super::title::kept(sid, adopt) || carries_history
         && (super::title::agent_has_title("codex", cwd, &opened.thread_id) || !super::title::still_provisional(sid));
+    let worker_effort = if delegated {
+        crate::open_store(&crate::db_path())
+            .ok()
+            .and_then(|db| crate::delegation::pinned(&db, sid).ok().flatten())
+            .and_then(|d| d.effort)
+    } else {
+        None
+    };
     let session = Arc::new(CodexSession {
         coordination: capable.then(|| crate::delegation::coordinator::Scope::codex(pid,cwd,super::session::profile_in_env(env).map(String::from))),
         calls: Mutex::default(),
         refresh: refresh::Refresh::new(opened.path, carries_history),
-        worker_policy: policy.filter(|_| delegated),
+        worker_policy: Mutex::new(policy.filter(|_| delegated)),
+        worker_model: Mutex::new(opened.model.clone()),
+        worker_effort: Mutex::new(worker_effort),
         peer,
         child: Mutex::new(child),
         mcp_token: mcp_token.map(|(_, token)| token),
@@ -630,17 +699,13 @@ pub(crate) fn open_thread(
     };
     let parsed = parse_opened(&opened, superseded)?;
     if let Some(expected) = delegated {
-        if expected["model"].as_str().is_some_and(|m|parsed.model.as_deref()!=Some(m)) {
+        if expected["model"].as_str().is_some_and(|m| parsed.model.as_deref() != Some(m)) {
             return Err("delegation/model".into());
         }
-        let tier = if expected["sandbox"] == "workspace-write" { "ask" } else { "readOnly" };
         if parsed.thread_id.trim().is_empty() {
             return Err("delegation/conflict".into());
         }
-        if parsed.permission != Some(tier)
-            || opened["approvalPolicy"] != "on-request"
-            || opened["approvalsReviewer"] != "user"
-        {
+        if !delegated_policy_matches(expected, &opened, &parsed) {
             return Err("delegation/sandbox".into());
         }
     }
@@ -870,7 +935,8 @@ fn compact_with_args(text: &str) -> bool {
 
 pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapter::PromptInput) -> Result<(), String> {
     let session = get(session_id).ok_or("对话界面会话已结束")?;
-    if session.worker_policy.is_some() && !crate::delegation::can_deliver(session_id, &session.thread_id) {
+    let worker_policy = session.worker_policy();
+    if worker_policy.is_some() && !crate::delegation::can_deliver(session_id, &session.thread_id) {
         return Err("delegation/locked".into());
     }
     coordination::begin(&session, session_id)?;
@@ -920,7 +986,7 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapt
         }
     }
     // 消息里用 `$名字` 点到的技能：带上技能条目，codex 才按技能执行（只认 skills/list 报过的）。
-    if let (false, None, Ok(skills), Some(items)) = (input.is_delegation(), &session.worker_policy, session.skills.lock(), params["input"].as_array_mut()) {
+    if let (false, None, Ok(skills), Some(items)) = (input.is_delegation(), &worker_policy, session.skills.lock(), params["input"].as_array_mut()) {
         for (name, path) in super::commands::mentioned_skills(&input.text, &skills) {
             items.push(json!({"type": "skill", "name": name, "path": path}));
         }
@@ -931,32 +997,45 @@ pub(crate) fn prompt(app: tauri::AppHandle, session_id: i64, input: super::adapt
         .and_then(|store| store.session_launch_args(session_id).ok().flatten())
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default();
-    let plan = selections.get("collaboration").map(String::as_str) == Some("plan");
-    // 对话里选过的模型、思考档每回合带上（turn/start 的 model、effort），没选过沿用 thread 的。
-    let (model, requested) = turn_model(&selections, session.model.as_deref(), session.effort.as_deref());
-    let effort = super::options::turn_effort(session_id, model, requested);
-    if let Some(model) = selections.get("model") {
-        params["model"] = json!(model);
-    }
-    if let Some(level) = effort.as_deref().filter(|level| selections.contains_key("effort") || Some(*level) != requested) {
-        params["effort"] = json!(level);
-    }
-    if let Some(mode) = collaboration_mode(plan, model, effort.as_deref()) {
-        params["collaborationMode"] = mode;
-    }
-    // 权限档也每回合带上（对话里切过的下一句就生效）：没选（跟 Codex 自己的配置）就不带。
-    let options = store
-        .as_ref()
-        .and_then(|store| store.session_header(session_id).ok())
-        .and_then(|header| meowo_agent::resolve(Some(&header.provider)))
-        .map(|agent| agent.launch_options())
-        .unwrap_or(&[]);
-    // 已启动进程绑定的权限不能随全局账号切换或旧对话设置变化。
-    let policy = session.worker_policy.clone().or_else(|| meowo_agent::acp::codex_permission_policy(options, &selections));
-    if let Some(policy) = policy {
-        let fields = turn_permission(&policy, session.sandbox.as_ref());
+    if let Some(policy) = worker_policy {
+        let model = session.worker_model.lock().ok().and_then(|m| m.clone());
+        let effort = session.worker_effort.lock().ok().and_then(|e| e.clone());
+        if let Some(model) = policy["model"].as_str().or(model.as_deref()) {
+            params["model"] = json!(model);
+        }
+        if let Some(level) = effort.as_deref().filter(|e| !e.is_empty()) {
+            params["effort"] = json!(level);
+        }
+        let fields = worker_turn_permission(&policy, session.sandbox.as_ref(), &session.cwd);
         if let (Some(fields), Some(map)) = (fields.as_object(), params.as_object_mut()) {
             map.extend(fields.clone());
+        }
+    } else {
+        let plan = selections.get("collaboration").map(String::as_str) == Some("plan");
+        // 对话里选过的模型、思考档每回合带上（turn/start 的 model、effort），没选过沿用 thread 的。
+        let (model, requested) = turn_model(&selections, session.model.as_deref(), session.effort.as_deref());
+        let effort = super::options::turn_effort(session_id, model, requested);
+        if let Some(model) = selections.get("model") {
+            params["model"] = json!(model);
+        }
+        if let Some(level) = effort.as_deref().filter(|level| selections.contains_key("effort") || Some(*level) != requested) {
+            params["effort"] = json!(level);
+        }
+        if let Some(mode) = collaboration_mode(plan, model, effort.as_deref()) {
+            params["collaborationMode"] = mode;
+        }
+        // 权限档也每回合带上（对话里切过的下一句就生效）：没选（跟 Codex 自己的配置）就不带。
+        let options = store
+            .as_ref()
+            .and_then(|store| store.session_header(session_id).ok())
+            .and_then(|header| meowo_agent::resolve(Some(&header.provider)))
+            .map(|agent| agent.launch_options())
+            .unwrap_or(&[]);
+        if let Some(policy) = meowo_agent::acp::codex_permission_policy(options, &selections) {
+            let fields = turn_permission(&policy, session.sandbox.as_ref());
+            if let (Some(fields), Some(map)) = (fields.as_object(), params.as_object_mut()) {
+                map.extend(fields.clone());
+            }
         }
     }
     if input.is_delegation() {
@@ -1016,6 +1095,39 @@ pub(crate) fn undo_turn(app: tauri::AppHandle, session_id: i64) -> Result<(), St
         },
     );
     Ok(())
+}
+
+fn delegated_policy_matches(expected: &Value, opened: &Value, parsed: &OpenedThread) -> bool {
+    let expected_tier = meowo_agent::plugins::codex::telemetry::permission_tier(
+        expected["approvalPolicy"].as_str(),
+        expected["sandbox"].as_str(),
+        expected["approvalsReviewer"].as_str(),
+    );
+    if parsed.permission != expected_tier || opened["approvalPolicy"] != expected["approvalPolicy"] {
+        return false;
+    }
+    match expected.get("approvalsReviewer").and_then(Value::as_str) {
+        Some("auto_review") => matches!(
+            opened["approvalsReviewer"].as_str(),
+            Some("auto_review" | "guardian_subagent")
+        ),
+        Some(reviewer) => opened["approvalsReviewer"].as_str() == Some(reviewer),
+        None => true,
+    }
+}
+
+fn worker_turn_permission(policy: &Value, launch_sandbox: Option<&Value>, cwd: &str) -> Value {
+    let mut fields = turn_permission(policy, launch_sandbox);
+    // 执行者以只读启动后若被用户手动切换到可写档，必须显式带上 workspaceWrite，
+    // 否则 turn/start 会继续沿用旧的只读沙箱。
+    if policy["sandbox"] == "workspace-write" && fields.get("sandboxPolicy").is_none() {
+        fields["sandboxPolicy"] = json!({
+            "type": "workspaceWrite",
+            "writableRoots": [cwd],
+            "networkAccess": false,
+        });
+    }
+    fields
 }
 
 /// 权限档换成 `turn/start` 的字段：`approvalPolicy`、`approvalsReviewer` 原样带；沙箱写成对象形式的
@@ -1137,7 +1249,7 @@ fn on_incoming(app: &tauri::AppHandle, sid: i64, peer: &OnceLock<Arc<Peer>>, msg
                 return;
             };
             if method == "item/tool/call" {
-                if let Some(session) = get(sid).filter(|s| s.worker_policy.is_some() && Arc::ptr_eq(&s.peer, &peer)) {
+                if let Some(session) = get(sid).filter(|s| s.is_worker() && Arc::ptr_eq(&s.peer, &peer)) {
                     let reply = crate::delegation::tool_call(app, sid, &session.thread_id, &params);
                     let _ = peer.respond(id, Ok(reply));
                     return;
@@ -1184,7 +1296,7 @@ fn on_incoming(app: &tauri::AppHandle, sid: i64, peer: &OnceLock<Arc<Peer>>, msg
             super::options::forget(sid);
             let mut confirmed = false;
             if let Some(session) = removed {
-                confirmed = session.worker_policy.is_none();
+                confirmed = !session.is_worker();
                 if let Some(token) = &session.mcp_token {
                     session.broker.revoke_chat_token(token);
                 }
@@ -2086,6 +2198,59 @@ mod tests {
         assert_eq!(turn_permission(&auto, Some(&launched))["sandboxPolicy"], launched);
         // thread 开在只读：可写工作区的细节不知道，不带沙箱，只带审批策略。
         assert!(turn_permission(&auto, Some(&json!({"type": "readOnly"}))).get("sandboxPolicy").is_none());
+    }
+
+    #[test]
+    fn worker_policy_verification_and_readonly_upgrade_fallback() {
+        let mk = |approval: &str, sandbox: &str, reviewer: Option<&str>| {
+            let mut opened = json!({"thread":{"id":"t1"}, "approvalPolicy": approval, "sandbox": {"type": sandbox}});
+            if let Some(r) = reviewer {
+                opened["approvalsReviewer"] = json!(r);
+            }
+            let parsed = parse_opened(&opened, false).unwrap();
+            (opened, parsed)
+        };
+        let cases = [
+            (
+                json!({"approvalPolicy":"on-request","sandbox":"read-only","approvalsReviewer":"user"}),
+                mk("on-request", "readOnly", Some("user")),
+                true,
+            ),
+            (
+                json!({"approvalPolicy":"on-request","sandbox":"workspace-write","approvalsReviewer":"user"}),
+                mk("on-request", "workspaceWrite", Some("user")),
+                true,
+            ),
+            (
+                json!({"approvalPolicy":"on-request","sandbox":"workspace-write","approvalsReviewer":"auto_review"}),
+                mk("on-request", "workspaceWrite", Some("guardian_subagent")),
+                true,
+            ),
+            (
+                json!({"approvalPolicy":"never","sandbox":"danger-full-access"}),
+                mk("never", "dangerFullAccess", None),
+                true,
+            ),
+            (
+                json!({"approvalPolicy":"on-request","sandbox":"workspace-write","approvalsReviewer":"user"}),
+                mk("on-request", "workspaceWrite", Some("auto_review")),
+                false,
+            ),
+            (
+                json!({"approvalPolicy":"never","sandbox":"danger-full-access"}),
+                mk("on-request", "dangerFullAccess", None),
+                false,
+            ),
+        ];
+        for (expected, (opened, parsed), ok) in cases {
+            assert_eq!(delegated_policy_matches(&expected, &opened, &parsed), ok, "{expected} vs {opened}");
+        }
+        let write = json!({"approvalPolicy":"on-request","sandbox":"workspace-write","approvalsReviewer":"user"});
+        let upgraded = worker_turn_permission(&write, Some(&json!({"type":"readOnly"})), "C:/repo");
+        assert_eq!(
+            upgraded["sandboxPolicy"],
+            json!({"type":"workspaceWrite","writableRoots":["C:/repo"],"networkAccess":false})
+        );
     }
 
     fn s(v: &[&str]) -> Vec<String> {

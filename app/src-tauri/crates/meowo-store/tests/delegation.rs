@@ -108,6 +108,7 @@ fn action(d: &Delegation, id: &str, kind: Kind) -> DelegationAction {
         kind,
         body: id.into(),
         evidence: (kind == Kind::Result).then(|| format!("proof-{id}")),
+        attachments: Vec::new(),
     }
 }
 

@@ -9,7 +9,7 @@ pub(super) fn append(args: &mut Vec<String>) {
     args.extend(["--allowedTools".into(), super::coordinator::TOOLS.join(",")]);
 }
 
-fn resolved(session: &ClaudeSession) -> Option<String> {
+pub(super) fn resolved(session: &ClaudeSession) -> Option<String> {
     let response = session
         .control(json!({"subtype":"get_settings"}), Some(Duration::from_secs(5)))
         .ok()?;
@@ -100,6 +100,22 @@ pub(crate) fn approve_write(sid: i64, id: &str, goal: &str) -> Result<bool, Stri
         )
     });
     Ok(matches!(decision, ApprovalDecision::Allow) && valid())
+}
+
+pub(crate) fn worker_matches_native(sid: i64, native: Option<&str>) -> bool {
+    get(sid).is_some_and(|s| {
+        !s.stopping.load(Ordering::SeqCst)
+            && native == Some(&s.claude_session_id)
+            && s.coordinator.as_ref().is_some_and(|c| c.worker.is_some())
+    })
+}
+
+pub(crate) fn worker_needs_restart(sid: i64) -> bool {
+    get(sid).is_some_and(|s| {
+        s.coordinator
+            .as_ref()
+            .is_some_and(|c| c.restart_pending.load(Ordering::SeqCst))
+    })
 }
 
 pub(crate) fn worker_matches(sid: i64, native: Option<&str>, model: Option<&str>) -> bool {

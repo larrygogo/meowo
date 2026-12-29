@@ -502,11 +502,13 @@ mod tests {
 
     #[test]
     fn restart_holds_back_only_chat_sessions_that_queue_on_the_host() {
-        // Antigravity 走通用 ACP，回合中不能直发，重启后扣下宿主队列。
-        assert!(held_back_on_restart("antigravity", &ui("chat")), "antigravity 对话会话重启后扣下");
-        assert!(!held_back_on_restart("antigravity", &HashMap::new()), "antigravity 终端会话照旧");
-        // Claude、Codex、Kimi（KAP）、OpenCode（HTTP+SSE）回合中能直发，不走宿主排队。
-        for direct in ["claude", "codex", "kimi", "opencode"] {
+        // 通用 ACP（Grok、Qwen Code）回合中不能直发，重启后扣下宿主队列。
+        for queued in ["grok", "qwen-code"] {
+            assert!(held_back_on_restart(queued, &ui("chat")), "{queued} 对话会话重启后扣下");
+            assert!(!held_back_on_restart(queued, &HashMap::new()), "{queued} 终端会话照旧");
+        }
+        // Claude、Codex、Kimi（KAP）、OpenCode（HTTP+SSE）、Antigravity（agy acp 并发插话）回合中能直发。
+        for direct in ["claude", "codex", "kimi", "opencode", "antigravity"] {
             assert!(!held_back_on_restart(direct, &ui("chat")), "{direct} 对话会话不走宿主排队");
         }
     }

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { ChatHistory } from "../../api";
 import { busyProps } from "../../busyButton";
 import type { Delegation } from "../../generated/contracts/Delegation";
 import { useT } from "../../i18n";
@@ -6,13 +7,15 @@ import { Icon } from "../../icons/Icon";
 import { icRefresh } from "../../icons/glyphs";
 import { icChevronLeft } from "../../icons/glyphs.chat";
 import { ActionMenu } from "../../views/menu";
+import { TaskComposer } from "./TaskComposer";
 import { TaskConversation } from "./TaskConversation";
 import { eventText, TaskEvents, TaskIdentity } from "./TaskEvents";
 import type { Reassign } from "./TaskRows";
-import { StopTaskButton, TaskAge, TaskField, TaskMark } from "./TaskParts";
+import { StopTaskButton, TaskAge, TaskMark } from "./TaskParts";
 import { canReassign, canStop, canTalk, latestNews, taskName, taskNeedsYou } from "./taskList";
 import type { SessionTasks } from "./useSessionTasks";
 import { useTaskActions, type TaskActions } from "./useTaskActions";
+import { useTaskSettings, type TaskSettings } from "./useTaskSettings";
 
 const WORKING: ReadonlySet<Delegation["state"]> = new Set(["running", "idle", "waiting"]);
 // 记住每个 (主会话, 执行者) 最近看的是「对话」还是「记录」，切主会话再切回时不重置回对话。
@@ -22,8 +25,8 @@ export function clearTaskViewCacheForTest() {
 }
 
 /** 对话下方只放此刻用得上的那一个操作，其余在「更多操作」里。 */
-function TaskFoot({ task, tasks, actions, asking, onReassign }: {
-  task: Delegation; tasks: SessionTasks; actions: TaskActions;
+function TaskFoot({ task, tasks, actions, settings, asking, onReassign }: {
+  task: Delegation; tasks: SessionTasks; actions: TaskActions; settings: TaskSettings;
   /** 子会话的审批卡正挂着，先处理它。 */
   asking: boolean;
   onReassign: Reassign;
@@ -31,24 +34,26 @@ function TaskFoot({ task, tasks, actions, asking, onReassign }: {
   const { locale, delegation: t } = useT();
   const { busy, act } = actions;
   const { state, model } = task;
-  const say = state === "waiting" || state === "failed" ? latestNews(task) : null;
-  const problem = actions.error || tasks.error;
+  const say = state === "waiting" || state === "failed" || state === "idle" ? latestNews(task) : null;
+  const problem = settings.error || actions.error || tasks.error;
+  const showComposer = canTalk(task) && !asking;
+  const showStandaloneStop = !showComposer && canStop(task);
   return <>
     {task.deliveryBlocked === "delegation/profile" && <p className="delegation-blocked">{t.profileBlocked}</p>}
     {problem && <div role="alert" className="task-problem">{problem}
       <button type="button" className="icon-btn" aria-label={t.refresh} data-tip={t.refresh} onClick={() => void tasks.refresh()}>
         <Icon glyph={icRefresh} size={14} /></button></div>}
     {!model && canStop(task) && <p className="delegation-note">{t.legacy}</p>}
-    {say && <p className={"task-say" + (state === "failed" ? " is-failed" : "")}>{eventText(say, locale)}</p>}
-    {canTalk(task) && !asking && <TaskField kind={state === "waiting" ? "answer" : "add"} actions={actions} />}
+    {say && <p className={"task-say" + (state === "failed" ? " is-failed" : state === "idle" ? " is-idle" : "")}>{eventText(say, locale)}</p>}
+    {showComposer && <TaskComposer task={task} kind={state === "waiting" ? "answer" : "add"} actions={actions} settings={settings} />}
     {model && state === "paused" && <div className="task-buttons">
       <button type="button" className="btn-primary" {...busyProps(busy, () => void act("resume"))}>{t.resume}</button>
     </div>}
-    {((onReassign && canReassign(task)) || canStop(task)) && <div className="task-buttons">
+    {((onReassign && canReassign(task)) || showStandaloneStop) && <div className="task-buttons">
       {onReassign && canReassign(task) && (
         <button type="button" className="btn-secondary" data-tip={t.reassignTip} onClick={() => onReassign(task)}>{t.reassign}</button>
       )}
-      {canStop(task) && (
+      {showStandaloneStop && (
         <StopTaskButton variant="secondary" task={task} busy={busy} onStop={() => void act("stop")} />
       )}
     </div>}
@@ -66,6 +71,9 @@ export function TaskDetail({ task, tasks, onBack, onReassign, onSelectNext }: {
   const { busy, act } = actions;
   // 执行者自己的会话就在主区域开着，这里只看记录。
   const child = tasks.worker ? null : task.childId;
+  const [childHistory, setChildHistory] = useState<ChatHistory | null>(null);
+  useEffect(() => { setChildHistory(null); }, [child]);
+  const settings = useTaskSettings({ task, agents: tasks.agents, childHistory, refresh: tasks.refresh });
   const viewKey = `${tasks.sessionId}:${task.taskId}`;
   const [record, setRecordState] = useState(() => (child === null ? true : taskViewCache.get(viewKey) === "record"));
   const setRecord = (next: boolean) => {
@@ -144,7 +152,7 @@ export function TaskDetail({ task, tasks, onBack, onReassign, onSelectNext }: {
     )}
     {/* 审批卡随对话挂着，看记录时也不能漏掉，所以换到记录只藏不卸。 */}
     {child !== null && <div className={"task-chat" + (record ? " is-record" : "")}>
-      <TaskConversation key={child} sessionId={child} owner={`#${task.number} ${taskName(task.goal)}`} visible={!record} onRequest={onShown} />
+      <TaskConversation key={child} sessionId={child} owner={`#${task.number} ${taskName(task.goal)}`} visible={!record} onRequest={onShown} onHistory={setChildHistory} />
     </div>}
     {record && <div className="task-record">
       <div className="delegation-goal">{task.goal}</div>
@@ -153,7 +161,7 @@ export function TaskDetail({ task, tasks, onBack, onReassign, onSelectNext }: {
       <TaskEvents task={task} onSelect={tasks.onSelectSession} />
     </div>}
     {!tasks.worker && <footer className="task-foot" aria-busy={busy}>
-      <TaskFoot task={task} tasks={tasks} actions={actions} asking={asking || (task.childId !== null && tasks.awaiting.has(task.childId))} onReassign={onReassign} />
+      <TaskFoot task={task} tasks={tasks} actions={actions} settings={settings} asking={asking || (task.childId !== null && tasks.awaiting.has(task.childId))} onReassign={onReassign} />
     </footer>}
   </div>;
 }
