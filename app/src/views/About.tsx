@@ -20,6 +20,7 @@ import { AccountSection, type AgentView } from "./settings/AccountSection";
 import { useAccountCenterData } from "./settings/useAccountCenterData";
 import { NotifySection } from "./settings/NotifySection";
 import { ProxyRows } from "./settings/NetworkSection";
+import { BrowserExtensionsCard } from "./settings/BrowserExtensionsCard";
 import { RemoteAccessCard } from "./settings/RemoteAccessCard";
 import { CodeHostingSection } from "./settings/ForgeAccountsSection";
 import { applySettingsFilter, firstHitControl } from "./settings/searchFilter";
@@ -334,6 +335,7 @@ export function GeneralSection({ searching = false, onOpenTeam }: { searching?: 
           </div>
           <Switch checked={browserAgentOn} onChange={() => patch({ browser_agent: !browserAgentOn })} label={t.settings.browserAgent} />
         </div>
+        <BrowserExtensionsCard />
         {/* 「防止电脑休眠」一组（对照 Kimi「防止休眠」，见 power.rs）：此前「运行时防止休眠」在运行组、
             「关卡待拍板时防止休眠」藏在 Lead 组且只在装了 Lead 后才出现，同一件事分两处。合成表头 + 两个子开关，
             字段不变。Linux 后端未实装，不给无效开关。 */}

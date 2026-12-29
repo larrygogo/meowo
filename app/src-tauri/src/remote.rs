@@ -3150,6 +3150,12 @@ Connection: close
             "browser_pane_set_agent_paused",
             "browser_pane_answer_permission",
             "browser_pane_reveal_download",
+            "browser_ext_list",
+            "browser_ext_set_enabled",
+            "browser_ext_toggle",
+            "browser_ext_add_custom",
+            "browser_ext_remove_custom",
+            "browser_ext_open_page",
         ];
         for cmd in FORBIDDEN {
             assert!(

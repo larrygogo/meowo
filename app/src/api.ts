@@ -917,6 +917,8 @@ export type BrowserPaneInfo = {
   blocked: BrowserPermission | null;
   /** 设备模拟（视口、UA、附加请求头），没模拟是 null。请求头只给名字，不给值。见 browser_emulation.rs。 */
   emulation?: BrowserEmulation | null;
+  /** 本页签是否创建在独立扩展环境里（仅 Windows WebView2）。 */
+  extensionsEnabled?: boolean;
 };
 export type BrowserEmulation = {
   metrics: { device: "desktop" | "tablet" | "mobile" | "custom"; width: number; height: number } | null;
@@ -938,6 +940,44 @@ export function answerBrowserPanePermission(id: number, permission: number, allo
 /** 在文件管理器里选中下好的文件（不打开）。download 是 BrowserDownload.id。 */
 export function revealBrowserPaneDownload(id: number, download: number): Promise<void> {
   return invoke("browser_pane_reveal_download", { id, download });
+}
+export type BrowserExtensionItem = {
+  key: string;
+  source: "edge" | "chrome" | "custom";
+  id: string | null;
+  profile: string | null;
+  path: string;
+  name: string;
+  version: string;
+  enabled: boolean;
+  hasKey: boolean;
+  hasOpenPage: boolean;
+  usesSidePanel: boolean;
+  status: "idle" | "pending" | "loaded" | "failed";
+  error: string | null;
+};
+export type BrowserExtensionList = {
+  supported: boolean;
+  enabled: boolean;
+  extensions: BrowserExtensionItem[];
+};
+export function listBrowserExtensions(): Promise<BrowserExtensionList> {
+  return invoke("browser_ext_list");
+}
+export function setBrowserExtensionsEnabled(enabled: boolean): Promise<BrowserExtensionList> {
+  return invoke("browser_ext_set_enabled", { enabled });
+}
+export function toggleBrowserExtension(key: string, enabled: boolean): Promise<BrowserExtensionList> {
+  return invoke("browser_ext_toggle", { key, enabled });
+}
+export function addCustomBrowserExtension(path: string): Promise<BrowserExtensionList> {
+  return invoke("browser_ext_add_custom", { path });
+}
+export function removeCustomBrowserExtension(key: string): Promise<BrowserExtensionList> {
+  return invoke("browser_ext_remove_custom", { key });
+}
+export function openBrowserExtensionPage(key: string): Promise<void> {
+  return invoke("browser_ext_open_page", { key });
 }
 export function openBrowserPane(owner: number, url?: string): Promise<BrowserPaneInfo> {
   return invoke("browser_pane_open", { owner, url: url ?? null });

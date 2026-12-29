@@ -2720,7 +2720,7 @@ mod tests {
     fn queued_close_cannot_remove_a_pane_after_handback_or_reassignment() {
         let panes = BrowserPanes::default();
         let id = panes
-            .reserve(1, &tauri::Url::parse("about:blank").unwrap())
+            .reserve(1, &tauri::Url::parse("about:blank").unwrap(), false)
             .unwrap();
         panes
             .panes

@@ -119,6 +119,11 @@ export function usePanel(sessionId: number, cwd: string | null, onError: (messag
       return addTab(prev, { key: newTabKey("browser"), type: "browser", paneId: info.id, url: info.url, title: info.title });
     });
   });
+  // 设置页点「打开设置」时在当前对话的面板浏览器里新开扩展设置页。
+  useTauriEvent<{ url: string }>("browser-ext-open-page", ({ payload: { url } }) => {
+    if (remoteUi() || !url) return;
+    update((prev) => addTab(prev, { key: newTabKey("browser"), type: "browser", paneId: null, url, title: "" }));
+  });
   // 会话结束或被关闭（标记完成）：后端已经关了它的终端和浏览器（browser_agent.rs 的
   // close_session_panels），这里清掉页签和记录（用户要求「会话结束了就同步关闭里面的窗口」）。
   // 会话换了编号（新会话认领真实编号、/clear 换代）：后端已把进程归属换过去，这里把页签
