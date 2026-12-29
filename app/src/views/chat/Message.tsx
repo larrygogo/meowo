@@ -398,7 +398,7 @@ export function TurnErrorCard({ id, label, text, latest }: { id: string; label: 
         {t.errorLabels[label] ?? label}
       </div>
       <div className="chat-text">{text}</div>
-      {latest && hint && <div className="chat-turn-error-hint">{hint}</div>}
+      {latest && actions && hint && <div className="chat-turn-error-hint">{hint}</div>}
       {latest && actions && (
         <div className="chat-turn-error-actions">
           {/* 登录入口在设置的「账号」页。open_settings 是宿主命令，手机上点了没反应，不给。 */}

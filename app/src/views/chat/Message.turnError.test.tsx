@@ -136,6 +136,16 @@ describe("Message turn_error", () => {
     expect(screen.queryByRole("button", { name: "新开会话" })).toBeNull();
     expect(screen.getByRole("button", { name: "继续" })).toBeTruthy();
   });
+
+  it("没有 ChatActionsContext（如子任务时间线）时不出按钮，也不提示点「继续」", () => {
+    render(
+      <ChatActionsContext.Provider value={null}>
+        <Message item={{ ...item, label: "需要重新登录", text: "Not logged in" }} latest />
+      </ChatActionsContext.Provider>,
+    );
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByText("重新登录后点「继续」")).toBeNull();
+  });
 });
 
 describe("请求被拒的英文文案", () => {

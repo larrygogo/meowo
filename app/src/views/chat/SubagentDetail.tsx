@@ -2,6 +2,7 @@ import { createContext, useContext, useMemo, useState } from "react";
 import type { ChatItem, SubagentRun } from "../../api";
 import { useT } from "../../i18n";
 import { ChatMarkdown } from "../ChatMarkdown";
+import { ChatActionsContext } from "./chatActions";
 import { useRememberedDetails } from "./foldMemory";
 import { TodoBadge } from "./TodoBadge";
 import { Transcript } from "./Transcript";
@@ -90,8 +91,12 @@ function SubagentTimeline({
       {rest.length > 0 && (
         <div className="chat-subagent-scroll">
           <SubagentAncestors.Provider value={chain}>
-            {/* 子任务自己的时间线：它还在跑时，里面没回执的调用才算在跑。 */}
-            <Transcript sessionId={sessionId} items={rest} activity={running ? "running" : "idle"} />
+            {/* 子任务时间线只作查看，断开主会话的 ChatActionsContext（见 chatActions.ts），
+                免得出错卡「继续」、撤回、选择/表单卡把动作发进主会话。 */}
+            <ChatActionsContext.Provider value={null}>
+              {/* 子任务自己的时间线：它还在跑时，里面没回执的调用才算在跑。 */}
+              <Transcript sessionId={sessionId} items={rest} activity={running ? "running" : "idle"} />
+            </ChatActionsContext.Provider>
           </SubagentAncestors.Provider>
         </div>
       )}

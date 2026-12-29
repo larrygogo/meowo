@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { getSubagentTranscript, type SubagentRun } from "../../api";
 import { pushEscLayer } from "../../escLayers";
 import { I18nProvider } from "../../i18n";
+import { ChatActionsContext } from "./chatActions";
 import { resetFoldMemory } from "./foldMemory";
 import { requestOpenSubagent } from "./openSubagent";
 import { SubagentBlock } from "./SubagentBlock";
@@ -270,5 +271,34 @@ describe("桌面主会话 / 子任务视图切换", () => {
     view.rerender(<Harness sessionId={8} />);
     expect(screen.queryByRole("tablist")).toBeNull();
     expect(screen.getByTestId("main-scroll").hasAttribute("hidden")).toBe(false);
+  });
+
+  it("子任务时间线断开主会话的 ChatActionsContext，末尾出错卡不出「继续」按钮", async () => {
+    const sendText = vi.fn().mockResolvedValue(true);
+    vi.mocked(getSubagentTranscript).mockResolvedValue([
+      {
+        label: null,
+        status: "running",
+        items: [
+          {
+            type: "turn_error",
+            id: "sa-err-1",
+            timestamp: "2026-12-29T01:01:00Z",
+            label: "回合出错",
+            text: "API error (attempt 1): RESOURCE_EXHAUSTED (code 429)",
+          },
+        ],
+      },
+    ]);
+    render(
+      <ChatActionsContext.Provider value={{ sendText }}>
+        <Harness aOutcome={{ running: 1, completed: 0, failed: 0 }} aSettled={false} aConclusion={null} />
+      </ChatActionsContext.Provider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /检查状态流转/ }));
+    expect(await screen.findByText("API error (attempt 1): RESOURCE_EXHAUSTED (code 429)")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "继续" })).toBeNull();
+    expect(sendText).not.toHaveBeenCalled();
   });
 });
