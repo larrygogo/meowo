@@ -112,6 +112,19 @@ describe("remote transport 切回前台重发", () => {
     expect(fetchFn).toHaveBeenCalledTimes(2);
   });
 
+  it("lead_task_snapshot 也属于可重发只读请求：切回前台后会重发拿到新结果", async () => {
+    setToken("tok");
+    const fetchFn = hangFirstFetch();
+    const now = vi.spyOn(Date, "now");
+    now.mockReturnValue(1_000);
+    const pending = invoke("lead_task_snapshot", { cwd: "C:/repo", session: "cc-1" });
+    setHidden(true);
+    now.mockReturnValue(10_000);
+    setHidden(false);
+    await expect(pending).resolves.toEqual({ fresh: true });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
   it("写命令不重发：撤了服务端照样执行，重发会做两遍", async () => {
     setToken("tok");
     const fetchFn = hangFirstFetch();

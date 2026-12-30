@@ -246,7 +246,7 @@ function rpcTimeout(cmd: string, args: unknown): number {
 // 在途请求多半骑在已经断掉的连接上（换网、NAT 回收），回来后要等满超时才失败——增量
 // 8s 里对话停在离开那一刻，首读 90s 里一直转圈。回到前台就撤掉这些请求立刻重发。
 // 只放只读命令：写命令客户端撤了服务端照样执行，重发会做两遍。
-const RESUMABLE_COMMANDS = new Set(["get_chat_history", "get_live_sessions_page", "managed_terminal_screen"]);
+const RESUMABLE_COMMANDS = new Set(["get_chat_history", "get_live_sessions_page", "managed_terminal_screen", "lead_task_snapshot"]);
 /** 在后台待够这么久才重发：切走一两秒连接多半还活着，撤掉反而白等一轮。 */
 const RESUME_STALE_MS = 2_000;
 /** P2P 恢复期间只重试幂等读取，避免用户点一次写操作却落成两次。 */

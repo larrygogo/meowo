@@ -25,6 +25,9 @@ import { icAlert, icCheck } from "../../icons/glyphs";
 
 /// 轮询间隔：任务文件由 agent 随手改写，没有推送通道；读的是本地几个小文件，开销可忽略。
 const POLL_MS = 4000;
+/// 已有任务快照时，连续失败达到此次数才把 `lead/snapshot_stale` 并入 `issues` 提示（与远程轮询 C-18 口径一致）：
+/// P2P 建连/重连偶发失败 1～2 次时只保留上次快照继续后台轮询，免得和后端真实的数据问题混在一起闪「数据待更新」。
+const STALE_ISSUE_AFTER = 3;
 
 /// 拉取会话 cwd 所在项目的 Lead 任务；没有任务为 null。cwd 为空（会话还没起来）时不请求。
 /// session：当前会话的 cc_session_id。还不知道（会话历史没到）时先不查，免得别的会话的任务闪一下。
@@ -33,9 +36,9 @@ export function useLeadTask(cwd: string | null | undefined, session?: string | n
   const key = JSON.stringify([cwd, session, session === undefined]);
   const [state, setState] = useState<{ key: string; task: LeadTaskDto | null }>({ key, task: null });
   const [failure, setFailure] = useState<{ key: string; reason: string } | null>(null);
-  const current = useRef<{ key: string; latest: number; pending: boolean } | null>(null);
+  const current = useRef<{ key: string; latest: number; pending: boolean; failures: number } | null>(null);
   useLayoutEffect(() => {
-    current.current = { key, latest: 0, pending: false };
+    current.current = { key, latest: 0, pending: false, failures: 0 };
     return () => { current.current = null; };
   }, [key]);
   const refresh = useCallback(() => {
@@ -53,6 +56,7 @@ export function useLeadTask(cwd: string | null | undefined, session?: string | n
       .then((next) => {
         if (scope !== current.current || mine !== scope.latest) return;
         scope.pending = false;
+        scope.failures = 0;
         setFailure(null);
         setState((previous) => {
           const old = previous.key === key && previous.task?.slug === next?.slug ? previous.task : null;
@@ -68,9 +72,13 @@ export function useLeadTask(cwd: string | null | undefined, session?: string | n
       .catch(() => {
         if (scope !== current.current || mine !== scope.latest) return;
         scope.pending = false;
+        scope.failures += 1;
         setFailure({ key, reason: "lead/snapshot_stale" });
+        const showStale = scope.failures >= STALE_ISSUE_AFTER;
         setState((previous) => previous.key === key && previous.task
-          ? { key, task: { ...previous.task, issues: [...new Set([...(previous.task.issues ?? []), "lead/snapshot_stale"])] } }
+          ? (showStale
+            ? { key, task: { ...previous.task, issues: [...new Set([...(previous.task.issues ?? []), "lead/snapshot_stale"])] } }
+            : previous)
           : { key, task: null });
       });
   }, [cwd, session, key]);

@@ -332,8 +332,9 @@ export function DockWork({ sessionId, cwd, ccSessionId, items: givenItems, facts
           {leadTask && (leadTab
             ? <LeadPill task={leadTask} active={leadTab.shown} onClick={leadTab.onOpen} inPanel={leadInPanel} />
             : <LeadPill task={leadTask} active={panel === "lead"} onClick={() => toggle("lead")} />)}
-          {/* 手机紧凑态没有桌面侧栏的错误出口，快照偶发失败时继续后台轮询，宽屏远程与桌面保持一致。 */}
-          {!leadTask && leadFailure && !phone && <button type="button" className="ui-pill" onClick={refreshLead} data-tip={formatBackendError(leadFailure, t.locale)}>
+          {/* 远程端没有桌面侧栏的错误出口（RemotePanel 尚未接 Lead 页签），快照偶发失败时继续后台轮询，
+              不把「数据待更新」常驻在输入框上方（含宽屏 p2p.meowo.io）。 */}
+          {!leadTask && leadFailure && !remoteUi() && <button type="button" className="ui-pill" onClick={refreshLead} data-tip={formatBackendError(leadFailure, t.locale)}>
             {t.chat.leadEntry}<span className="ui-pill-meta">{t.chat.leadDataIssue}</span>
           </button>}
           {showPlan && (
