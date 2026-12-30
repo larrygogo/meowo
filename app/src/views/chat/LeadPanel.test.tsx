@@ -122,13 +122,39 @@ describe("Lead 入口", () => {
     expect(await screen.findByRole("button", { name: /Lead.*数据待更新/ })).toBeTruthy();
   });
 
-  it("手机快照失败时继续重试，但不显示桌面错误胶囊", async () => {
+  it.each([
+    ["窄屏手机", true],
+    ["宽屏远程", false],
+  ])("%s快照失败时继续重试，但不显示桌面错误胶囊", async (_label, matchesCompact) => {
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: matchesCompact,
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      })),
+    });
     (globalThis as Record<string, unknown>).__MEOWO_REMOTE__ = true;
     try {
       snapshot.mockRejectedValue("remote/not_session_dir");
       render(<DockWork sessionId={1} cwd="C:/repo" ccSessionId="cc-1" items={[]} history={history} loading={false} />);
       await waitFor(() => expect(snapshot).toHaveBeenCalledWith("C:/repo", "cc-1"));
       expect(screen.queryByRole("button", { name: /Lead.*数据待更新/ })).toBeNull();
+    } finally {
+      delete (globalThis as Record<string, unknown>).__MEOWO_REMOTE__;
+      Object.defineProperty(window, "matchMedia", { configurable: true, writable: true, value: originalMatchMedia });
+    }
+  });
+
+  it("远程端已有任务且后端返回真实 issues 时，胶囊仍提示数据待更新", async () => {
+    (globalThis as Record<string, unknown>).__MEOWO_REMOTE__ = true;
+    try {
+      snapshot.mockResolvedValue(task({ issues: ["lead/acceptance_invalid"] }));
+      render(<DockWork sessionId={1} cwd="C:/repo" ccSessionId="cc-1" items={[]} history={history} loading={false} />);
+      expect(await screen.findByRole("button", { name: /Lead.*数据待更新/ })).toBeTruthy();
     } finally {
       delete (globalThis as Record<string, unknown>).__MEOWO_REMOTE__;
     }
@@ -788,13 +814,19 @@ describe("Lead 快照异常与会话隔离", () => {
     expect(snapshot).toHaveBeenCalledTimes(2);
   });
 
-  it("读失败保留上次内容并提示，恢复后清除提示", async () => {
+  it("偶发读失败保留上次内容且不立刻标待更新，连续失败 3 次后提示，恢复后清除", async () => {
     snapshot.mockResolvedValue(task());
     const { result } = renderHook(() => useLeadTask("C:/repo", "s1"));
     await waitFor(() => expect(result.current[0]?.slug).toBe("20261109-demo"));
     snapshot.mockRejectedValueOnce(new Error("offline"));
     await act(async () => result.current[1]());
     expect(result.current[0]?.checks).toHaveLength(2);
+    expect(result.current[0]?.issues ?? []).toEqual([]);
+    snapshot.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => result.current[1]());
+    expect(result.current[0]?.issues ?? []).toEqual([]);
+    snapshot.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => result.current[1]());
     expect(result.current[0]?.issues).toContain("lead/snapshot_stale");
     await act(async () => result.current[1]());
     expect(result.current[0]?.issues ?? []).toEqual([]);
